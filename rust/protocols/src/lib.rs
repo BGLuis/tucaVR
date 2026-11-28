@@ -65,6 +65,22 @@ pub static POOL_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .expect("Failed to initialize tucaVR pool runtime")
 });
 
+/// The runtime a `RangeSource` blocks on. Playback sources own one; a thumbnail probe reading
+/// through a pooled session must block on `POOL_RUNTIME`, which owns that session's sockets.
+pub(crate) enum SourceRuntime {
+    Own(Runtime),
+    Pool,
+}
+
+impl SourceRuntime {
+    pub(crate) fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        match self {
+            SourceRuntime::Own(runtime) => runtime.block_on(future),
+            SourceRuntime::Pool => POOL_RUNTIME.block_on(future),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

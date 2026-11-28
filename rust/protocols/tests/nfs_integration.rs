@@ -152,3 +152,42 @@ fn a_scan_resolves_only_its_start_folder_from_the_export_root() {
     assert!(result.has_media, "scan/with-media tem midia");
     assert_eq!(client.lookup_count(), 1, "so o LOOKUP de `scan`");
 }
+
+/// Thumbnail probes reuse the mount a listing left in the pool (no new rpcbind query, MOUNT or
+/// connect), read the right bytes, and still work after the server dropped every connection (the
+/// stale client fails the NULL ping and is replaced).
+#[test]
+#[ignore]
+fn a_probe_reuses_the_pooled_mount_and_reconnects_after_a_drop() {
+    let direct = target();
+    let proxy = common::TcpProxy::start(&direct.host, direct.port);
+    let proxied = NfsTarget {
+        host: "127.0.0.1".to_string(),
+        port: proxy.port(),
+        ..direct
+    };
+    let read_all = |source: NfsFileSource| {
+        let mut data = Vec::new();
+        PrefetchReader::without_read_ahead(source, 256 * 1024)
+            .read_to_end(&mut data)
+            .expect("leitura do probe falhou");
+        sha256_hex(&data)
+    };
+
+    list_directory(&proxied, "").expect("listagem falhou");
+    for _ in 0..3 {
+        let source = NfsFileSource::open_for_probe(&proxied).expect("probe falhou");
+        assert_eq!(read_all(source), expected_sha256());
+    }
+    assert_eq!(
+        proxy.connections(),
+        1,
+        "listagem e probes na mesma conexao NFS"
+    );
+
+    proxy.drop_connections();
+    let source =
+        NfsFileSource::open_for_probe(&proxied).expect("probe apos queda deveria reconectar");
+    assert_eq!(read_all(source), expected_sha256());
+    assert_eq!(proxy.connections(), 2);
+}

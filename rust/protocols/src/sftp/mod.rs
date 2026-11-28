@@ -78,6 +78,7 @@ pub use host_key::{
 };
 pub use uri::{SftpTarget, is_sftp_uri, redact};
 
+use crate::SourceRuntime;
 use crate::chunking::split_range;
 use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry, until_cancelled};
 use crate::prefetch::RangeSource;
@@ -568,7 +569,7 @@ pub fn scan_has_media(
 /// tempo de vida do `PrefetchReader` que envolve isto. Keepalive fica ligado
 /// (doc, secao 6): playback pode durar horas e o Wi-Fi do Quest cai.
 pub struct SftpFileSource {
-    runtime: Runtime,
+    runtime: SourceRuntime,
     /// Guardado para poder reabrir do zero em `reconnect()` sem o chamador
     /// precisar reconstruir um `SftpFileSource` inteiro apos um erro
     /// transiente de rede.
@@ -577,6 +578,9 @@ pub struct SftpFileSource {
     raw: Option<RawSftpSession>,
     handle: Option<String>,
     size: u64,
+    /// Set by `open_for_probe`: the pooled SSH connection `raw` is a channel of, handed back on
+    /// drop. `session` stays `None` meanwhile.
+    pooled: Option<SftpPooledSession>,
 }
 
 impl SftpFileSource {
@@ -585,21 +589,73 @@ impl SftpFileSource {
         let target = t.clone();
         let (session, raw, handle, size) = runtime.block_on(Self::connect_open(&target))?;
         Ok(Self {
-            runtime,
+            runtime: SourceRuntime::Own(runtime),
             target,
             session: Some(session),
             raw: Some(raw),
             handle: Some(handle),
             size,
+            pooled: None,
+        })
+    }
+
+    /// Like `open`, as a new SFTP channel on an SSH connection from the pool shared with listings
+    /// and folder scans, so a thumbnail probe skips the TCP connect, key exchange and
+    /// authentication. A pooled connection that fails to open the file (dead after a server
+    /// restart) is replaced by a fresh one.
+    pub fn open_for_probe(t: &SftpTarget) -> Result<Self, String> {
+        let (pooled, raw, handle, size) = crate::POOL_RUNTIME.block_on(async {
+            if let Some(pooled) = checkout(t) {
+                match Self::open_file_on(&pooled.session, t).await {
+                    Ok((raw, handle, size)) => return Ok((pooled, raw, handle, size)),
+                    Err(e) => {
+                        log::warn!(
+                            "SFTP: probe open failed on a pooled session ({e}), reconnecting..."
+                        );
+                        dispose(vec![pooled]);
+                    }
+                }
+            }
+            let pooled = SftpPooledSession::connect(t).await?;
+            match Self::open_file_on(&pooled.session, t).await {
+                Ok((raw, handle, size)) => Ok((pooled, raw, handle, size)),
+                Err(e) => {
+                    dispose(vec![pooled]);
+                    Err(e)
+                }
+            }
+        })?;
+        Ok(Self {
+            runtime: SourceRuntime::Pool,
+            target: t.clone(),
+            session: None,
+            raw: Some(raw),
+            handle: Some(handle),
+            size,
+            pooled: Some(pooled),
         })
     }
 
     async fn connect_open(
         t: &SftpTarget,
     ) -> Result<(client::Handle<SftpHandler>, RawSftpSession, String, u64), String> {
-        let timeout = crate::connect_timeout();
         let session = connect_and_auth(t, true).await?;
-        let raw = tokio::time::timeout(timeout, open_raw_sftp(&session))
+        match Self::open_file_on(&session, t).await {
+            Ok((raw, handle, size)) => Ok((session, raw, handle, size)),
+            Err(e) => {
+                disconnect_best_effort(&session).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Opens a raw SFTP channel on `session` and the file `t.path` in it.
+    async fn open_file_on(
+        session: &client::Handle<SftpHandler>,
+        t: &SftpTarget,
+    ) -> Result<(RawSftpSession, String, u64), String> {
+        let timeout = crate::connect_timeout();
+        let raw = tokio::time::timeout(timeout, open_raw_sftp(session))
             .await
             .map_err(|_| {
                 format!(
@@ -640,7 +696,7 @@ impl SftpFileSource {
             .attrs
             .len();
         log::info!("SFTP: arquivo aberto {} ({size} bytes)", t.path);
-        Ok((session, raw, handle, size))
+        Ok((raw, handle, size))
     }
 
     /// Reabre a sessao SSH + o handle do arquivo do zero, no mesmo caminho.
@@ -658,6 +714,9 @@ impl SftpFileSource {
         // best-effort, o socket provavelmente ja caiu de qualquer forma.
         self.raw = None;
         self.session = None;
+        if let Some(pooled) = self.pooled.take() {
+            dispose(vec![pooled]);
+        }
 
         let target = self.target.clone();
         let (session, raw, handle, size) = self.runtime.block_on(Self::connect_open(&target))?;
@@ -959,14 +1018,26 @@ impl Drop for SftpFileSource {
         let handle = self.handle.take();
         let raw = self.raw.take();
         let session = self.session.take();
-        self.runtime.block_on(async {
-            if let (Some(raw), Some(handle)) = (raw.as_ref(), handle) {
-                let _ = raw.close(handle).await;
-            }
+        let closed = self.runtime.block_on(async {
+            let closed = match (raw.as_ref(), handle) {
+                (Some(raw), Some(handle)) => raw.close(handle).await.is_ok(),
+                _ => false,
+            };
             if let Some(session) = session {
                 disconnect_best_effort(&session).await;
             }
+            closed
         });
+        // The probe's channel closes with `raw`; the SSH connection under it goes back to the pool
+        // unless closing the file failed (`reconnect` already disposed it after a failed read).
+        drop(raw);
+        if let Some(pooled) = self.pooled.take() {
+            if closed {
+                checkin(&self.target, pooled);
+            } else {
+                dispose(vec![pooled]);
+            }
+        }
     }
 }
 

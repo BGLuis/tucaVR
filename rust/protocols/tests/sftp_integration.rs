@@ -411,3 +411,42 @@ fn different_fingerprint_fails_with_identity_changed() {
         "erro esperado de identidade alterada, obteve: {err}"
     );
 }
+
+/// Thumbnail probes open an SFTP channel on the SSH connection a listing left in the pool (one
+/// key exchange and authentication), read the right bytes, and still work after the server
+/// dropped every connection.
+#[test]
+#[ignore]
+fn a_probe_reuses_the_pooled_connection_and_reconnects_after_a_drop() {
+    let proxy = proxy_to_server();
+    let target = proxied_target(&proxy);
+    let file = SftpTarget {
+        path: test_file_path(),
+        ..target.clone()
+    };
+    let read_all = |source: SftpFileSource| {
+        let mut data = Vec::new();
+        PrefetchReader::without_read_ahead(source, 256 * 1024)
+            .read_to_end(&mut data)
+            .expect("leitura do probe falhou");
+        sha256_hex(&data)
+    };
+
+    list_directory(&target, FIXTURES_DIR).expect("listagem falhou");
+    for _ in 0..3 {
+        let source = SftpFileSource::open_for_probe(&file).expect("probe falhou");
+        assert_eq!(read_all(source), expected_sha256());
+    }
+    assert_eq!(
+        proxy.connections(),
+        1,
+        "listagem e probes na mesma conexao SSH"
+    );
+
+    proxy.drop_connections();
+    let source =
+        SftpFileSource::open_for_probe(&file).expect("probe apos queda deveria reconectar");
+    assert_eq!(read_all(source), expected_sha256());
+    assert_eq!(proxy.connections(), 2);
+    close_pooled_sessions(&target.host, target.port);
+}

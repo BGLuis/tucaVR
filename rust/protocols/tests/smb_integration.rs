@@ -239,3 +239,36 @@ fn smb_file_source_reads_full_file_matching_sha256_guest() {
 
     assert_eq!(sha256_hex(&buf), expected_sha256());
 }
+
+/// Thumbnail probes reuse the session a listing left in the pool (one TCP connection, one NTLM
+/// round), read the right bytes, and still work after the server dropped every connection.
+#[test]
+#[ignore]
+fn a_probe_reuses_the_pooled_session_and_reconnects_after_a_drop() {
+    let proxy = proxy_to_server();
+    let target = proxied_target(&proxy);
+    let file = SmbTarget {
+        path: test_file_name(),
+        ..target.clone()
+    };
+    let read_all = |source: SmbFileSource| {
+        let mut data = Vec::new();
+        PrefetchReader::without_read_ahead(source, 256 * 1024)
+            .read_to_end(&mut data)
+            .expect("leitura do probe falhou");
+        sha256_hex(&data)
+    };
+
+    list_directory(&target, "").expect("listagem falhou");
+    for _ in 0..3 {
+        let source = SmbFileSource::open_for_probe(&file).expect("probe falhou");
+        assert_eq!(read_all(source), expected_sha256());
+    }
+    assert_eq!(proxy.connections(), 1, "listagem e probes na mesma sessao");
+
+    proxy.drop_connections();
+    let source = SmbFileSource::open_for_probe(&file).expect("probe apos queda deveria reconectar");
+    assert_eq!(read_all(source), expected_sha256());
+    assert_eq!(proxy.connections(), 2);
+    close_pooled_sessions(&target.host, target.port);
+}

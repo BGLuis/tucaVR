@@ -1,8 +1,10 @@
 //! Operacoes de protocolo NFS v3 (Mount, Export, Lookup, Read, Readdir).
 
 use super::rpc::*;
+use std::collections::HashMap;
 use std::io;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 const NFS3_OK: u32 = 0;
 const NF3DIR: u32 = 2;
@@ -176,7 +178,49 @@ fn connect_mount(
     nfs_port: u16,
     timeout: Duration,
 ) -> Result<RpcClient, String> {
-    let mount_port = match portmap_get_port(host, portmap_port, PROG_MOUNT, VERSION_3, timeout) {
+    let key = (host.to_string(), portmap_port, nfs_port);
+    if let Some(port) = cached_mount_port(&key) {
+        match RpcClient::connect(host, port, timeout) {
+            Ok(rpc) => return Ok(rpc),
+            Err(_) => forget_mount_port(&key),
+        }
+    }
+    let mount_port = lookup_mount_port(host, portmap_port, nfs_port, timeout);
+    remember_mount_port(key, mount_port);
+    RpcClient::connect(host, mount_port, timeout)
+}
+
+// Where each server's mountd listens, so every listing, scan and probe does not ask the rpcbind
+// again. Without it, a firewalled port 111 cost a full connect timeout per mount before the
+// fallback to the NFS port.
+type MountPortKey = (String, u16, u16);
+const MOUNT_PORT_TTL: Duration = Duration::from_secs(300);
+static MOUNT_PORTS: LazyLock<Mutex<HashMap<MountPortKey, (u16, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_mount_port(key: &MountPortKey) -> Option<u16> {
+    let ports = MOUNT_PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    ports
+        .get(key)
+        .filter(|(_, at)| at.elapsed() < MOUNT_PORT_TTL)
+        .map(|&(port, _)| port)
+}
+
+fn remember_mount_port(key: MountPortKey, port: u16) {
+    let mut ports = MOUNT_PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    ports.retain(|_, (_, at)| at.elapsed() < MOUNT_PORT_TTL);
+    ports.insert(key, (port, Instant::now()));
+}
+
+fn forget_mount_port(key: &MountPortKey) {
+    MOUNT_PORTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(key);
+}
+
+fn lookup_mount_port(host: &str, portmap_port: u16, nfs_port: u16, timeout: Duration) -> u16 {
+    match portmap_get_port(host, portmap_port, PROG_MOUNT, VERSION_3, timeout) {
         Ok(port) => port,
         Err(e) => {
             log::info!(
@@ -184,8 +228,7 @@ fn connect_mount(
             );
             nfs_port
         }
-    };
-    RpcClient::connect(host, mount_port, timeout)
+    }
 }
 
 /// Executa MOUNT v3 e devolve o file handle raiz do export.
@@ -360,6 +403,12 @@ impl NfsClient {
         }
 
         Ok((current_handle, current_size, current_is_dir))
+    }
+
+    /// NFS NULL procedure (RFC 1813 §3.3.0): `true` when the server still answers on this
+    /// connection. One round trip, used before reusing a pooled client.
+    pub fn ping(&mut self) -> bool {
+        self.rpc.call(PROG_NFS, VERSION_3, 0, &[]).is_ok()
     }
 
     /// How many LOOKUP calls this client made (diagnostics for the integration tests).
@@ -854,6 +903,28 @@ mod tests {
             NfsClient::open_export_via("127.0.0.1", no_rpcbind, both, "/export", T).unwrap();
 
         assert_eq!(root, vec![0xCD; 8]);
+    }
+
+    // Every listing, folder scan and thumbnail probe mounted again, and each mount asked the
+    // rpcbind first: with port 111 firewalled that was a full connect timeout every time.
+    #[test]
+    fn the_mountd_port_is_asked_from_the_rpcbind_once_per_server() {
+        let mountd = fake_rpc_server(|_, _, _| mount_ok(&[0x11; 4]));
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = asked.clone();
+        let portmap = fake_rpc_server(move |_, _, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut w = XdrWriter::new();
+            w.write_u32(mountd as u32);
+            w.into_bytes()
+        });
+        let nfsd = fake_rpc_server(|_, _, _| Vec::new());
+
+        for _ in 0..3 {
+            NfsClient::open_export_via("127.0.0.1", portmap, nfsd, "/export", T).unwrap();
+        }
+
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

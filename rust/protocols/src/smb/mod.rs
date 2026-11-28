@@ -26,6 +26,7 @@ pub mod uri;
 
 pub use uri::{SmbTarget, is_smb_uri, redact};
 
+use crate::SourceRuntime;
 use crate::chunking::split_range;
 use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry, until_cancelled};
 use crate::prefetch::RangeSource;
@@ -146,6 +147,16 @@ impl SmbSession {
             .into_iter()
             .filter(|e| e.name != "." && e.name != "..")
             .collect())
+    }
+
+    async fn open_reader(
+        &mut self,
+        path: &str,
+    ) -> Result<smb2::client::stream::FileReader, String> {
+        self.client
+            .open_file_reader(&self.tree, path)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn close(mut self) {
@@ -304,9 +315,13 @@ pub fn scan_has_media(
 /// (diferente das chamadas de UI acima, que sao curtas): playback pode durar
 /// horas e o Wi-Fi do Quest cai (doc, secao 6, aviso "Timeout e reconexao").
 pub struct SmbFileSource {
-    runtime: Runtime,
+    runtime: SourceRuntime,
     reader: Option<smb2::client::stream::FileReader>,
     size: u64,
+    /// Set by `open_for_probe`: the pooled session the reader runs on, handed back on drop.
+    pooled: Option<(SmbTarget, SmbSession)>,
+    /// A failed read may mean the session died; it then does not go back to the pool.
+    read_failed: bool,
 }
 
 impl SmbFileSource {
@@ -327,15 +342,64 @@ impl SmbFileSource {
         })?;
         let size = reader.size();
         Ok(Self {
-            runtime,
+            runtime: SourceRuntime::Own(runtime),
             reader: Some(reader),
             size,
+            pooled: None,
+            read_failed: false,
+        })
+    }
+
+    /// Like `open`, on a session from the pool shared with listings and folder scans, so a
+    /// thumbnail probe skips the TCP connect, NEGOTIATE and NTLM rounds. A pooled session that
+    /// fails to open the file (dead after a server restart) is replaced by a fresh one. Without
+    /// `auto_reconnect`: a probe that loses its connection mid-read just fails.
+    pub fn open_for_probe(t: &SmbTarget) -> Result<Self, String> {
+        let (session, reader) = crate::POOL_RUNTIME.block_on(async {
+            if let Some(mut session) = checkout(t) {
+                match session.open_reader(&t.path).await {
+                    Ok(reader) => return Ok((session, reader)),
+                    Err(e) => {
+                        log::warn!(
+                            "SMB: probe open failed on a pooled session ({e}), reconnecting..."
+                        );
+                        dispose(vec![session]);
+                    }
+                }
+            }
+            let mut session = SmbSession::connect(t).await?;
+            match session.open_reader(&t.path).await {
+                Ok(reader) => Ok((session, reader)),
+                Err(e) => {
+                    dispose(vec![session]);
+                    Err(e)
+                }
+            }
+        })?;
+        Ok(Self {
+            runtime: SourceRuntime::Pool,
+            size: reader.size(),
+            reader: Some(reader),
+            pooled: Some((t.clone(), session)),
+            read_failed: false,
         })
     }
 }
 
 impl RangeSource for SmbFileSource {
     fn read_range(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.try_read_range(offset, buf);
+        self.read_failed |= result.is_err();
+        result
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.size)
+    }
+}
+
+impl SmbFileSource {
+    fn try_read_range(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         let Some(reader) = self.reader.as_ref() else {
             return Err(io::Error::other("SmbFileSource ja fechado"));
         };
@@ -430,10 +494,6 @@ impl RangeSource for SmbFileSource {
         }
         Ok(total)
     }
-
-    fn len(&self) -> Option<u64> {
-        Some(self.size)
-    }
 }
 
 impl Drop for SmbFileSource {
@@ -441,8 +501,16 @@ impl Drop for SmbFileSource {
         // Fecha o handle no servidor de forma limpa em vez de so deixar a
         // conexao cair (que tambem libera o handle, mas so depois do timeout
         // de lease do servidor).
-        if let Some(reader) = self.reader.take() {
-            let _ = self.runtime.block_on(reader.close());
+        let closed = match self.reader.take() {
+            Some(reader) => self.runtime.block_on(reader.close()).is_ok(),
+            None => true,
+        };
+        if let Some((target, session)) = self.pooled.take() {
+            if closed && !self.read_failed {
+                checkin(&target, session);
+            } else {
+                dispose(vec![session]);
+            }
         }
     }
 }

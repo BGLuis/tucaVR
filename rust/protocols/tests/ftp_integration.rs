@@ -11,7 +11,7 @@
 //! `cargo test -p protocols -- --ignored`.
 mod common;
 
-use common::sha256_hex;
+use common::{TcpProxy, sha256_hex};
 use media_logic::session::InterruptHandle;
 use protocols::ftp::{
     FtpFileSource, FtpSession, FtpTarget, list_directory, scan_has_media, scan_on,
@@ -164,4 +164,46 @@ fn ftp_file_source_backward_seek_after_forward_read() {
         .expect("leitura completa apos salto pra tras falhou");
 
     assert_eq!(sha256_hex(&buf), expected_sha256());
+}
+
+/// Thumbnail probes take the control connection a listing left in the pool (no new login), read
+/// the right bytes, give it back when the transfer ran to the end, and still work after the server
+/// dropped every connection (the stale session fails NOOP and is replaced).
+#[test]
+#[ignore]
+fn a_probe_reuses_the_pooled_session_and_reconnects_after_a_drop() {
+    let direct = target();
+    let proxy = TcpProxy::start(&direct.host, direct.port);
+    let proxied = FtpTarget {
+        host: "127.0.0.1".to_string(),
+        port: proxy.port(),
+        ..direct
+    };
+    let file = FtpTarget {
+        path: test_file_name(),
+        ..proxied.clone()
+    };
+    let read_all = |source: FtpFileSource| {
+        let mut data = Vec::new();
+        PrefetchReader::without_read_ahead(source, 256 * 1024)
+            .read_to_end(&mut data)
+            .expect("leitura do probe falhou");
+        common::sha256_hex(&data)
+    };
+
+    list_directory(&proxied, "").expect("listagem falhou");
+    for _ in 0..3 {
+        let source = FtpFileSource::open_for_probe(&file).expect("probe falhou");
+        assert_eq!(read_all(source), expected_sha256());
+    }
+    assert_eq!(
+        proxy.connections(),
+        1,
+        "listagem e probes na mesma conexao de controle"
+    );
+
+    proxy.drop_connections();
+    let source = FtpFileSource::open_for_probe(&file).expect("probe apos queda deveria reconectar");
+    assert_eq!(read_all(source), expected_sha256());
+    assert_eq!(proxy.connections(), 2);
 }

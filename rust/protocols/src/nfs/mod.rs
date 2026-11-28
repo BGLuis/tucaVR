@@ -6,27 +6,77 @@ pub mod source;
 pub mod uri;
 
 use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry};
+use crate::session_pool::{MAX_IDLE_PER_KEY, PoolKey, SESSION_TTL, SessionPool};
 use client::list_exports as list_exports_on_server;
-pub use client::{NfsClient, NfsDirEntry};
+pub use client::{FileHandle, NfsClient, NfsDirEntry};
 use media_logic::session::InterruptHandle;
 pub use source::NfsFileSource;
+use std::sync::LazyLock;
 pub use uri::{NfsTarget, is_nfs_uri, redact};
 
-/// Lista os arquivos e pastas dentro de um diretorio NFS
-pub fn list_directory(target: &NfsTarget, dir_path: &str) -> Result<Vec<NfsDirEntry>, String> {
-    let (mut client, root_handle) = NfsClient::open_export(
+/// A mounted export: the NFS connection plus the export's root handle.
+pub(crate) struct NfsSession {
+    pub(crate) client: NfsClient,
+    pub(crate) root: FileHandle,
+    epoch: u64,
+}
+
+impl NfsSession {
+    pub(crate) fn new(client: NfsClient, root: FileHandle, epoch: u64) -> Self {
+        Self {
+            client,
+            root,
+            epoch,
+        }
+    }
+}
+
+static NFS_POOL: LazyLock<SessionPool<NfsSession>> =
+    LazyLock::new(|| SessionPool::new(SESSION_TTL, MAX_IDLE_PER_KEY));
+
+fn pool_key(target: &NfsTarget) -> PoolKey {
+    PoolKey::new(&target.host, target.port, &[&target.export_path])
+}
+
+/// A pooled mount that still answers the NULL procedure, or a new one. Reuse skips the rpcbind
+/// query, the MOUNT and the two TCP connects; a connection the server dropped while idle (restart)
+/// fails the ping and is closed instead of failing the caller.
+pub(crate) fn checkout_or_mount(target: &NfsTarget) -> Result<NfsSession, String> {
+    loop {
+        let (session, _expired) = NFS_POOL.checkout(&pool_key(target));
+        let Some(mut session) = session else { break };
+        if session.client.ping() {
+            return Ok(session);
+        }
+    }
+    let epoch = NFS_POOL.epoch(&target.host, target.port);
+    let (client, root) = NfsClient::open_export(
         &target.host,
         target.port,
         &target.export_path,
         crate::connect_timeout(),
     )?;
-    let (target_handle, _, is_dir) = client.resolve_path(&root_handle, dir_path)?;
+    Ok(NfsSession::new(client, root, epoch))
+}
+
+pub(crate) fn checkin(target: &NfsTarget, session: NfsSession) {
+    let epoch = session.epoch;
+    drop(NFS_POOL.checkin(pool_key(target), session, epoch));
+}
+
+/// Lista os arquivos e pastas dentro de um diretorio NFS
+pub fn list_directory(target: &NfsTarget, dir_path: &str) -> Result<Vec<NfsDirEntry>, String> {
+    let mut session = checkout_or_mount(target)?;
+    let (target_handle, _, is_dir) = session.client.resolve_path(&session.root, dir_path)?;
 
     if !is_dir {
+        checkin(target, session);
         return Err(format!("'{dir_path}' nao e um diretorio no export NFS"));
     }
 
-    client.readdir(&target_handle)
+    let entries = session.client.readdir(&target_handle)?;
+    checkin(target, session);
+    Ok(entries)
 }
 
 /// Lista os exports disponiveis no servidor NFS
@@ -44,13 +94,13 @@ pub fn scan_has_media(
     if cancel.is_stopped() {
         return Ok(ScanResult::timed_out_assume_has_media());
     }
-    let (mut client, root_handle) = NfsClient::open_export(
-        &target.host,
-        target.port,
-        &target.export_path,
-        crate::connect_timeout(),
-    )?;
-    Ok(scan_on(&mut client, &root_handle, dir_path, cancel))
+    let mut session = checkout_or_mount(target)?;
+    let result = scan_on(&mut session.client, &session.root, dir_path, cancel);
+    // A scan that did not finish may have stopped on a listing error: do not pool that session.
+    if result.completed_fully {
+        checkin(target, session);
+    }
+    Ok(result)
 }
 
 /// A folder the walk still has to list: its path, and its handle when READDIRPLUS gave one.

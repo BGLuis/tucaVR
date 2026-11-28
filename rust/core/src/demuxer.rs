@@ -165,7 +165,7 @@ impl Demuxer {
         let mut network_stats = None;
 
         let ictx = if let Some(target) = protocols::smb::SmbTarget::from_internal(path) {
-            let shared = Self::smb_source(path, &target, cache)?;
+            let shared = Self::smb_source(path, &target, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -178,7 +178,10 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::ftp::FtpTarget::from_internal(path) {
-            let source = protocols::ftp::FtpFileSource::open(&target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::ftp::FtpFileSource::open(&target)?,
+                FetchProfile::Probe => protocols::ftp::FtpFileSource::open_for_probe(&target)?,
+            };
             let reader = profile.reader(source);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -191,7 +194,7 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::sftp::SftpTarget::from_internal(path) {
-            let shared = Self::sftp_source(path, &target, cache)?;
+            let shared = Self::sftp_source(path, &target, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -204,7 +207,10 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::nfs::NfsTarget::from_internal(path) {
-            let source = protocols::nfs::NfsFileSource::open(&target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::nfs::NfsFileSource::open(&target)?,
+                FetchProfile::Probe => protocols::nfs::NfsFileSource::open_for_probe(&target)?,
+            };
             let reader = profile.reader(source);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -335,9 +341,13 @@ impl Demuxer {
         path: &str,
         target: &protocols::sftp::SftpTarget,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::sftp::SftpFileSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::sftp::SftpFileSource::open(target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::sftp::SftpFileSource::open(target)?,
+                FetchProfile::Probe => protocols::sftp::SftpFileSource::open_for_probe(target)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Sftp(cached_path, conn) = cache {
@@ -356,9 +366,13 @@ impl Demuxer {
         path: &str,
         target: &protocols::smb::SmbTarget,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::smb::SmbFileSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::smb::SmbFileSource::open(target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::smb::SmbFileSource::open(target)?,
+                FetchProfile::Probe => protocols::smb::SmbFileSource::open_for_probe(target)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Smb(cached_path, conn) = cache {
