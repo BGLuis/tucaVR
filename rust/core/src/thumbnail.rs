@@ -360,7 +360,9 @@ pub fn generate_strip(
     STRIP_CANCELLED.store(false, Ordering::Relaxed);
 
     ffmpeg::init().ok()?;
-    let mut demuxer = Demuxer::new(path).ok()?;
+    // Probe-sized fetches: each position reads one keyframe after a seek 15 s away, so the 4-12
+    // MiB playback read-ahead was mostly bytes nobody decoded.
+    let mut demuxer = Demuxer::open_probe(path, None).ok()?;
     let video_stream_index = demuxer.video_stream_index?;
     let stream = demuxer.input_context.stream(video_stream_index)?;
     let mut codec_context =
@@ -376,7 +378,14 @@ pub fn generate_strip(
         // constante acima) — tenta decode por HARDWARE em vez de desistir.
         // MediaCodec e um ASIC dedicado, nao compete por RAM/CPU geral do
         // jeito que o software compete com a reproducao real concorrente.
-        return generate_strip_hw(path, interval_secs, max_width, max_height);
+        drop(decoder);
+        return generate_strip_hw(
+            demuxer,
+            video_stream_index,
+            interval_secs,
+            max_width,
+            max_height,
+        );
     }
 
     let (mut format_3d, confidence, _) =
@@ -417,10 +426,6 @@ pub fn generate_strip(
         ) {
             chunk.copy_from_slice(&image.rgba);
         }
-
-        // Mitigacao de pico de memoria (nao tuning de performance): da espaco pra
-        // reproducao de verdade antes do proximo decode caro de software.
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
     // Cancelada antes de terminar (usuario soltou o arrasto) — nao devolve um
@@ -448,21 +453,18 @@ pub fn generate_strip(
 /// `RawFrame`/`decode_one_frame_raw`), evitando precisar de um contexto
 /// GL/Vulkan headless soo pra ler os pixels de volta.
 ///
-/// Recria o `HwDecoder` inteiro a cada posicao da trilha em vez de
-/// `flush()`: e o UNICO padrao ja validado em hardware neste projeto pra
-/// "seek durante decode MediaCodec" (`PlaybackController::seek` tambem
-/// recria a sessao inteira, ver playback.rs) — `flush()` nunca foi
-/// exercitado aqui, e o custo de recriar (dezenas de ms por posicao, mais
-/// caro que flush) e aceitavel pra uma trilha gerada em background.
+/// One `HwDecoder` for the whole strip, flushed between positions: without a Surface, a seek
+/// needs a flush and a keyframe after it (Android `MediaCodec` reference, "Seeking"), the pattern
+/// `playback.rs` already uses for in-session seeks. The codec config is resubmitted after every
+/// flush, since a flush before the first output can drop it. If a flush fails, the decoder is
+/// recreated, as every position used to.
 fn generate_strip_hw(
-    path: &str,
+    mut demuxer: Demuxer,
+    video_stream_index: usize,
     interval_secs: f64,
     max_width: u32,
     max_height: u32,
 ) -> Option<ThumbnailStrip> {
-    STRIP_CANCELLED.store(false, Ordering::Relaxed);
-    let mut demuxer = Demuxer::new(path).ok()?;
-    let video_stream_index = demuxer.video_stream_index?;
     let stream = demuxer.input_context.stream(video_stream_index)?;
     let codec_id = stream.parameters().id();
     let (mime, video_is_nal_based) = crate::decoder::mime_for_codec_id(codec_id).ok()?;
@@ -495,6 +497,19 @@ fn generate_strip_hw(
     let mut rgba = vec![0u8; count * frame_len];
     let mut ok_count = 0usize;
 
+    let new_decoder = || {
+        let mut format = MediaFormat::new();
+        format.set_str("mime", mime);
+        format.set_i32("width", src_width as i32);
+        format.set_i32("height", src_height as i32);
+        HwDecoder::new_configured_and_started(mime, &format, None)
+            .inspect_err(|e| log_thumb_once(&format!("generate_strip_hw: setup falhou: {e}")))
+            .ok()
+    };
+    let mut decoder_slot: Option<HwDecoder> = None;
+    // `true` once the decoder in the slot was fed: the next position flushes it first.
+    let mut fed = false;
+
     for (i, chunk) in rgba.chunks_exact_mut(frame_len).enumerate() {
         if STRIP_CANCELLED.load(Ordering::Relaxed) {
             break;
@@ -505,24 +520,27 @@ fn generate_strip_hw(
             continue;
         }
 
-        let mut format = MediaFormat::new();
-        format.set_str("mime", mime);
-        format.set_i32("width", src_width as i32);
-        format.set_i32("height", src_height as i32);
-        let mut video_decoder = match HwDecoder::new_configured_and_started(mime, &format, None) {
-            Ok(d) => d,
-            Err(e) => {
-                log_thumb_once(&format!("generate_strip_hw: setup falhou: {e}"));
-                continue;
+        let flush_failed = fed && decoder_slot.as_ref().is_some_and(|d| d.flush().is_err());
+        if flush_failed {
+            log_thumb_once("generate_strip_hw: flush falhou, recriando o decoder");
+            if let Some(decoder) = decoder_slot.take() {
+                let _ = decoder.stop();
             }
+        }
+        if decoder_slot.is_none() {
+            decoder_slot = new_decoder();
+        }
+        let Some(video_decoder) = decoder_slot.as_mut() else {
+            continue;
         };
+        fed = true;
         if let Some(sps) = &sps_pps {
             let _ = video_decoder.decode_packet(sps, 0, 2, |_| true, || {}, || true);
         }
 
         match decode_and_scale_hw(
             &mut demuxer,
-            &mut video_decoder,
+            video_decoder,
             video_stream_index,
             video_is_nal_based,
             max_width,
@@ -534,7 +552,9 @@ fn generate_strip_hw(
             }
             None => log_thumb_once("generate_strip_hw: decode_and_scale_hw retornou None"),
         }
-        let _ = video_decoder.stop();
+    }
+    if let Some(decoder) = decoder_slot {
+        let _ = decoder.stop();
     }
 
     let cancelled = STRIP_CANCELLED.load(Ordering::Relaxed);
