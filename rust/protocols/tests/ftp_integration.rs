@@ -207,3 +207,27 @@ fn a_probe_reuses_the_pooled_session_and_reconnects_after_a_drop() {
     assert_eq!(read_all(source), expected_sha256());
     assert_eq!(proxy.connections(), 2);
 }
+
+/// Deleting a server drops its pooled sessions: the next listing has to log in again.
+#[test]
+#[ignore]
+fn close_pooled_sessions_forces_a_new_login() {
+    let direct = target();
+    let proxy = TcpProxy::start(&direct.host, direct.port);
+    let proxied = FtpTarget {
+        host: "127.0.0.1".to_string(),
+        port: proxy.port(),
+        ..direct
+    };
+
+    list_directory(&proxied, "").expect("primeira listagem falhou");
+    list_directory(&proxied, "").expect("segunda listagem falhou");
+    assert_eq!(
+        proxy.connections(),
+        1,
+        "a segunda listagem reusa a sessao do pool"
+    );
+    protocols::ftp::close_pooled_sessions(&proxied.host, proxied.port);
+    list_directory(&proxied, "").expect("listagem apos fechar falhou");
+    assert_eq!(proxy.connections(), 2);
+}

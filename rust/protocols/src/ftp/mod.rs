@@ -179,6 +179,12 @@ fn checkin(t: &FtpTarget, session: FtpSession) {
     drop(FTP_POOL.checkin(pool_key(t), session, epoch));
 }
 
+/// Drops every pooled session of a server (called when the user deletes it). Dropping closes
+/// the control connection without a QUIT, so a dead server never stalls the caller.
+pub fn close_pooled_sessions(host: &str, port: u16) {
+    drop(FTP_POOL.drain_server(host, port));
+}
+
 /// The server answered "unknown command" / "not implemented": no other folder will get a different
 /// answer on this server, unlike a 550 for one unreadable folder.
 fn is_unsupported_command(err: &FtpError) -> bool {

@@ -2527,13 +2527,23 @@ class VRActivity : NativeActivity() {
         port: Int,
     ): String
 
-    // Drops the pooled SMB/SFTP sessions of a removed server (does not block).
+    // Drops the pooled SMB/SFTP/FTP/NFS sessions of a removed server (does not block).
     external fun nativeSmbClosePooledSessions(
         host: String,
         port: Int,
     )
 
     external fun nativeSftpClosePooledSessions(
+        host: String,
+        port: Int,
+    )
+
+    external fun nativeFtpClosePooledSessions(
+        host: String,
+        port: Int,
+    )
+
+    external fun nativeNfsClosePooledSessions(
         host: String,
         port: Int,
     )

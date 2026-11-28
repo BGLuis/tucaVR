@@ -64,6 +64,12 @@ pub(crate) fn checkin(target: &NfsTarget, session: NfsSession) {
     drop(NFS_POOL.checkin(pool_key(target), session, epoch));
 }
 
+/// Drops every pooled mount of a server (called when the user deletes it). NFSv3 keeps no
+/// server-side state to release: dropping closes the TCP connection.
+pub fn close_pooled_sessions(host: &str, port: u16) {
+    drop(NFS_POOL.drain_server(host, port));
+}
+
 /// Lista os arquivos e pastas dentro de um diretorio NFS
 pub fn list_directory(target: &NfsTarget, dir_path: &str) -> Result<Vec<NfsDirEntry>, String> {
     let mut session = checkout_or_mount(target)?;

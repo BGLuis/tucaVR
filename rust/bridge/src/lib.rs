@@ -1892,7 +1892,7 @@ pub extern "C" fn sftp_probe_host_key(
     }
 }
 
-/// Drops the pooled SMB/SFTP sessions of a server (called when the user removes it).
+/// Drops the pooled SMB/SFTP/FTP/NFS sessions of a server (called when the user removes it).
 /// Does not block: the sessions are closed in the background.
 #[no_mangle]
 pub extern "C" fn smb_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
@@ -1905,6 +1905,20 @@ pub extern "C" fn smb_close_pooled_sessions(host: *const std::os::raw::c_char, p
 pub extern "C" fn sftp_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
     if let Some(host) = unsafe { cstr_to_string(host) } {
         protocols::sftp::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ftp_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
+    if let Some(host) = unsafe { cstr_to_string(host) } {
+        protocols::ftp::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nfs_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
+    if let Some(host) = unsafe { cstr_to_string(host) } {
+        protocols::nfs::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
     }
 }
 
