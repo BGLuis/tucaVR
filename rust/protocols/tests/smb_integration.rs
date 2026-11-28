@@ -10,6 +10,7 @@
 mod common;
 
 use common::{TcpProxy, sha256_hex};
+use media_logic::session::InterruptHandle;
 use protocols::prefetch::PrefetchReader;
 use protocols::smb::{
     SmbFileSource, SmbTarget, close_pooled_sessions, list_directory, list_shares, scan_has_media,
@@ -94,7 +95,7 @@ fn list_directory_finds_test_file() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_no_media_for_fixture_with_only_a_non_media_file() {
-    let result = scan_has_media(&auth_target(), "scan/empty-a")
+    let result = scan_has_media(&auth_target(), "scan/empty-a", InterruptHandle::new())
         .expect("scan_has_media falhou contra o servidor real");
     assert!(!result.has_media);
     assert!(result.completed_fully);
@@ -124,7 +125,8 @@ fn listing_root_and_scanning_three_folders_authenticates_once() {
 
     list_directory(&target, "").expect("list_directory da raiz falhou");
     for folder in ["empty-a", "empty-b", "empty-c"] {
-        let result = scan_has_media(&target, &format!("scan/{folder}")).expect("scan falhou");
+        let result = scan_has_media(&target, &format!("scan/{folder}"), InterruptHandle::new())
+            .expect("scan falhou");
         assert!(!result.has_media && result.completed_fully, "{folder}");
     }
 
@@ -160,8 +162,8 @@ fn scan_has_media_does_not_report_empty_when_the_pooled_connection_is_dropped() 
 
     list_directory(&target, "").expect("primeira listagem falhou");
     proxy.drop_connections();
-    let result =
-        scan_has_media(&target, "scan/with-media").expect("scan apos queda deveria reconectar");
+    let result = scan_has_media(&target, "scan/with-media", InterruptHandle::new())
+        .expect("scan apos queda deveria reconectar");
 
     assert!(result.has_media, "a pasta tem clip.mp4");
     assert!(result.completed_fully);

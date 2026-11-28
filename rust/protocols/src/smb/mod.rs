@@ -27,9 +27,11 @@ pub mod uri;
 pub use uri::{SmbTarget, is_smb_uri, redact};
 
 use crate::chunking::split_range;
+use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry, until_cancelled};
 use crate::prefetch::RangeSource;
 use crate::session_pool::{MAX_IDLE_PER_KEY, PoolKey, SESSION_TTL, SessionPool};
 use futures_util::future::join_all;
+use media_logic::session::InterruptHandle;
 use smb2::{ClientConfig, SmbClient};
 use std::io;
 use std::sync::LazyLock;
@@ -237,60 +239,60 @@ pub fn list_directory(t: &SmbTarget, path: &str) -> Result<Vec<SmbDirEntry>, Str
     })
 }
 
-/// Recursive folder walk checking for media files, using a dedicated session from the pool.
-pub fn scan_has_media(t: &SmbTarget, path: &str) -> Result<crate::folder_scan::ScanResult, String> {
+/// Breadth-first folder walk checking for media files (see `crate::folder_scan`), on one session
+/// from the pool. Each listing is raced against `cancel`.
+pub fn scan_has_media(
+    t: &SmbTarget,
+    path: &str,
+    cancel: InterruptHandle,
+) -> Result<ScanResult, String> {
     crate::POOL_RUNTIME.block_on(async {
-        let deadline = crate::folder_scan::deadline_from_now();
-        let (mut session, first_entries) = list_on_session(t, path).await?;
+        let mut walk = FolderWalk::new(path.to_string(), cancel.clone());
+        let Some(first) = until_cancelled(list_on_session(t, path), &cancel).await else {
+            walk.abandon();
+            return Ok(walk.result());
+        };
+        let (mut session, first_entries) = first?;
 
         let mut pending_entries = Some(first_entries);
-        let mut stack = vec![path.to_string()];
-        let (mut found, mut timed_out, mut skipped_unreadable) = (false, false, false);
-
-        while let Some(current) = stack.pop() {
-            if std::time::Instant::now() > deadline {
-                timed_out = true;
-                break;
-            }
+        while let Some(current) = walk.next_dir() {
             let entries = match pending_entries.take() {
                 Some(entries) => entries,
-                None => match session.list(&current).await {
-                    Ok(e) => e,
-                    Err(_) => {
-                        skipped_unreadable = true;
+                None => match until_cancelled(session.list(&current), &cancel).await {
+                    Some(Ok(e)) => e,
+                    Some(Err(_)) => {
+                        walk.skip_unreadable();
                         continue;
+                    }
+                    None => {
+                        walk.abandon();
+                        break;
                     }
                 },
             };
-            for e in &entries {
+            walk.visit(entries.into_iter().map(|e| {
                 if e.is_directory {
-                    let child = if current.is_empty() {
-                        e.name.clone()
+                    WalkEntry::Dir(if current.is_empty() {
+                        e.name
                     } else {
                         format!("{}/{}", current, e.name)
-                    };
-                    stack.push(child);
+                    })
                 } else if crate::folder_scan::is_media_filename(&e.name) {
-                    found = true;
-                    break;
+                    WalkEntry::Media
+                } else {
+                    WalkEntry::Other
                 }
-            }
-            if found {
-                break;
-            }
+            }));
         }
 
-        // A failed listing may mean the session died: do not give it back to the pool.
-        if skipped_unreadable {
+        // A failed listing may mean the session died, and an abandoned one may still have a reply
+        // in flight: neither goes back to the pool.
+        if walk.skipped_unreadable() || walk.was_cancelled() {
             dispose(vec![session]);
         } else {
             checkin(t, session);
         }
-        Ok(crate::folder_scan::ScanResult::from_walk(
-            found,
-            timed_out,
-            skipped_unreadable,
-        ))
+        Ok(walk.result())
     })
 }
 

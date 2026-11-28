@@ -12,6 +12,7 @@
 mod common;
 
 use common::sha256_hex;
+use media_logic::session::InterruptHandle;
 use protocols::ftp::{FtpFileSource, FtpTarget, list_directory, scan_has_media};
 use protocols::prefetch::PrefetchReader;
 use std::io::Read;
@@ -66,7 +67,7 @@ fn list_directory_finds_test_file() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_no_media_for_fixture_with_only_a_non_media_file() {
-    let result = scan_has_media(&target(), "scan/empty-a")
+    let result = scan_has_media(&target(), "scan/empty-a", InterruptHandle::new())
         .expect("scan_has_media falhou contra o servidor real");
     assert!(!result.has_media);
     assert!(result.completed_fully);

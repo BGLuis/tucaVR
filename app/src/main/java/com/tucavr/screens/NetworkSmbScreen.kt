@@ -30,6 +30,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -545,15 +546,18 @@ class NetworkSmbScreen(
                     folderKeyFor = { entry -> CacheKeys.forFolder("smb", server.host, server.port, server.share, entry.path) },
                     scanFnFor = { entry ->
                         {
-                            activity.nativeSmbScanFolderHasMedia(
-                                server.host,
-                                server.port,
-                                server.username,
-                                server.password,
-                                server.domain,
-                                server.share,
-                                entry.path,
-                            )
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeSmbScanFolderHasMedia(
+                                    server.host,
+                                    server.port,
+                                    server.username,
+                                    server.password,
+                                    server.domain,
+                                    server.share,
+                                    entry.path,
+                                    cancelToken,
+                                )
+                            }
                         }
                     },
                 ),

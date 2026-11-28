@@ -10,6 +10,7 @@
 mod common;
 
 use common::sha256_hex;
+use media_logic::session::InterruptHandle;
 use protocols::nfs::{NfsFileSource, NfsTarget, list_directory, list_exports, scan_has_media};
 use protocols::prefetch::PrefetchReader;
 use std::io::Read;
@@ -127,6 +128,7 @@ fn nfs_file_source_reads_a_file_spanning_many_reads_matching_sha256() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_media_in_the_dash_fixture() {
-    let result = scan_has_media(&target(), "dash").expect("scan_has_media falhou");
+    let result =
+        scan_has_media(&target(), "dash", InterruptHandle::new()).expect("scan_has_media falhou");
     assert!(result.has_media, "a pasta dash tem video.mp4");
 }

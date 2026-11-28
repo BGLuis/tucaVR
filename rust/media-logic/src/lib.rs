@@ -19,6 +19,7 @@
 pub mod audio_resample;
 pub mod av1;
 pub mod buffer_gate;
+pub mod cancel_registry;
 pub mod codec;
 pub mod color;
 pub mod error_ring;

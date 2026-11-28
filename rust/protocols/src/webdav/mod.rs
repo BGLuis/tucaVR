@@ -11,8 +11,10 @@ pub mod uri;
 pub use uri::{WebdavTarget, is_webdav_uri, redact};
 
 use crate::chunking::split_range;
+use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry};
 use crate::prefetch::RangeSource;
 use crate::xml_text;
+use media_logic::session::InterruptHandle;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::io;
@@ -272,51 +274,37 @@ fn list_directory_with_client(
     parse_multistatus_xml(reader, &url)
 }
 
-/// Varredura recursiva "esta pasta tem alguma midia reproduzivel?" -- ver
-/// `crate::folder_scan`. Reusa o MESMO cliente HTTP (pool de conexoes
-/// keep-alive) pra todas as subpastas visitadas, pilha explicita, sem
-/// limite de profundidade fixo, para no primeiro arquivo de midia ou no
-/// deadline de seguranca.
+/// Breadth-first walk "does this folder hold any playable media?" (see `crate::folder_scan`),
+/// reusing one HTTP client (and its keep-alive pool) for every folder it lists.
 pub fn scan_has_media(
     target: &WebdavTarget,
     dir_path: &str,
-) -> Result<crate::folder_scan::ScanResult, String> {
+    cancel: InterruptHandle,
+) -> Result<ScanResult, String> {
     let client = create_client(target)?;
-    let deadline = crate::folder_scan::deadline_from_now();
-
-    let mut stack = vec![dir_path.to_string()];
-    let mut result = crate::folder_scan::ScanResult::exhausted_empty();
-
-    while let Some(current) = stack.pop() {
-        if std::time::Instant::now() > deadline {
-            result = crate::folder_scan::ScanResult::timed_out_assume_has_media();
-            break;
-        }
-        let entries = match list_directory_with_client(&client, target, &current) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let mut found = false;
-        for e in &entries {
-            if e.is_dir {
-                let child = if current.is_empty() {
-                    e.name.clone()
-                } else {
-                    format!("{}/{}", current.trim_end_matches('/'), e.name)
-                };
-                stack.push(child);
-            } else if crate::folder_scan::is_media_filename(&e.name) {
-                found = true;
-                break;
-            }
-        }
-        if found {
-            result = crate::folder_scan::ScanResult::found();
-            break;
-        }
-    }
-
-    Ok(result)
+    Ok(
+        FolderWalk::new(dir_path.to_string(), cancel).run_blocking(|current: &String| {
+            let entries = list_directory_with_client(&client, target, current)?;
+            Ok::<_, String>(
+                entries
+                    .into_iter()
+                    .map(|e| {
+                        if e.is_dir {
+                            WalkEntry::Dir(if current.is_empty() {
+                                e.name
+                            } else {
+                                format!("{}/{}", current.trim_end_matches('/'), e.name)
+                            })
+                        } else if crate::folder_scan::is_media_filename(&e.name) {
+                            WalkEntry::Media
+                        } else {
+                            WalkEntry::Other
+                        }
+                    })
+                    .collect(),
+            )
+        }),
+    )
 }
 
 fn parse_content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {

@@ -145,14 +145,16 @@ extern "C" {
     // rust/bridge/src/lib.rs::smb_scan_folder_has_media.
     extern char* smb_scan_folder_has_media(const char* host, int32_t port, const char* username,
                                             const char* password, const char* domain,
-                                            const char* share, const char* path);
+                                            const char* share, const char* path,
+                                            uint64_t cancel_token);
     // FTP
     extern void start_ftp_playback(const char* host, int32_t port, const char* path,
                                     const char* username, const char* password, float startTimeSec);
     extern char* ftp_list_directory(const char* host, int32_t port, const char* username,
                                      const char* password, const char* path);
     extern char* ftp_scan_folder_has_media(const char* host, int32_t port, const char* username,
-                                            const char* password, const char* path);
+                                            const char* password, const char* path,
+                                            uint64_t cancel_token);
     // SFTP
     extern void start_sftp_playback(const char* host, int32_t port, const char* path,
                                      const char* username, const char* password,
@@ -163,7 +165,8 @@ extern "C" {
                                       const char* expected_fingerprint, const char* path);
     extern char* sftp_scan_folder_has_media(const char* host, int32_t port, const char* username,
                                              const char* password, const char* private_key,
-                                             const char* expected_fingerprint, const char* path);
+                                             const char* expected_fingerprint, const char* path,
+                                             uint64_t cancel_token);
     extern char* sftp_probe_host_key(const char* host, int32_t port);
     extern void smb_close_pooled_sessions(const char* host, int32_t port);
     extern void sftp_close_pooled_sessions(const char* host, int32_t port);
@@ -174,7 +177,8 @@ extern "C" {
                                      const char* dir_path, int32_t version);
     extern char* nfs_list_exports(const char* host, int32_t port);
     extern char* nfs_scan_folder_has_media(const char* host, int32_t port, const char* export_path,
-                                            const char* dir_path, int32_t version);
+                                            const char* dir_path, int32_t version,
+                                            uint64_t cancel_token);
     // WebDAV
     extern void start_webdav_playback(const char* host, int32_t port, const char* base_path,
                                       const char* file_path, const char* username,
@@ -187,7 +191,8 @@ extern "C" {
     extern char* webdav_scan_folder_has_media(const char* host, int32_t port, const char* base_path,
                                                const char* dir_path, const char* username,
                                                const char* password, int32_t use_https,
-                                               int32_t accept_invalid_certs);
+                                               int32_t accept_invalid_certs,
+                                               uint64_t cancel_token);
     // Descoberta Automática (mDNS + SSDP)
     extern char* discovery_scan_network(uint32_t timeout_ms);
     // DLNA
@@ -219,6 +224,7 @@ extern "C" {
                                              uint32_t* out_width, uint32_t* out_height, size_t* out_len);
     extern void thumbnail_session_close(uint64_t handle);
     extern void cancel_thumbnail_generation(uint64_t cancel_token);
+    extern void cancel_folder_scan(uint64_t cancel_token);
     extern void free_rust_thumbnail_buffer(uint8_t* ptr, size_t len);
     // Preview de arrasto no seekbar (T-seek-ux) — mesmo contrato de
     // vr_player_app.cpp: trilha de thumbnails em vez de 1 so, ver
@@ -1086,14 +1092,14 @@ Java_com_tucavr_VRActivity_nativeSmbScanFolderHasMedia(JNIEnv* env, jobject,
                                                          jstring host, jint port,
                                                          jstring username, jstring password,
                                                          jstring domain, jstring share,
-                                                         jstring path) {
+                                                         jstring path, jlong cancelToken) {
     const char* h = env->GetStringUTFChars(host, nullptr);
     const char* u = env->GetStringUTFChars(username, nullptr);
     const char* pw = env->GetStringUTFChars(password, nullptr);
     const char* d = env->GetStringUTFChars(domain, nullptr);
     const char* sh = env->GetStringUTFChars(share, nullptr);
     const char* p = env->GetStringUTFChars(path, nullptr);
-    char* result = smb_scan_folder_has_media(h, (int32_t)port, u, pw, d, sh, p);
+    char* result = smb_scan_folder_has_media(h, (int32_t)port, u, pw, d, sh, p, (uint64_t)cancelToken);
     env->ReleaseStringUTFChars(host, h);
     env->ReleaseStringUTFChars(username, u);
     env->ReleaseStringUTFChars(password, pw);
@@ -1143,12 +1149,12 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_tucavr_VRActivity_nativeFtpScanFolderHasMedia(JNIEnv* env, jobject,
                                                          jstring host, jint port,
                                                          jstring username, jstring password,
-                                                         jstring path) {
+                                                         jstring path, jlong cancelToken) {
     const char* h = env->GetStringUTFChars(host, nullptr);
     const char* u = env->GetStringUTFChars(username, nullptr);
     const char* pw = env->GetStringUTFChars(password, nullptr);
     const char* p = env->GetStringUTFChars(path, nullptr);
-    char* result = ftp_scan_folder_has_media(h, (int32_t)port, u, pw, p);
+    char* result = ftp_scan_folder_has_media(h, (int32_t)port, u, pw, p, (uint64_t)cancelToken);
     env->ReleaseStringUTFChars(host, h);
     env->ReleaseStringUTFChars(username, u);
     env->ReleaseStringUTFChars(password, pw);
@@ -1208,14 +1214,14 @@ Java_com_tucavr_VRActivity_nativeSftpScanFolderHasMedia(JNIEnv* env, jobject,
                                                           jstring host, jint port,
                                                           jstring username, jstring password,
                                                           jstring privateKey, jstring expectedFingerprint,
-                                                          jstring path) {
+                                                          jstring path, jlong cancelToken) {
     const char* h = env->GetStringUTFChars(host, nullptr);
     const char* u = env->GetStringUTFChars(username, nullptr);
     const char* pw = env->GetStringUTFChars(password, nullptr);
     const char* k = env->GetStringUTFChars(privateKey, nullptr);
     const char* fp = env->GetStringUTFChars(expectedFingerprint, nullptr);
     const char* p = env->GetStringUTFChars(path, nullptr);
-    char* result = sftp_scan_folder_has_media(h, (int32_t)port, u, pw, k, fp, p);
+    char* result = sftp_scan_folder_has_media(h, (int32_t)port, u, pw, k, fp, p, (uint64_t)cancelToken);
     env->ReleaseStringUTFChars(host, h);
     env->ReleaseStringUTFChars(username, u);
     env->ReleaseStringUTFChars(password, pw);
@@ -1288,11 +1294,11 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_tucavr_VRActivity_nativeNfsScanFolderHasMedia(JNIEnv* env, jobject,
                                                          jstring host, jint port,
                                                          jstring exportPath, jstring dirPath,
-                                                         jint version) {
+                                                         jint version, jlong cancelToken) {
     const char* h = env->GetStringUTFChars(host, nullptr);
     const char* ep = env->GetStringUTFChars(exportPath, nullptr);
     const char* dp = env->GetStringUTFChars(dirPath, nullptr);
-    char* result = nfs_scan_folder_has_media(h, (int32_t)port, ep, dp, (int32_t)version);
+    char* result = nfs_scan_folder_has_media(h, (int32_t)port, ep, dp, (int32_t)version, (uint64_t)cancelToken);
     env->ReleaseStringUTFChars(host, h);
     env->ReleaseStringUTFChars(exportPath, ep);
     env->ReleaseStringUTFChars(dirPath, dp);
@@ -1357,14 +1363,14 @@ Java_com_tucavr_VRActivity_nativeWebdavScanFolderHasMedia(JNIEnv* env, jobject,
                                                             jstring host, jint port,
                                                             jstring basePath, jstring dirPath,
                                                             jstring username, jstring password,
-                                                            jboolean useHttps, jboolean acceptInvalidCerts) {
+                                                            jboolean useHttps, jboolean acceptInvalidCerts, jlong cancelToken) {
     const char* h = env->GetStringUTFChars(host, nullptr);
     const char* bp = env->GetStringUTFChars(basePath, nullptr);
     const char* dp = env->GetStringUTFChars(dirPath, nullptr);
     const char* u = env->GetStringUTFChars(username, nullptr);
     const char* pw = env->GetStringUTFChars(password, nullptr);
     char* result = webdav_scan_folder_has_media(h, (int32_t)port, bp, dp, u, pw,
-                                        useHttps ? 1 : 0, acceptInvalidCerts ? 1 : 0);
+                                        useHttps ? 1 : 0, acceptInvalidCerts ? 1 : 0, (uint64_t)cancelToken);
     env->ReleaseStringUTFChars(host, h);
     env->ReleaseStringUTFChars(basePath, bp);
     env->ReleaseStringUTFChars(dirPath, dp);
@@ -1489,6 +1495,11 @@ Java_com_tucavr_VRActivity_nativeThumbnailSessionDecode(JNIEnv* env, jobject, jl
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeThumbnailSessionClose(JNIEnv*, jobject, jlong handle) {
     thumbnail_session_close((uint64_t)handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeCancelFolderScan(JNIEnv*, jobject, jlong cancelToken) {
+    cancel_folder_scan((uint64_t)cancelToken);
 }
 
 extern "C" JNIEXPORT void JNICALL

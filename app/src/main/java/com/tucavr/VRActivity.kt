@@ -2447,6 +2447,7 @@ class VRActivity : NativeActivity() {
         domain: String,
         share: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T7.1: probe HEAD-based de URL HTTP(S) (bloqueante, mesma ressalva acima).
@@ -2480,6 +2481,7 @@ class VRActivity : NativeActivity() {
         username: String,
         password: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T6.4: playback SFTP. `privateKey`: conteudo PEM da chave privada (nao
@@ -2516,6 +2518,7 @@ class VRActivity : NativeActivity() {
         privateKey: String,
         expectedFingerprint: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T6.2 / #57: Consulta host key SFTP para confirmacao TOFU sem autenticar.
@@ -2561,6 +2564,7 @@ class VRActivity : NativeActivity() {
         exportPath: String,
         dirPath: String,
         version: Int,
+        cancelToken: Long,
     ): String
 
     // T5.2/T5.4: listagem de exports NFS (bloqueante — SEMPRE de Dispatchers.IO).
@@ -2604,6 +2608,7 @@ class VRActivity : NativeActivity() {
         password: String,
         useHttps: Boolean,
         acceptInvalidCerts: Boolean,
+        cancelToken: Long,
     ): String
 
     // T10.1: Varredura de servidores na rede local (bloqueante — SEMPRE de Dispatchers.IO).
@@ -2694,6 +2699,9 @@ class VRActivity : NativeActivity() {
 
     // Cancela a geração de um thumbnail em andamento associada ao cancelToken
     external fun nativeCancelThumbnailGeneration(cancelToken: Long)
+
+    // Stops the *ScanFolderHasMedia call running with cancelToken (see NativeCancellation).
+    external fun nativeCancelFolderScan(cancelToken: Long)
 
     // Preview de arrasto no seekbar (T-seek-ux): mesma logica das duas
     // funcoes acima, so que devolve N frames concatenados (um a cada

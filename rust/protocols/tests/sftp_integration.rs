@@ -13,6 +13,7 @@
 mod common;
 
 use common::{TcpProxy, sha256_hex};
+use media_logic::session::InterruptHandle;
 use protocols::prefetch::PrefetchReader;
 use protocols::sftp::{
     SftpFileSource, SftpTarget, close_pooled_sessions, list_directory, scan_has_media,
@@ -117,8 +118,12 @@ fn list_directory_finds_test_file() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_no_media_for_fixture_with_only_a_non_media_file() {
-    let result = scan_has_media(&password_target(), &scan_dir("empty-a"))
-        .expect("scan_has_media falhou contra o servidor real");
+    let result = scan_has_media(
+        &password_target(),
+        &scan_dir("empty-a"),
+        InterruptHandle::new(),
+    )
+    .expect("scan_has_media falhou contra o servidor real");
     assert!(!result.has_media);
     assert!(result.completed_fully);
 }
@@ -153,7 +158,8 @@ fn listing_root_and_scanning_three_folders_authenticates_once() {
     let root = list_directory(&target, "").expect("list_directory da raiz falhou");
     assert!(root.iter().any(|e| e.name == FIXTURES_DIR));
     for folder in ["empty-a", "empty-b", "empty-c"] {
-        let result = scan_has_media(&target, &scan_dir(folder)).expect("scan falhou");
+        let result = scan_has_media(&target, &scan_dir(folder), InterruptHandle::new())
+            .expect("scan falhou");
         assert!(!result.has_media && result.completed_fully, "{folder}");
     }
 
@@ -208,7 +214,7 @@ fn scan_has_media_does_not_report_empty_when_the_pooled_connection_is_dropped() 
 
     list_directory(&target, FIXTURES_DIR).expect("primeira listagem falhou");
     proxy.drop_connections();
-    let result = scan_has_media(&target, &scan_dir("with-media"))
+    let result = scan_has_media(&target, &scan_dir("with-media"), InterruptHandle::new())
         .expect("scan apos queda deveria reconectar");
 
     assert!(result.has_media, "a pasta tem clip.mp4");
@@ -227,7 +233,7 @@ fn scan_has_media_returns_err_when_the_server_is_unreachable() {
         port: 1,
         ..password_target()
     };
-    assert!(scan_has_media(&target, FIXTURES_DIR).is_err());
+    assert!(scan_has_media(&target, FIXTURES_DIR, InterruptHandle::new()).is_err());
 }
 
 /// The pool key includes the credential: once a session authenticated with the right

@@ -44,7 +44,9 @@ pub mod uri;
 
 pub use uri::{FtpTarget, is_ftp_uri, redact};
 
+use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry};
 use crate::prefetch::RangeSource;
+use media_logic::session::InterruptHandle;
 use std::io::{self, Read};
 use std::net::ToSocketAddrs;
 use std::time::Duration;
@@ -164,47 +166,38 @@ fn list_directory_on(stream: &mut FtpStream, path: &str) -> Result<Vec<FtpDirEnt
     }
 }
 
-/// Varredura recursiva "esta pasta tem alguma midia reproduzivel?" -- ver
-/// `crate::folder_scan`. Reusa a MESMA conexao de controle pra todas as
-/// subpastas visitadas (nao reconecta por nivel), pilha explicita, sem
-/// limite de profundidade fixo, para no primeiro arquivo de midia ou no
-/// deadline de seguranca.
-pub fn scan_has_media(t: &FtpTarget, path: &str) -> Result<crate::folder_scan::ScanResult, String> {
-    let mut stream = connect_and_login(t)?;
-    let deadline = crate::folder_scan::deadline_from_now();
-
-    let mut stack = vec![path.to_string()];
-    let mut result = crate::folder_scan::ScanResult::exhausted_empty();
-
-    while let Some(current) = stack.pop() {
-        if std::time::Instant::now() > deadline {
-            result = crate::folder_scan::ScanResult::timed_out_assume_has_media();
-            break;
-        }
-        let entries = match list_directory_on(&mut stream, &current) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let mut found = false;
-        for e in &entries {
-            if e.is_dir {
-                let child = if current.is_empty() {
-                    e.name.clone()
-                } else {
-                    format!("{}/{}", current, e.name)
-                };
-                stack.push(child);
-            } else if crate::folder_scan::is_media_filename(&e.name) {
-                found = true;
-                break;
-            }
-        }
-        if found {
-            result = crate::folder_scan::ScanResult::found();
-            break;
-        }
+/// Breadth-first walk "does this folder hold any playable media?" (see `crate::folder_scan`),
+/// reusing one control connection for every folder it lists.
+pub fn scan_has_media(
+    t: &FtpTarget,
+    path: &str,
+    cancel: InterruptHandle,
+) -> Result<ScanResult, String> {
+    if cancel.is_stopped() {
+        return Ok(ScanResult::timed_out_assume_has_media());
     }
-
+    let mut stream = connect_and_login(t)?;
+    let result = FolderWalk::new(path.to_string(), cancel).run_blocking(|current: &String| {
+        let entries = list_directory_on(&mut stream, current)?;
+        Ok::<_, String>(
+            entries
+                .into_iter()
+                .map(|e| {
+                    if e.is_dir {
+                        WalkEntry::Dir(if current.is_empty() {
+                            e.name
+                        } else {
+                            format!("{}/{}", current, e.name)
+                        })
+                    } else if crate::folder_scan::is_media_filename(&e.name) {
+                        WalkEntry::Media
+                    } else {
+                        WalkEntry::Other
+                    }
+                })
+                .collect(),
+        )
+    });
     let _ = stream.quit();
     Ok(result)
 }
