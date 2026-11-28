@@ -13,7 +13,9 @@ mod common;
 
 use common::sha256_hex;
 use media_logic::session::InterruptHandle;
-use protocols::ftp::{FtpFileSource, FtpTarget, list_directory, scan_has_media};
+use protocols::ftp::{
+    FtpFileSource, FtpSession, FtpTarget, list_directory, scan_has_media, scan_on,
+};
 use protocols::prefetch::PrefetchReader;
 use std::io::Read;
 
@@ -71,6 +73,18 @@ fn scan_has_media_reports_no_media_for_fixture_with_only_a_non_media_file() {
         .expect("scan_has_media falhou contra o servidor real");
     assert!(!result.has_media);
     assert!(result.completed_fully);
+}
+
+/// The test server (vsftpd) has no MLSD: a scan of `scan/` lists five folders, and only the first
+/// listing may try MLSD before the session falls back to LIST for good.
+#[test]
+#[ignore]
+fn a_scan_on_a_server_without_mlsd_tries_it_once_per_session() {
+    let mut session = FtpSession::connect(&target()).expect("connect falhou");
+    let result = scan_on(&mut session, "scan", InterruptHandle::new());
+    assert!(result.has_media, "scan/with-media tem midia");
+    assert_eq!(session.mlsd_attempts(), 1);
+    session.quit();
 }
 
 /// Leitura de arquivo via `FtpFileSource` + `PrefetchReader` (T6.3) —

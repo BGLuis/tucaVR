@@ -50,31 +50,52 @@ pub fn scan_has_media(
         &target.export_path,
         crate::connect_timeout(),
     )?;
-    Ok(
-        FolderWalk::new(dir_path.to_string(), cancel).run_blocking(|current: &String| {
-            let (handle, _, is_dir) = client.resolve_path(&root_handle, current)?;
-            if !is_dir {
-                return Ok(Vec::new());
+    Ok(scan_on(&mut client, &root_handle, dir_path, cancel))
+}
+
+/// A folder the walk still has to list: its path, and its handle when READDIRPLUS gave one.
+type PendingDir = (String, Option<client::FileHandle>);
+
+/// `scan_has_media` on an open client. Children are listed through the handle READDIRPLUS
+/// returned with them; only the start folder, and a child the server sent without a handle,
+/// are resolved from the export root.
+pub fn scan_on(
+    client: &mut NfsClient,
+    root_handle: &[u8],
+    dir_path: &str,
+    cancel: InterruptHandle,
+) -> ScanResult {
+    let start: PendingDir = (dir_path.to_string(), None);
+    FolderWalk::new(start, cancel).run_blocking(|(current, known_handle): &PendingDir| {
+        let handle = match known_handle {
+            Some(handle) => handle.clone(),
+            None => {
+                let (handle, _, is_dir) = client.resolve_path(root_handle, current)?;
+                if !is_dir {
+                    return Ok(Vec::new());
+                }
+                handle
             }
-            let entries = client.readdir(&handle)?;
-            Ok::<_, String>(
-                entries
-                    .into_iter()
-                    .map(|e| {
-                        if e.is_dir {
-                            WalkEntry::Dir(if current.is_empty() {
-                                e.name
-                            } else {
-                                format!("{}/{}", current, e.name)
-                            })
-                        } else if crate::folder_scan::is_media_filename(&e.name) {
-                            WalkEntry::Media
+        };
+        let entries = client.readdir_with_handles(&handle)?;
+        Ok::<_, String>(
+            entries
+                .into_iter()
+                .map(|(e, child_handle)| {
+                    if e.is_dir {
+                        let path = if current.is_empty() {
+                            e.name
                         } else {
-                            WalkEntry::Other
-                        }
-                    })
-                    .collect(),
-            )
-        }),
-    )
+                            format!("{}/{}", current, e.name)
+                        };
+                        WalkEntry::Dir((path, child_handle))
+                    } else if crate::folder_scan::is_media_filename(&e.name) {
+                        WalkEntry::Media
+                    } else {
+                        WalkEntry::Other
+                    }
+                })
+                .collect(),
+        )
+    })
 }

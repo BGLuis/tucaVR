@@ -26,6 +26,11 @@ fn choose_read_size(rtmax: u32, rtpref: u32) -> usize {
     }
 }
 
+pub type FileHandle = Vec<u8>;
+
+const READDIRPLUS_DIRCOUNT: u32 = 32 * 1024;
+const READDIRPLUS_MAXCOUNT: u32 = 64 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct NfsDirEntry {
     pub name: String,
@@ -74,6 +79,8 @@ pub struct RawEntry {
     pub name: String,
     pub cookie: u64,
     attrs: Option<Fattr3>,
+    /// `name_handle` of READDIRPLUS; a `post_op_fh3`, so the server may leave it out.
+    handle: Option<Vec<u8>>,
 }
 
 #[doc(hidden)]
@@ -105,16 +112,18 @@ pub fn parse_dir_page(resp: &[u8], plus: bool) -> Result<DirPage, String> {
         let name = reader.read_string().map_err(io_err)?;
         let cookie = reader.read_u64().map_err(io_err)?;
         let mut attrs = None;
+        let mut handle = None;
         if plus {
             attrs = read_post_op_attr(&mut reader).map_err(io_err)?;
             if reader.read_u32().map_err(io_err)? != 0 {
-                reader.read_bytes().map_err(io_err)?; // name_handle
+                handle = Some(reader.read_bytes().map_err(io_err)?.to_vec());
             }
         }
         entries.push(RawEntry {
             name,
             cookie,
             attrs,
+            handle,
         });
     }
     let eof = reader.read_u32().map_err(io_err)? != 0;
@@ -235,6 +244,7 @@ fn list_exports_via(
 
 pub struct NfsClient {
     rpc: RpcClient,
+    lookups: u32,
 }
 
 impl NfsClient {
@@ -261,7 +271,7 @@ impl NfsClient {
             mount_export(&mut mount_rpc, export_path)?
         };
         let rpc = RpcClient::connect(host, nfs_port, timeout)?;
-        Ok((Self { rpc }, root_handle))
+        Ok((Self { rpc, lookups: 0 }, root_handle))
     }
 
     /// Tamanho de READ que o servidor prefere (FSINFO, RFC 1813 §3.3.19), limitado a 1 MiB. Servidores
@@ -298,6 +308,7 @@ impl NfsClient {
         dir_handle: &[u8],
         name: &str,
     ) -> Result<(Vec<u8>, u64, bool, i64), String> {
+        self.lookups += 1;
         let mut args = XdrWriter::new();
         args.write_bytes(dir_handle);
         args.write_string(name);
@@ -351,10 +362,28 @@ impl NfsClient {
         Ok((current_handle, current_size, current_is_dir))
     }
 
+    /// How many LOOKUP calls this client made (diagnostics for the integration tests).
+    pub fn lookup_count(&self) -> u32 {
+        self.lookups
+    }
+
     /// Lista os itens dentro de um diretório via READDIRPLUS, caindo para READDIR quando o
     /// servidor nao o suporta. O READDIR nao traz atributos, e o servidor tambem pode omiti-los
     /// no READDIRPLUS: nesses casos o tipo e o tamanho vem de um LOOKUP por entrada.
     pub fn readdir(&mut self, dir_handle: &[u8]) -> Result<Vec<NfsDirEntry>, String> {
+        Ok(self
+            .readdir_with_handles(dir_handle)?
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect())
+    }
+
+    /// Like `readdir`, plus each entry's file handle when READDIRPLUS returned it, so a folder
+    /// walk can list a child without resolving its path again from the export root.
+    pub fn readdir_with_handles(
+        &mut self,
+        dir_handle: &[u8],
+    ) -> Result<Vec<(NfsDirEntry, Option<FileHandle>)>, String> {
         let mut entries = Vec::new();
         let mut cookie = 0u64;
         let mut cookieverf = [0u8; 8];
@@ -366,8 +395,11 @@ impl NfsClient {
             args.write_u64(cookie);
             args.write_raw(&cookieverf);
             let proc = if use_plus {
-                args.write_u32(4096); // dircount
-                args.write_u32(32768); // maxcount
+                // Directory-info bytes and whole-reply bytes (RFC 1813 §3.3.17). 4096 bytes of names
+                // fit ~100 entries, so a big folder took several round trips; the server is free to
+                // return fewer bytes than asked.
+                args.write_u32(READDIRPLUS_DIRCOUNT);
+                args.write_u32(READDIRPLUS_MAXCOUNT);
                 NFSPROC3_READDIRPLUS
             } else {
                 args.write_u32(32768); // count
@@ -401,12 +433,15 @@ impl NfsClient {
                         }
                     }
                 };
-                entries.push(NfsDirEntry {
-                    name: raw.name,
-                    is_dir: attrs.is_dir,
-                    size: attrs.size,
-                    mtime: attrs.mtime,
-                });
+                entries.push((
+                    NfsDirEntry {
+                        name: raw.name,
+                        is_dir: attrs.is_dir,
+                        size: attrs.size,
+                        mtime: attrs.mtime,
+                    },
+                    raw.handle,
+                ));
             }
             cookieverf = page.cookieverf;
 
@@ -860,6 +895,69 @@ mod tests {
         w.into_bytes()
     }
 
+    // The folder scan resolved every queued folder from the export root: a folder four levels down
+    // cost four LOOKUPs before its READDIRPLUS, although the parent's READDIRPLUS had already
+    // returned its handle.
+    #[test]
+    fn a_folder_scan_lists_children_through_their_readdirplus_handles() {
+        let lookups = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = lookups.clone();
+        // root [0] -> a/ [1] -> b/ [2] -> c/ [3] -> movie.mkv
+        let nfsd = fake_rpc_server(move |program, procedure, args| {
+            assert_eq!(program, PROG_NFS);
+            match procedure {
+                NFSPROC3_LOOKUP => {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut w = XdrWriter::new();
+                    w.write_u32(2); // NFS3ERR_NOENT
+                    w.write_raw(&post_op_attr(None));
+                    w.into_bytes()
+                }
+                NFSPROC3_READDIRPLUS => {
+                    let dir = XdrReader::new(args).read_bytes().unwrap().to_vec();
+                    let child = |name, handle: &'static [u8]| Entry {
+                        name,
+                        cookie: 1,
+                        attrs: Some((NF3DIR, 4096)),
+                        handle: Some(handle),
+                    };
+                    match dir.as_slice() {
+                        [0] => dir_response(true, &[child("a", &[1])], true),
+                        [1] => dir_response(true, &[child("b", &[2])], true),
+                        [2] => dir_response(true, &[child("c", &[3])], true),
+                        [3] => dir_response(
+                            true,
+                            &[Entry {
+                                name: "movie.mkv",
+                                cookie: 1,
+                                attrs: Some((1, 1_000_000)),
+                                handle: Some(&[4]),
+                            }],
+                            true,
+                        ),
+                        other => panic!("READDIRPLUS de handle inesperado: {other:?}"),
+                    }
+                }
+                other => panic!("procedimento inesperado: {other}"),
+            }
+        });
+        let mut client = NfsClient {
+            rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
+        };
+
+        let result = crate::nfs::scan_on(
+            &mut client,
+            &[0],
+            "",
+            media_logic::session::InterruptHandle::new(),
+        );
+
+        assert_eq!(result, crate::folder_scan::ScanResult::found());
+        assert_eq!(client.lookup_count(), 0);
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     /// Servidor sem READDIRPLUS: o cliente cai para READDIR, que nao traz tipo nem tamanho, e resolve
     /// cada entrada por LOOKUP. `.` e `..` nao aparecem no resultado.
     #[test]
@@ -920,6 +1018,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         let entries = client.readdir(&[0xDD; 8]).unwrap();
@@ -979,6 +1078,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         let entries = client.readdir(&[0xDD; 8]).unwrap();
@@ -1050,6 +1150,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         assert_eq!(client.read_size(&[1; 8]), 512 * 1024);
@@ -1065,6 +1166,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         assert_eq!(client.read_size(&[1; 8]), DEFAULT_READ_SIZE);

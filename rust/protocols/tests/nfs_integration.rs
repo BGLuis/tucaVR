@@ -11,7 +11,9 @@ mod common;
 
 use common::sha256_hex;
 use media_logic::session::InterruptHandle;
-use protocols::nfs::{NfsFileSource, NfsTarget, list_directory, list_exports, scan_has_media};
+use protocols::nfs::{
+    NfsClient, NfsFileSource, NfsTarget, list_directory, list_exports, scan_has_media, scan_on,
+};
 use protocols::prefetch::PrefetchReader;
 use std::io::Read;
 
@@ -131,4 +133,22 @@ fn scan_has_media_reports_media_in_the_dash_fixture() {
     let result =
         scan_has_media(&target(), "dash", InterruptHandle::new()).expect("scan_has_media falhou");
     assert!(result.has_media, "a pasta dash tem video.mp4");
+}
+
+/// `scan/` holds four folders, one of them nested: the walk resolves only `scan` itself from the
+/// export root and lists every subfolder through the handle READDIRPLUS returned with it.
+#[test]
+#[ignore]
+fn a_scan_resolves_only_its_start_folder_from_the_export_root() {
+    let t = target();
+    let (mut client, root) = NfsClient::open_export(
+        &t.host,
+        t.port,
+        &t.export_path,
+        std::time::Duration::from_secs(10),
+    )
+    .expect("open_export falhou");
+    let result = scan_on(&mut client, &root, "scan", InterruptHandle::new());
+    assert!(result.has_media, "scan/with-media tem midia");
+    assert_eq!(client.lookup_count(), 1, "so o LOOKUP de `scan`");
 }

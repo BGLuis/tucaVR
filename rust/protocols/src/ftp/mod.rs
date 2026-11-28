@@ -51,8 +51,8 @@ use std::io::{self, Read};
 use std::net::ToSocketAddrs;
 use std::time::Duration;
 use suppaftp::list::{File as FtpListFile, ListParser};
-use suppaftp::types::FileType;
-use suppaftp::{FtpStream, Mode};
+use suppaftp::types::{FileType, FtpError};
+use suppaftp::{FtpStream, Mode, Status};
 
 /// Paridade com `SFTP_CHUNK_RETRY_ATTEMPTS`/`SMB_CHUNK_RETRY_ATTEMPTS`/
 /// `HTTP_CHUNK_RETRY_ATTEMPTS` (ver `crate::sftp`/`crate::smb`/`crate::http`) —
@@ -138,31 +138,76 @@ fn from_list_file(f: FtpListFile) -> FtpDirEntry {
 /// command` pra MLSD) — nesse caso cai pra `LIST` e usa o parser
 /// POSIX/DOS que a propria `suppaftp` ja tem (`suppaftp::list::File::from_str`).
 pub fn list_directory(t: &FtpTarget, path: &str) -> Result<Vec<FtpDirEntry>, String> {
-    let mut stream = connect_and_login(t)?;
-    let entries = list_directory_on(&mut stream, path)?;
-    let _ = stream.quit();
+    let mut session = FtpSession::connect(t)?;
+    let entries = session.list(path)?;
+    session.quit();
     Ok(entries)
 }
 
-// Extraida de list_directory pra ser reusada por scan_has_media (que reusa a MESMA
-// conexao pra varias pastas, em vez de reconectar por nivel).
-fn list_directory_on(stream: &mut FtpStream, path: &str) -> Result<Vec<FtpDirEntry>, String> {
-    let dir = if path.is_empty() { None } else { Some(path) };
-    match stream.mlsd(dir) {
-        Ok(lines) => Ok(lines
-            .into_iter()
-            .filter_map(|line| ListParser::parse_mlsd(&line).ok())
-            .map(from_list_file)
-            .collect()),
-        Err(_) => {
-            let lines = stream.list(dir).map_err(|e| e.to_string())?;
-            Ok(lines
-                .into_iter()
-                .filter_map(|line| line.parse::<FtpListFile>().ok())
-                .filter(|f| f.name() != "." && f.name() != "..")
-                .map(from_list_file)
-                .collect())
+/// The server answered "unknown command" / "not implemented": no other folder will get a different
+/// answer on this server, unlike a 550 for one unreadable folder.
+fn is_unsupported_command(err: &FtpError) -> bool {
+    matches!(
+        err,
+        FtpError::UnexpectedResponse(response) if matches!(
+            response.status,
+            Status::BadCommand
+                | Status::NotImplemented
+                | Status::NotImplementedParameter
+                | Status::CommandNotImplemented
+        )
+    )
+}
+
+/// A logged-in control connection plus what it learned about the server.
+pub struct FtpSession {
+    stream: FtpStream,
+    mlsd_unsupported: bool,
+    mlsd_attempts: u32,
+}
+
+impl FtpSession {
+    pub fn connect(t: &FtpTarget) -> Result<Self, String> {
+        Ok(Self {
+            stream: connect_and_login(t)?,
+            mlsd_unsupported: false,
+            mlsd_attempts: 0,
+        })
+    }
+
+    /// Lists `path` with `MLSD`, or with `LIST` once the server rejected `MLSD` as unsupported
+    /// (vsftpd does): a folder scan used to send the doomed `MLSD` again for every folder.
+    pub fn list(&mut self, path: &str) -> Result<Vec<FtpDirEntry>, String> {
+        let dir = if path.is_empty() { None } else { Some(path) };
+        if !self.mlsd_unsupported {
+            self.mlsd_attempts += 1;
+            match self.stream.mlsd(dir) {
+                Ok(lines) => {
+                    return Ok(lines
+                        .into_iter()
+                        .filter_map(|line| ListParser::parse_mlsd(&line).ok())
+                        .map(from_list_file)
+                        .collect());
+                }
+                Err(e) => self.mlsd_unsupported = is_unsupported_command(&e),
+            }
         }
+        let lines = self.stream.list(dir).map_err(|e| e.to_string())?;
+        Ok(lines
+            .into_iter()
+            .filter_map(|line| line.parse::<FtpListFile>().ok())
+            .filter(|f| f.name() != "." && f.name() != "..")
+            .map(from_list_file)
+            .collect())
+    }
+
+    /// How many `MLSD` commands this session sent (diagnostics for the integration tests).
+    pub fn mlsd_attempts(&self) -> u32 {
+        self.mlsd_attempts
+    }
+
+    pub fn quit(mut self) {
+        let _ = self.stream.quit();
     }
 }
 
@@ -176,9 +221,16 @@ pub fn scan_has_media(
     if cancel.is_stopped() {
         return Ok(ScanResult::timed_out_assume_has_media());
     }
-    let mut stream = connect_and_login(t)?;
-    let result = FolderWalk::new(path.to_string(), cancel).run_blocking(|current: &String| {
-        let entries = list_directory_on(&mut stream, current)?;
+    let mut session = FtpSession::connect(t)?;
+    let result = scan_on(&mut session, path, cancel);
+    session.quit();
+    Ok(result)
+}
+
+/// `scan_has_media` on an already open session.
+pub fn scan_on(session: &mut FtpSession, path: &str, cancel: InterruptHandle) -> ScanResult {
+    FolderWalk::new(path.to_string(), cancel).run_blocking(|current: &String| {
+        let entries = session.list(current)?;
         Ok::<_, String>(
             entries
                 .into_iter()
@@ -197,9 +249,7 @@ pub fn scan_has_media(
                 })
                 .collect(),
         )
-    });
-    let _ = stream.quit();
-    Ok(result)
+    })
 }
 
 /// Fonte de leitura posicional para o Demuxer via custom I/O (T6.3). Mantem
@@ -369,5 +419,27 @@ impl Drop for FtpFileSource {
         // `SmbFileSource`: nao deixar o servidor so descobrir via timeout.
         self.close_data_stream();
         let _ = self.control.quit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use suppaftp::types::Response;
+
+    fn reply(status: Status) -> FtpError {
+        FtpError::UnexpectedResponse(Response::new(status, Vec::new()))
+    }
+
+    // Only "this server has no MLSD" may switch the session to LIST for good; a 550 is about one
+    // folder, and a dropped connection says nothing about the command.
+    #[test]
+    fn only_unknown_or_unimplemented_command_replies_mark_mlsd_unsupported() {
+        assert!(is_unsupported_command(&reply(Status::BadCommand)));
+        assert!(is_unsupported_command(&reply(Status::NotImplemented)));
+        assert!(!is_unsupported_command(&reply(Status::FileUnavailable)));
+        assert!(!is_unsupported_command(&FtpError::ConnectionError(
+            io::Error::other("reset")
+        )));
     }
 }
