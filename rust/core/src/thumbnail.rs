@@ -492,11 +492,11 @@ pub fn generate_strip(
 /// `RawFrame`/`decode_one_frame_raw`), evitando precisar de um contexto
 /// GL/Vulkan headless soo pra ler os pixels de volta.
 ///
-/// One `HwDecoder` for the whole strip, flushed between positions: without a Surface, a seek
-/// needs a flush and a keyframe after it (Android `MediaCodec` reference, "Seeking"), the pattern
-/// `playback.rs` already uses for in-session seeks. The codec config is resubmitted after every
-/// flush, since a flush before the first output can drop it. If a flush fails, the decoder is
-/// recreated, as every position used to.
+/// Recria o `HwDecoder` a cada posicao em vez de `flush()`. Medido no Quest 3: num 8K AV1, o
+/// `c2.qti.av1.decoder` sem Surface entrava em erro de driver depois do primeiro flush e so 2 das 4
+/// posicoes saiam (n = 11), contra 4 de 4 recriando. O `flush()` de `playback.rs` roda com Surface,
+/// outro caminho do driver. Recriar custa dezenas de ms por posicao, aceitavel numa trilha gerada
+/// em background.
 fn generate_strip_hw(
     mut demuxer: Demuxer,
     video_stream_index: usize,
@@ -538,9 +538,6 @@ fn generate_strip_hw(
             .inspect_err(|e| log_thumb_once(&format!("generate_strip_hw: setup falhou: {e}")))
             .ok()
     };
-    let mut decoder_slot: Option<HwDecoder> = None;
-    // `true` once the decoder in the slot was fed: the next position flushes it first.
-    let mut fed = false;
 
     for (i, chunk) in rgba.chunks_exact_mut(frame_len).enumerate() {
         if STRIP_CANCELLED.load(Ordering::Relaxed) {
@@ -551,28 +548,16 @@ fn generate_strip_hw(
         if demuxer.input_context.seek(target_us, ..target_us).is_err() {
             continue;
         }
-
-        let flush_failed = fed && decoder_slot.as_ref().is_some_and(|d| d.flush().is_err());
-        if flush_failed {
-            log_thumb_once("generate_strip_hw: flush falhou, recriando o decoder");
-            if let Some(decoder) = decoder_slot.take() {
-                let _ = decoder.stop();
-            }
-        }
-        if decoder_slot.is_none() {
-            decoder_slot = new_decoder();
-        }
-        let Some(video_decoder) = decoder_slot.as_mut() else {
+        let Some(mut video_decoder) = new_decoder() else {
             continue;
         };
-        fed = true;
         if let Some(sps) = &sps_pps {
             let _ = video_decoder.decode_packet(sps, 0, 2, |_| true, || {}, || true);
         }
 
         match decode_and_scale_hw(
             &mut demuxer,
-            video_decoder,
+            &mut video_decoder,
             video_stream_index,
             video_is_nal_based,
             max_width,
@@ -585,9 +570,7 @@ fn generate_strip_hw(
             }
             None => log_thumb_once("generate_strip_hw: decode_and_scale_hw retornou None"),
         }
-    }
-    if let Some(decoder) = decoder_slot {
-        let _ = decoder.stop();
+        let _ = video_decoder.stop();
     }
 
     let cancelled = STRIP_CANCELLED.load(Ordering::Relaxed);
@@ -645,7 +628,8 @@ fn acquire_hw_thumbnail_slot(
 }
 
 /// Listing thumbnail through MediaCodec: the same seek targets and black-frame fallbacks as the
-/// software path, on one decoder flushed between seeks (see `generate_strip_hw`). The stereo
+/// software path, with a fresh decoder per seek (flush without a Surface is unreliable on the
+/// Quest's decoder, see `generate_strip_hw`). The stereo
 /// crop comes from the container/filename detection; the pixel-based stereo detection needs a
 /// software frame and does not run here.
 #[allow(clippy::too_many_arguments)]
@@ -669,40 +653,30 @@ fn generate_thumbnail_hw(
     let (mime, video_is_nal_based) = crate::decoder::mime_for_codec_id(codec_id).ok()?;
     let config = codec_config(demuxer, codec_id);
 
-    let mut format = MediaFormat::new();
-    format.set_str("mime", mime);
-    format.set_i32("width", src_width as i32);
-    format.set_i32("height", src_height as i32);
-    let mut video_decoder = HwDecoder::new_configured_and_started(mime, &format, None)
-        .inspect_err(|e| log_thumb_once(&format!("generate_thumbnail_hw: setup falhou: {e}")))
-        .ok()?;
+    let new_decoder = || {
+        let mut format = MediaFormat::new();
+        format.set_str("mime", mime);
+        format.set_i32("width", src_width as i32);
+        format.set_i32("height", src_height as i32);
+        HwDecoder::new_configured_and_started(mime, &format, None)
+            .inspect_err(|e| log_thumb_once(&format!("generate_thumbnail_hw: setup falhou: {e}")))
+            .ok()
+    };
 
     let targets = std::iter::once(primary_target_us)
         .chain(thumbnail_seek::fallback_seek_targets_us(primary_target_us));
-    let mut image: Option<ThumbnailImage> = None;
-    let mut fed = false;
     for target_us in targets {
         if cancel.is_stopped() {
-            image = None;
-            break;
-        }
-        if image
-            .as_ref()
-            .is_some_and(|img| !is_effectively_black(&img.rgba))
-        {
-            break;
+            return None;
         }
         if demuxer.input_context.seek(target_us, ..target_us).is_err() {
             continue;
         }
-        if fed && video_decoder.flush().is_err() {
-            break;
-        }
-        fed = true;
+        let mut video_decoder = new_decoder()?;
         if let Some(config) = &config {
             let _ = video_decoder.decode_packet(config, 0, 2, |_| true, || {}, || true);
         }
-        image = decode_and_scale_hw(
+        let image = decode_and_scale_hw(
             demuxer,
             &mut video_decoder,
             video_stream_index,
@@ -710,11 +684,15 @@ fn generate_thumbnail_hw(
             max_width,
             max_height,
             format_3d,
-        )
-        .or(image);
+        );
+        let _ = video_decoder.stop();
+        if let Some(image) = image.filter(|img| !is_effectively_black(&img.rgba)) {
+            return Some(image);
+        }
     }
-    let _ = video_decoder.stop();
-    image
+    // Every target came out black or failed: the software path tries the same targets and
+    // accepts its last frame, as it always did.
+    None
 }
 
 fn log_thumb_once(msg: &str) {
