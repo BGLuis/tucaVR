@@ -93,6 +93,11 @@ pub(crate) enum ClientRole {
     },
     /// No `User-Agent`: media servers pick a renderer profile from it.
     Dlna,
+    /// HLS master playlist probe; no `User-Agent`, like the HLS stream source.
+    HlsManifest,
+    /// DASH MPD probe: no `User-Agent` and no automatic redirects (R-01, see
+    /// `dash::fetch_and_probe_representations`).
+    DashManifest,
 }
 
 /// A client of its own, for playback (see `shared_client`).
@@ -101,7 +106,7 @@ pub(crate) fn dedicated_client(role: ClientRole) -> Result<reqwest::blocking::Cl
     let mut builder = client_builder()
         .connect_timeout(crate::connect_timeout())
         .timeout(request_timeout());
-    if role != ClientRole::Dlna {
+    if matches!(role, ClientRole::HttpsUrl | ClientRole::Webdav { .. }) {
         // T7.1 "custom headers": User-Agent fixo por enquanto — a API aqui
         // aceita headers arbitrarios (ver `HttpsRangeSource::new`), mas nao
         // ha UI para o usuario customizar User-Agent/Referer nesta sessao.
@@ -112,6 +117,9 @@ pub(crate) fn dedicated_client(role: ClientRole) -> Result<reqwest::blocking::Cl
     } = role
     {
         builder = builder.tls_danger_accept_invalid_certs(true);
+    }
+    if role == ClientRole::DashManifest {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
     }
 
     // Feature de cargo, nunca habilitada no build de producao (app/build.gradle.kts

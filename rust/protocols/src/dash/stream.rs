@@ -28,14 +28,10 @@ pub fn normalize_dash_url(url: &str) -> String {
 /// Faz o download do manifesto MPD e extrai as representações de vídeo ordenadas por bandwidth.
 pub fn fetch_and_probe_representations(url: &str) -> Result<Vec<DashRepresentation>, String> {
     let normalized = normalize_dash_url(url);
-    let client = crate::http::client_builder()
-        .connect_timeout(crate::connect_timeout())
-        .timeout(crate::http::request_timeout())
-        // R-01: sem redirect automático — um redirecionamento HTTP 3xx da mesma origem já
-        // validada por `resolve_dash_url` poderia apontar para fora dela, contornando a
-        // checagem de origem só por string.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    // R-01: sem redirect automático (`ClientRole::DashManifest`) — um redirecionamento HTTP 3xx
+    // da mesma origem já validada por `resolve_dash_url` poderia apontar para fora dela,
+    // contornando a checagem de origem só por string.
+    let client = crate::http::shared_client(crate::http::ClientRole::DashManifest)
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let resp = client
@@ -583,6 +579,27 @@ mod tests {
             normalize_dash_url("http://example.com/live.mpd"),
             "http://example.com/live.mpd"
         );
+    }
+
+    // R-01: the MPD probe now runs on a shared client, which must still refuse to follow a
+    // redirect away from the URL whose origin was validated.
+    #[test]
+    fn the_mpd_probe_does_not_follow_redirects() {
+        let server = MockServer::start();
+        let elsewhere = server.mock(|when, then| {
+            when.method(GET).path("/elsewhere.mpd");
+            then.status(200).body("<MPD/>");
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/live.mpd");
+            then.status(302)
+                .header("Location", server.url("/elsewhere.mpd"));
+        });
+
+        let result = fetch_and_probe_representations(&server.url("/live.mpd"));
+
+        assert!(result.is_err(), "a 302 must not be followed: {result:?}");
+        elsewhere.assert_calls(0);
     }
 
     #[test]
