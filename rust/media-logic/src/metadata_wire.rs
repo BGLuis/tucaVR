@@ -32,6 +32,8 @@ impl TrackKind {
     }
 }
 
+use crate::format3d::{DetectionConfidence, Format3D};
+
 pub struct TrackInfo {
     pub kind: TrackKind,
     pub ordinal: usize,
@@ -56,6 +58,22 @@ pub struct MediaMetadata {
     pub detection_confidence: u8,
     pub tags: Vec<(String, String)>,
     pub tracks: Vec<TrackInfo>,
+}
+
+impl MediaMetadata {
+    /// Takes the stereo layout the thumbnail decode found by looking at the pixels, but only when
+    /// nothing better was known: a 2D guess with `DetectionConfidence::Default`. Metadata,
+    /// filename and aspect-ratio results are never overridden. Returns whether it changed.
+    pub fn apply_visual_detection(&mut self, detected: Format3D) -> bool {
+        let unknown = self.format3d_index == Format3D::Flat2D.to_screen_mode_index()
+            && self.detection_confidence == DetectionConfidence::Default as u8;
+        if !unknown || detected == Format3D::Flat2D {
+            return false;
+        }
+        self.format3d_index = detected.to_screen_mode_index();
+        self.detection_confidence = DetectionConfidence::FromVisualInspection as u8;
+        true
+    }
 }
 
 // '\t'/'\n'/'\r' quebrariam a gramatica se vazassem de um titulo/tag de
@@ -118,6 +136,52 @@ pub fn encode(meta: &MediaMetadata) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn undetected() -> MediaMetadata {
+        MediaMetadata {
+            format3d_index: Format3D::Flat2D.to_screen_mode_index(),
+            detection_confidence: DetectionConfidence::Default as u8,
+            ..sample()
+        }
+    }
+
+    #[test]
+    fn a_visually_detected_layout_replaces_only_the_default_2d_guess() {
+        let mut meta = undetected();
+        assert!(meta.apply_visual_detection(Format3D::SbsFull));
+        assert_eq!(
+            meta.format3d_index,
+            Format3D::SbsFull.to_screen_mode_index()
+        );
+        assert_eq!(
+            meta.detection_confidence,
+            DetectionConfidence::FromVisualInspection as u8
+        );
+        assert!(encode(&meta).starts_with(&format!(
+            "F\tmatroska\tMatroska / WebM\t7384000000\t25000000\t{}\t3",
+            Format3D::SbsFull.to_screen_mode_index()
+        )));
+    }
+
+    #[test]
+    fn visual_detection_never_overrides_a_better_source_or_reports_2d() {
+        let mut from_metadata = sample();
+        assert!(!from_metadata.apply_visual_detection(Format3D::OverUnderFull));
+        assert_eq!(from_metadata.detection_confidence, 0);
+
+        let mut from_filename = MediaMetadata {
+            detection_confidence: DetectionConfidence::FromFilename as u8,
+            ..undetected()
+        };
+        assert!(!from_filename.apply_visual_detection(Format3D::OverUnderFull));
+
+        let mut still_2d = undetected();
+        assert!(!still_2d.apply_visual_detection(Format3D::Flat2D));
+        assert_eq!(
+            still_2d.detection_confidence,
+            DetectionConfidence::Default as u8
+        );
+    }
 
     fn sample() -> MediaMetadata {
         MediaMetadata {

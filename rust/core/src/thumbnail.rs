@@ -70,7 +70,7 @@ fn is_effectively_black(rgba: &[u8]) -> bool {
 struct ThumbnailSession {
     demuxer: Demuxer,
     path: String,
-    metadata_wire: String,
+    metadata: media_logic::metadata_wire::MediaMetadata,
     cancel: CancelGuard<'static>,
 }
 
@@ -96,7 +96,7 @@ pub fn open_session(path: &str, cancel_token: u64) -> Option<u64> {
     let session = ThumbnailSession {
         demuxer,
         path: path.to_string(),
-        metadata_wire: media_logic::metadata_wire::encode(&metadata),
+        metadata,
         cancel,
     };
     let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
@@ -110,17 +110,27 @@ pub fn open_session(path: &str, cancel_token: u64) -> Option<u64> {
 
 pub fn session_metadata_wire(id: u64) -> Option<String> {
     let guard = SESSIONS.lock().ok()?;
-    Some(guard.as_ref()?.get(&id)?.metadata_wire.clone())
+    Some(media_logic::metadata_wire::encode(
+        &guard.as_ref()?.get(&id)?.metadata,
+    ))
 }
 
-/// Idempotent: `decode_session` already consumes the session.
+/// Releases the session; idempotent.
 pub fn close_session(id: u64) {
     drop(take_session(id));
 }
 
+/// Decodes the thumbnail frame. The session goes back to the map until `close_session`, so the
+/// metadata read after the decode carries the stereo layout the pixels revealed.
 pub fn decode_session(id: u64, max_width: u32, max_height: u32) -> Option<ThumbnailImage> {
     let mut session = take_session(id)?;
-    generate_from_session(&mut session, max_width, max_height)
+    let image = generate_from_session(&mut session, max_width, max_height);
+    if let Ok(mut sessions) = SESSIONS.lock() {
+        sessions
+            .get_or_insert_with(HashMap::new)
+            .insert(id, session);
+    }
+    image
 }
 
 /// Software-decodes one frame without MediaCodec from the open session; None on failure.
@@ -210,6 +220,9 @@ fn generate_from_session(
         );
     }
 
+    if image.is_some() {
+        session.metadata.apply_visual_detection(format_3d);
+    }
     image
 }
 

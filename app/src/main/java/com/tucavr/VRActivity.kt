@@ -2644,7 +2644,8 @@ class VRActivity : NativeActivity() {
 
     // Network thumbnails: open the remote file once (handle, 0 on failure), then read the metadata
     // wire string and decode one RGBA frame from that same session. Blocking, Dispatchers.IO only.
-    // The handle must always be released with nativeThumbnailSessionClose (decode also consumes it).
+    // The handle must always be released with nativeThumbnailSessionClose; after a decode its metadata
+    // may carry the stereo layout the decoded frame revealed.
     external fun nativeSmbThumbnailOpen(
         host: String,
         port: Int,

@@ -2989,7 +2989,8 @@ pub extern "C" fn thumbnail_session_metadata(handle: u64) -> *mut std::os::raw::
     }
 }
 
-/// Decodes one RGBA frame (`max_width * max_height * 4` bytes) from an open session, consuming it.
+/// Decodes one RGBA frame (`max_width * max_height * 4` bytes) from an open session. The session stays
+/// open (its metadata may now carry a visually detected stereo layout) until `thumbnail_session_close`.
 /// BLOCKING. Null on any failure; free the buffer with `free_rust_thumbnail_buffer`.
 #[no_mangle]
 pub extern "C" fn thumbnail_session_decode(

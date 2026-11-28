@@ -99,11 +99,20 @@ object NetworkThumbnailGenerator {
 
             if (!coroutineContext.isActive) return null
 
-            return budgetGate.withBudget(costBytesForProbedDimensions(video.width, video.height)) {
-                releaseOpenPermit()
-                if (!coroutineContext.isActive) return@withBudget null
-                activity.nativeThumbnailSessionDecode(handle, THUMB_WIDTH, THUMB_HEIGHT)
+            val rgba =
+                budgetGate.withBudget(costBytesForProbedDimensions(video.width, video.height)) {
+                    releaseOpenPermit()
+                    if (!coroutineContext.isActive) return@withBudget null
+                    activity.nativeThumbnailSessionDecode(handle, THUMB_WIDTH, THUMB_HEIGHT)
+                }
+            // The decoded frame can reveal a stereo layout that metadata, filename and aspect ratio
+            // did not; the session's metadata then carries it (core::thumbnail::decode_session).
+            if (rgba != null) {
+                MediaMetadataReader.parse(activity.nativeThumbnailSessionMetadata(handle))
+                    ?.takeIf { it.format3dIndex != metadata.format3dIndex || it.detectionConfidence != metadata.detectionConfidence }
+                    ?.let { MediaMetadataReader.cacheSummary(context, source, it) }
             }
+            return rgba
         } finally {
             releaseOpenPermit()
             if (handle != 0L) activity.nativeThumbnailSessionClose(handle)
