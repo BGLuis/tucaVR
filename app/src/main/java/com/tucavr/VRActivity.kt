@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -38,6 +39,7 @@ import com.tucavr.debug.VRLog
 import com.tucavr.designsystem.KeyboardBinding
 import com.tucavr.environment.CustomEnvironmentInstaller
 import com.tucavr.environment.InstallResult
+import com.tucavr.filebrowser.NetworkThumbnailGenerator
 import com.tucavr.history.AppDatabase
 import com.tucavr.history.PlaybackHistoryTracker
 import com.tucavr.history.historyKey
@@ -376,6 +378,19 @@ class VRActivity : NativeActivity() {
                                 playSftp(server, path)
                             }
                         }
+                        // Generates the scrub strip of the current network source, as a seekbar
+                        // drag does, and logs how long it took: measures the strip from adb without
+                        // anyone holding the seekbar in the headset.
+                        ACTION_DEBUG_GENERATE_SCRUB_STRIP -> {
+                            val source = currentPlaybackSource
+                            CoroutineScope(Dispatchers.IO).launch {
+                                val startedAt = SystemClock.elapsedRealtime()
+                                val strip =
+                                    source?.let { NetworkThumbnailGenerator.getScrubStrip(this@VRActivity, this@VRActivity, it) }
+                                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                                VRLog.i("debug scrub strip: ok=${strip != null} ms=$elapsedMs")
+                            }
+                        }
                     }
                 }
             }
@@ -388,6 +403,7 @@ class VRActivity : NativeActivity() {
                 addAction(ACTION_DEBUG_CAPTURE_FRAME)
                 addAction(ACTION_DEBUG_SET_CAMERA_OFFSET)
                 addAction(ACTION_DEBUG_PLAY_SFTP)
+                addAction(ACTION_DEBUG_GENERATE_SCRUB_STRIP)
             }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
@@ -989,6 +1005,7 @@ class VRActivity : NativeActivity() {
         const val EXTRA_SFTP_PATH = "path"
         const val EXTRA_SFTP_USER = "user"
         const val EXTRA_SFTP_PASSWORD = "password"
+        const val ACTION_DEBUG_GENERATE_SCRUB_STRIP = "com.tucavr.debug.GENERATE_SCRUB_STRIP"
         private const val AUTO_PLAY_DELAY_MS = 3000L
         private const val PLAYBACK_ERROR_POLL_MS = 1000L
 

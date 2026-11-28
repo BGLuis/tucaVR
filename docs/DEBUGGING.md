@@ -107,6 +107,7 @@ APK, so it is not an attack surface in that case.
 | `com.tucavr.debug.SET_THERMAL_STATUS` | `--ei status <int>` | Simulates a thermal status in `ThermalMonitor`. |
 | `com.tucavr.debug.SET_CAMERA_OFFSET` | `--ef yaw`, `pitch`, `x`, `y`, `z` | Offsets the debug camera (`nativeSetDebugCameraOffset`). |
 | `com.tucavr.debug.PLAY_SFTP` | `--es host`, `--ei port` (default 22), `--es path`, `--es user`, `--es password` | Starts SFTP playback without navigating the UI or wearing the headset (reproduces network-stall scenarios in an automated, repeatable way). |
+| `com.tucavr.debug.GENERATE_SCRUB_STRIP` | — | Generates the seekbar scrub strip of the current SMB/SFTP source, as a seekbar drag does, and logs `debug scrub strip: ok=<bool> ms=<duration>` (`VRLog`). The strip is cached per video in memory and in `cache/network_scrub_strips/`: restart the app and delete that folder to measure a cold generation. |
 
 ### Switching the Virtual Environment via ADB (debuggable builds)
 
