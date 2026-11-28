@@ -44,18 +44,15 @@ pub struct WebdavDirEntry {
     pub mtime: i64,
 }
 
-/// Cria um cliente HTTP `reqwest::blocking::Client` com as configurações do `WebdavTarget`.
-pub fn create_client(target: &WebdavTarget) -> Result<reqwest::blocking::Client, String> {
-    let mut builder = crate::http::client_builder()
-        .user_agent("VRMultimediaPlayer/0.1")
-        .connect_timeout(crate::connect_timeout())
-        .timeout(crate::http::request_timeout());
-
-    if target.accept_invalid_certs {
-        builder = builder.tls_danger_accept_invalid_certs(true);
+fn client_role(target: &WebdavTarget) -> crate::http::ClientRole {
+    crate::http::ClientRole::Webdav {
+        accept_invalid_certs: target.accept_invalid_certs,
     }
+}
 
-    builder.build().map_err(|e| e.to_string())
+/// The shared client for `target`'s TLS settings (see `crate::http::shared_client`).
+pub fn create_client(target: &WebdavTarget) -> Result<reqwest::blocking::Client, String> {
+    crate::http::shared_client(client_role(target))
 }
 
 fn local_name(qname: &[u8]) -> &[u8] {
@@ -376,8 +373,17 @@ pub struct WebdavFileSource {
 }
 
 impl WebdavFileSource {
+    /// Playback source on a client of its own (see `crate::http::shared_client`).
     pub fn open(target: &WebdavTarget) -> Result<Self, String> {
-        let client = create_client(target)?;
+        Self::open_on(target, crate::http::dedicated_client(client_role(target))?)
+    }
+
+    /// Like `open`, on the shared client: for thumbnail and metadata probes.
+    pub fn open_for_probe(target: &WebdavTarget) -> Result<Self, String> {
+        Self::open_on(target, create_client(target)?)
+    }
+
+    fn open_on(target: &WebdavTarget, client: reqwest::blocking::Client) -> Result<Self, String> {
         let url = target.file_url();
         let len = probe_file(&client, &url, target)?;
 

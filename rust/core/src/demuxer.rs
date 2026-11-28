@@ -216,7 +216,7 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::webdav::WebdavTarget::from_internal(path) {
-            let shared = Self::webdav_source(path, &target, cache)?;
+            let shared = Self::webdav_source(path, &target, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -251,7 +251,7 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if path.starts_with("https://") {
-            let shared = Self::https_source(path, cache)?;
+            let shared = Self::https_source(path, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -375,9 +375,13 @@ impl Demuxer {
     fn https_source(
         path: &str,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::http::HttpsRangeSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::http::HttpsRangeSource::new(path)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::http::HttpsRangeSource::new(path)?,
+                FetchProfile::Probe => protocols::http::HttpsRangeSource::new_for_probe(path)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Https(cached_path, conn) = cache {
@@ -395,9 +399,13 @@ impl Demuxer {
         path: &str,
         target: &protocols::webdav::WebdavTarget,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::webdav::WebdavFileSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::webdav::WebdavFileSource::open(target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::webdav::WebdavFileSource::open(target)?,
+                FetchProfile::Probe => protocols::webdav::WebdavFileSource::open_for_probe(target)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Webdav(cached_path, conn) = cache {
