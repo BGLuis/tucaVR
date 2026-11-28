@@ -7,13 +7,11 @@ import android.util.LruCache
 import com.tucavr.VRActivity
 import com.tucavr.navigation.PlaybackSource
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 // Contraparte de rede do ThumbnailGenerator local (ver esse arquivo para o
@@ -34,9 +32,6 @@ object NetworkThumbnailGenerator {
 
     // Limits concurrent remote open sessions waiting for memory budget.
     private val openGate = Semaphore(4)
-
-    // Gerador de tokens para cancelamento cooperativo instantâneo no Rust.
-    private val nextCancelToken = AtomicLong(1L)
 
     // Selects the budget cost from the probed dimensions; unknown dimensions are budgeted as 8K,
     // never as the 1080p fallback of calculateCostBytes, because under-reserving is what caused the OOM.
@@ -63,14 +58,10 @@ object NetworkThumbnailGenerator {
 
             if (!coroutineContext.isActive) return@withContext null
 
-            val cancelToken = nextCancelToken.incrementAndGet()
-            coroutineContext[Job]?.invokeOnCompletion { cause ->
-                if (cause != null) {
-                    activity.nativeCancelThumbnailGeneration(cancelToken)
-                }
-            }
-
-            val rgba = openProbeAndDecode(context, activity, source, cancelToken) ?: return@withContext null
+            val rgba =
+                NativeCancellation.run(activity::nativeCancelThumbnailGeneration) { cancelToken ->
+                    openProbeAndDecode(context, activity, source, cancelToken)
+                } ?: return@withContext null
 
             val bitmap =
                 Bitmap.createBitmap(THUMB_WIDTH, THUMB_HEIGHT, Bitmap.Config.ARGB_8888).apply {

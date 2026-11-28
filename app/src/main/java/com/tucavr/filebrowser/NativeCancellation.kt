@@ -21,7 +21,7 @@ object NativeCancellation {
 
     suspend fun <T> run(
         cancel: (Long) -> Unit,
-        block: (cancelToken: Long) -> T,
+        block: suspend (cancelToken: Long) -> T,
     ): T =
         coroutineScope {
             val token = nextToken.incrementAndGet()

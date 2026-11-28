@@ -147,9 +147,10 @@ impl Demuxer {
     }
 
     /// Como `new()`, para quem le so o cabecalho e um ou poucos quadros (miniatura, metadados): as
-    /// fontes remotas usam blocos pequenos e nao buscam nada que nao seja lido.
-    pub fn open_probe(path: &str) -> Result<Self, String> {
-        Self::open_with(path, None, FetchProfile::Probe, None)
+    /// fontes remotas usam blocos pequenos e nao buscam nada que nao seja lido. `interrupt` aborts
+    /// the container probe and every later read; the connection setup itself is not interruptible.
+    pub fn open_probe(path: &str, interrupt: Option<InterruptHandle>) -> Result<Self, String> {
+        Self::open_with(path, None, FetchProfile::Probe, interrupt)
     }
 
     fn open_with(
