@@ -17,7 +17,7 @@
 //! especulava (que https funcionaria nativamente) — verificado direto no
 //! binario, nao assumido.
 
-use crate::chunking::split_range;
+use crate::chunking::{fetch_concurrently, split_range};
 use crate::prefetch::RangeSource;
 use std::collections::HashMap;
 use std::io;
@@ -362,21 +362,8 @@ impl RangeSource for HttpsRangeSource {
 
         let mut total = 0usize;
         'batches: for batch in chunks.chunks(HTTP_MAX_CONCURRENT_CHUNKS) {
-            let mut results: Vec<io::Result<Vec<u8>>> = Vec::with_capacity(batch.len());
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|&(chunk_offset, chunk_len)| {
-                        let client = self.client.clone();
-                        let url = self.url.clone();
-                        scope.spawn(move || fetch_range(&client, &url, chunk_offset, chunk_len))
-                    })
-                    .collect();
-                for handle in handles {
-                    results.push(handle.join().unwrap_or_else(|_| {
-                        Err(io::Error::other("thread de leitura HTTP entrou em panico"))
-                    }));
-                }
+            let mut results = fetch_concurrently(batch, |chunk_offset, chunk_len| {
+                fetch_range(&self.client, &self.url, chunk_offset, chunk_len)
             });
 
             for attempt in 1..=HTTP_CHUNK_RETRY_ATTEMPTS {
@@ -398,24 +385,9 @@ impl RangeSource for HttpsRangeSource {
                     HTTP_CHUNK_RETRY_BACKOFF_CAP,
                     crate::retry::cheap_rand_unit(),
                 ));
-                let retried: Vec<io::Result<Vec<u8>>> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = retry_slots
-                        .iter()
-                        .map(|&i| {
-                            let (chunk_offset, chunk_len) = batch[i];
-                            let client = self.client.clone();
-                            let url = self.url.clone();
-                            scope.spawn(move || fetch_range(&client, &url, chunk_offset, chunk_len))
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| {
-                            h.join().unwrap_or_else(|_| {
-                                Err(io::Error::other("thread de leitura HTTP entrou em panico"))
-                            })
-                        })
-                        .collect()
+                let retry_batch: Vec<(u64, u32)> = retry_slots.iter().map(|&i| batch[i]).collect();
+                let retried = fetch_concurrently(&retry_batch, |chunk_offset, chunk_len| {
+                    fetch_range(&self.client, &self.url, chunk_offset, chunk_len)
                 });
                 for (slot, result) in retry_slots.into_iter().zip(retried) {
                     results[slot] = result;

@@ -48,7 +48,6 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -220,6 +219,55 @@ enum Command {
 
 type FetchResult = io::Result<Block>;
 
+/// Fetches one block from `source` and records it in `stats`.
+fn fetch_block<S: RangeSource>(
+    source: &mut S,
+    offset: u64,
+    size: usize,
+    stats: &PrefetchStats,
+) -> FetchResult {
+    log::info!("vrplayer-prefetch-io: buscando bloco offset={offset} ({size} bytes)");
+    let mut data = vec![0u8; size];
+    let fetch_start = std::time::Instant::now();
+    let result = source.read_range(offset, &mut data).map(|len| Block {
+        start: offset,
+        data,
+        len,
+    });
+    match &result {
+        Ok(block) => {
+            stats
+                .bytes_fetched
+                .fetch_add(block.len as u64, Ordering::Relaxed);
+            stats.blocks_fetched.fetch_add(1, Ordering::Relaxed);
+            stats
+                .last_fetch_bytes
+                .store(block.len as u64, Ordering::Relaxed);
+            stats
+                .last_fetch_us
+                .store(fetch_start.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        Err(e) => {
+            stats.fetch_failures.fetch_add(1, Ordering::Relaxed);
+            log::warn!("vrplayer-prefetch-io: falha ao buscar bloco offset={offset}: {e}");
+        }
+    }
+    result
+}
+
+enum Fetcher<S> {
+    /// A background thread owns the source and fetches the next block while the current one is
+    /// consumed.
+    Worker {
+        cmd_tx: Sender<Command>,
+        result_rx: Receiver<FetchResult>,
+        worker: Option<JoinHandle<()>>,
+    },
+    /// No read-ahead: every block is fetched on the reading thread when it is read, so no thread
+    /// is spawned for a probe that only reads a header and a frame.
+    Inline(S),
+}
+
 fn worker_gone_err() -> io::Error {
     log::warn!("PrefetchReader: thread de leitura em background encerrada inesperadamente");
     io::Error::other("PrefetchReader: thread de leitura em background encerrada inesperadamente")
@@ -233,13 +281,11 @@ pub struct PrefetchReader<S: RangeSource> {
     cache_len: usize,
     /// Blocks used before the current one, most recent first; at most `MAX_CACHED_BLOCKS - 1`.
     retained: VecDeque<Block>,
-    cmd_tx: Sender<Command>,
-    result_rx: Receiver<FetchResult>,
+    fetcher: Fetcher<S>,
     /// Offset do bloco cuja busca em background foi disparada e ainda nao
     /// foi consumida — `None` quando nao ha nenhum prefetch em voo (ex.:
     /// acabou de instalar um bloco final/vazio, ver `ensure_cache`).
     pending_start: Option<u64>,
-    worker: Option<JoinHandle<()>>,
     stats: Arc<PrefetchStats>,
     block_size: usize,
     seek_block_size: usize,
@@ -249,7 +295,6 @@ pub struct PrefetchReader<S: RangeSource> {
     thermal_throttled: Option<bool>,
     /// `false` desliga a busca especulativa do bloco seguinte (ver `without_read_ahead`).
     read_ahead: bool,
-    _source: PhantomData<S>,
 }
 
 impl<S: RangeSource + 'static> PrefetchReader<S> {
@@ -264,12 +309,44 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
 
     /// Leitor sem read-ahead, para acessos curtos e pontuais (miniatura, metadados) em que o bloco
     /// seguinte quase nunca chega a ser lido: cada bloco, de `block_size` bytes (tambem no primeiro
-    /// e apos um seek), so e buscado quando alguem le dentro dele. Playback continua usando
-    /// `with_block_sizes`.
+    /// e apos um seek), so e buscado quando alguem le dentro dele, na propria thread que le (sem
+    /// thread de background). Playback continua usando `with_block_sizes`.
     pub fn without_read_ahead(source: S, block_size: usize) -> Self {
-        let mut reader = Self::with_block_sizes(source, block_size, block_size);
-        reader.read_ahead = false;
-        reader
+        let block_size = block_size.max(64 * 1024);
+        Self::assemble(
+            source.len(),
+            Fetcher::Inline(source),
+            Arc::new(PrefetchStats::default()),
+            block_size,
+            block_size,
+            false,
+        )
+    }
+
+    fn assemble(
+        total_len: Option<u64>,
+        fetcher: Fetcher<S>,
+        stats: Arc<PrefetchStats>,
+        block_size: usize,
+        seek_block_size: usize,
+        read_ahead: bool,
+    ) -> Self {
+        Self {
+            pos: 0,
+            total_len,
+            cache: Vec::new(),
+            cache_start: 0,
+            cache_len: 0,
+            retained: VecDeque::new(),
+            fetcher,
+            pending_start: None,
+            stats,
+            block_size,
+            seek_block_size,
+            sequential_streak: 0,
+            thermal_throttled: None,
+            read_ahead,
+        }
     }
 
     /// Como `with_block_size`, mas com o tamanho do bloco pos-seek explicito.
@@ -295,19 +372,7 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
                             // o canal por valor. Blocos sao grandes mas raros
                             // (segundos de video cada), entao a alocacao nao
                             // e o gargalo aqui.
-                            log::info!("vrplayer-prefetch-io: buscando bloco offset={offset} ({size} bytes)");
-                            let mut data = vec![0u8; size];
-                            let fetch_start = std::time::Instant::now();
-                            let result = source.read_range(offset, &mut data).map(|len| Block { start: offset, data, len });
-                            if let Ok(ref block) = result {
-                                worker_stats.bytes_fetched.fetch_add(block.len as u64, Ordering::Relaxed);
-                                worker_stats.blocks_fetched.fetch_add(1, Ordering::Relaxed);
-                                worker_stats.last_fetch_bytes.store(block.len as u64, Ordering::Relaxed);
-                                worker_stats.last_fetch_us.store(fetch_start.elapsed().as_micros() as u64, Ordering::Relaxed);
-                            } else if let Err(ref e) = result {
-                                worker_stats.fetch_failures.fetch_add(1, Ordering::Relaxed);
-                                log::warn!("vrplayer-prefetch-io: falha ao buscar bloco offset={offset}: {e}");
-                            }
+                            let result = fetch_block(&mut source, offset, size, &worker_stats);
                             if result_tx.send(result).is_err() {
                                 break;
                             }
@@ -319,25 +384,12 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
             })
             .expect("falha ao criar thread de prefetch em background");
 
-        let mut this = Self {
-            pos: 0,
-            total_len,
-            cache: Vec::new(),
-            cache_start: 0,
-            cache_len: 0,
-            retained: VecDeque::new(),
+        let fetcher = Fetcher::Worker {
             cmd_tx,
             result_rx,
-            pending_start: None,
             worker: Some(worker),
-            stats,
-            block_size,
-            seek_block_size,
-            sequential_streak: 0,
-            thermal_throttled: None,
-            read_ahead: true,
-            _source: PhantomData,
         };
+        let mut this = Self::assemble(total_len, fetcher, stats, block_size, seek_block_size, true);
         // Dispara a busca do primeiro bloco ja na construcao: o primeiro
         // `read()` (quase sempre offset 0) encontra o prefetch em andamento
         // em vez de comecar do zero. Tamanho pequeno (nao block_size): abrir
@@ -425,8 +477,33 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
         {
             return;
         }
-        if self.cmd_tx.send(Command::Fetch(offset, size)).is_ok() {
+        if let Fetcher::Worker { cmd_tx, .. } = &self.fetcher
+            && cmd_tx.send(Command::Fetch(offset, size)).is_ok()
+        {
             self.pending_start = Some(offset);
+        }
+    }
+
+    /// The block of the prefetch in flight (`pending_start`); only a worker ever has one.
+    fn recv_pending(&self) -> io::Result<FetchResult> {
+        match &self.fetcher {
+            Fetcher::Worker { result_rx, .. } => result_rx.recv().map_err(|_| worker_gone_err()),
+            Fetcher::Inline(_) => Err(worker_gone_err()),
+        }
+    }
+
+    /// Fetches the block at `offset` and waits for it.
+    fn fetch_now(&mut self, offset: u64, size: usize) -> io::Result<FetchResult> {
+        match &mut self.fetcher {
+            Fetcher::Worker {
+                cmd_tx, result_rx, ..
+            } => {
+                cmd_tx
+                    .send(Command::Fetch(offset, size))
+                    .map_err(|_| worker_gone_err())?;
+                result_rx.recv().map_err(|_| worker_gone_err())
+            }
+            Fetcher::Inline(source) => Ok(fetch_block(source, offset, size, &self.stats)),
         }
     }
 
@@ -479,7 +556,7 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
         if self.pending_start == Some(pos) {
             // Caminho feliz: leitura sequencial alcancou exatamente o bloco
             // que o prefetch anterior ja comecou a buscar.
-            let result = self.result_rx.recv().map_err(|_| worker_gone_err())?;
+            let result = self.recv_pending()?;
             self.pending_start = None;
             self.install(result?);
             if self.cache_len > 0 {
@@ -496,7 +573,7 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
             if self.pending_start.take().is_some() {
                 // The block already crossed the network; keep it, since a jump back to the region
                 // it continues is likely. A failed fetch is dropped: the sync fetch below retries.
-                let pending = self.result_rx.recv().map_err(|_| worker_gone_err())?;
+                let pending = self.recv_pending()?;
                 if let Ok(block) = pending {
                     let covers_pos = block.contains(pos);
                     self.install(block);
@@ -509,10 +586,7 @@ impl<S: RangeSource + 'static> PrefetchReader<S> {
             }
             self.sequential_streak = 0;
             self.stats.sequential_streak.store(0, Ordering::Relaxed);
-            self.cmd_tx
-                .send(Command::Fetch(pos, self.seek_block_size))
-                .map_err(|_| worker_gone_err())?;
-            let result = self.result_rx.recv().map_err(|_| worker_gone_err())?;
+            let result = self.fetch_now(pos, self.seek_block_size)?;
             self.install(result?);
             // Deliberadamente NAO kicka o proximo bloco aqui — ver doc do
             // modulo e o comentario no ramo cache_hit acima.
@@ -574,9 +648,11 @@ impl<S: RangeSource> Drop for PrefetchReader<S> {
     fn drop(&mut self) {
         // Se o worker ja caiu sozinho (canal fechado), nao ha nada a
         // reportar — so tenta dar join mesmo assim.
-        let _ = self.cmd_tx.send(Command::Shutdown);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+        if let Fetcher::Worker { cmd_tx, worker, .. } = &mut self.fetcher {
+            let _ = cmd_tx.send(Command::Shutdown);
+            if let Some(handle) = worker.take() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -1132,6 +1208,68 @@ mod tests {
             !requested.contains(&full_block),
             "bloco default original ({full_block}) nao deveria ter sido requisitado apos override, fetches: {requested:?}"
         );
+    }
+
+    struct ThreadRecordingSource {
+        data: Vec<u8>,
+        threads: Arc<Mutex<Vec<std::thread::ThreadId>>>,
+    }
+
+    impl RangeSource for ThreadRecordingSource {
+        fn read_range(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            self.threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+            let start = (offset as usize).min(self.data.len());
+            let n = buf.len().min(self.data.len() - start);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            Ok(n)
+        }
+
+        fn len(&self) -> Option<u64> {
+            Some(self.data.len() as u64)
+        }
+    }
+
+    // Every thumbnail and metadata probe built one of these: a worker thread per probe, for a
+    // reader that never fetches ahead and so never has anything to overlap.
+    #[test]
+    fn without_read_ahead_spawns_no_worker_and_reads_on_the_calling_thread() {
+        let data: Vec<u8> = (0..251u8).cycle().take(600_000).collect();
+        let threads = Arc::new(Mutex::new(Vec::new()));
+        let source = ThreadRecordingSource {
+            data: data.clone(),
+            threads: threads.clone(),
+        };
+        let mut reader = PrefetchReader::without_read_ahead(source, 100_000);
+        assert!(matches!(reader.fetcher, Fetcher::Inline(_)));
+
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).unwrap();
+        reader.seek(SeekFrom::Start(250_000)).unwrap();
+        let mut out = [0u8; 1000];
+        reader.read_exact(&mut out).unwrap();
+
+        assert_eq!(all, data);
+        assert_eq!(&out[..], &data[250_000..251_000]);
+        let caller = std::thread::current().id();
+        let threads = threads.lock().unwrap();
+        assert!(!threads.is_empty());
+        assert!(threads.iter().all(|&t| t == caller));
+    }
+
+    #[test]
+    fn the_read_ahead_reader_still_fetches_on_its_worker() {
+        let threads = Arc::new(Mutex::new(Vec::new()));
+        let source = ThreadRecordingSource {
+            data: vec![7u8; 300_000],
+            threads: threads.clone(),
+        };
+        let mut reader = PrefetchReader::with_block_size(source, 100_000);
+        reader.read_exact(&mut [0u8; 10]).unwrap();
+        let caller = std::thread::current().id();
+        assert!(threads.lock().unwrap().iter().all(|&t| t != caller));
     }
 
     /// Acessos pontuais (miniatura, metadados) nao podem pagar por um bloco seguinte que ninguem le:

@@ -10,7 +10,7 @@ pub mod uri;
 
 pub use uri::{WebdavTarget, is_webdav_uri, redact};
 
-use crate::chunking::split_range;
+use crate::chunking::{fetch_concurrently, split_range};
 use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry};
 use crate::prefetch::RangeSource;
 use crate::xml_text;
@@ -440,28 +440,15 @@ impl RangeSource for WebdavFileSource {
 
         let mut total = 0usize;
         'batches: for batch in chunks.chunks(WEBDAV_MAX_CONCURRENT_CHUNKS) {
-            let mut results: Vec<io::Result<Vec<u8>>> = Vec::with_capacity(batch.len());
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|&(chunk_offset, chunk_len)| {
-                        let client = self.client.clone();
-                        let url = self.url.clone();
-                        let user = self.username.clone();
-                        let pass = self.password.clone();
-                        scope.spawn(move || {
-                            fetch_webdav_range(&client, &url, &user, &pass, chunk_offset, chunk_len)
-                        })
-                    })
-                    .collect();
-
-                for handle in handles {
-                    results.push(handle.join().unwrap_or_else(|_| {
-                        Err(io::Error::other(
-                            "thread de leitura WebDAV entrou em pânico",
-                        ))
-                    }));
-                }
+            let results = fetch_concurrently(batch, |chunk_offset, chunk_len| {
+                fetch_webdav_range(
+                    &self.client,
+                    &self.url,
+                    &self.username,
+                    &self.password,
+                    chunk_offset,
+                    chunk_len,
+                )
             });
 
             for (idx, result) in results.into_iter().enumerate() {
