@@ -172,6 +172,32 @@ fn generate_from_session(
 
     let primary_target_us =
         thumbnail_seek::primary_seek_target_us(demuxer.input_context.duration());
+
+    // Above 4K a single-thread software decode of one frame takes seconds and a large DPB. While
+    // no playback holds a MediaCodec, the hardware decoder is free for it; if it fails, the
+    // software path below still runs.
+    if decoder.width().saturating_mul(decoder.height()) > MAX_STRIP_SOURCE_PIXELS
+        && !crate::playback::playback_active()
+    {
+        let hw_image = generate_thumbnail_hw(
+            demuxer,
+            video_stream_index,
+            decoder.width(),
+            decoder.height(),
+            primary_target_us,
+            format_3d,
+            max_width,
+            max_height,
+            &cancel,
+        );
+        if hw_image.is_some() {
+            return hw_image;
+        }
+        if cancel.is_stopped() {
+            return None;
+        }
+    }
+
     let _ = demuxer
         .input_context
         .seek(primary_target_us, ..primary_target_us);
@@ -491,14 +517,7 @@ fn generate_strip_hw(
         return None;
     }
 
-    let sps_pps = demuxer.get_video_extradata().and_then(|ed| match codec_id {
-        ffmpeg::codec::Id::HEVC => crate::hevc::extract_vps_sps_pps(&ed),
-        ffmpeg::codec::Id::H264 => crate::h264::extract_sps_pps(&ed),
-        ffmpeg::codec::Id::AV1 => crate::av1::extract_config_obus(&ed),
-        // VP9 nao tem SPS/PPS/config OBU em banda (mesmo motivo de
-        // playback.rs).
-        _ => None,
-    });
+    let sps_pps = codec_config(&demuxer, codec_id);
 
     let duration_secs = demuxer.input_context.duration() as f64 / 1_000_000.0;
     let count = (duration_secs / interval_secs).floor() as usize;
@@ -558,6 +577,7 @@ fn generate_strip_hw(
             video_is_nal_based,
             max_width,
             max_height,
+            Format3D::Flat2D,
         ) {
             Some(image) => {
                 chunk.copy_from_slice(&image.rgba);
@@ -592,6 +612,111 @@ fn generate_strip_hw(
     })
 }
 
+fn codec_config(demuxer: &Demuxer, codec_id: ffmpeg::codec::Id) -> Option<Vec<u8>> {
+    demuxer.get_video_extradata().and_then(|ed| match codec_id {
+        ffmpeg::codec::Id::HEVC => crate::hevc::extract_vps_sps_pps(&ed),
+        ffmpeg::codec::Id::H264 => crate::h264::extract_sps_pps(&ed),
+        ffmpeg::codec::Id::AV1 => crate::av1::extract_config_obus(&ed),
+        // VP9 nao tem SPS/PPS/config OBU em banda (mesmo motivo de
+        // playback.rs).
+        _ => None,
+    })
+}
+
+// One hardware thumbnail decode at a time: the Quest's decoder has a limited number of
+// high-resolution instances, and a burst of listing thumbnails would compete for them.
+static HW_THUMBNAIL_SLOT: Mutex<()> = Mutex::new(());
+
+fn acquire_hw_thumbnail_slot(
+    cancel: &InterruptHandle,
+) -> Option<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        match HW_THUMBNAIL_SLOT.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_stopped() {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Listing thumbnail through MediaCodec: the same seek targets and black-frame fallbacks as the
+/// software path, on one decoder flushed between seeks (see `generate_strip_hw`). The stereo
+/// crop comes from the container/filename detection; the pixel-based stereo detection needs a
+/// software frame and does not run here.
+#[allow(clippy::too_many_arguments)]
+fn generate_thumbnail_hw(
+    demuxer: &mut Demuxer,
+    video_stream_index: usize,
+    src_width: u32,
+    src_height: u32,
+    primary_target_us: i64,
+    format_3d: Format3D,
+    max_width: u32,
+    max_height: u32,
+    cancel: &InterruptHandle,
+) -> Option<ThumbnailImage> {
+    let _slot = acquire_hw_thumbnail_slot(cancel)?;
+    let codec_id = demuxer
+        .input_context
+        .stream(video_stream_index)?
+        .parameters()
+        .id();
+    let (mime, video_is_nal_based) = crate::decoder::mime_for_codec_id(codec_id).ok()?;
+    let config = codec_config(demuxer, codec_id);
+
+    let mut format = MediaFormat::new();
+    format.set_str("mime", mime);
+    format.set_i32("width", src_width as i32);
+    format.set_i32("height", src_height as i32);
+    let mut video_decoder = HwDecoder::new_configured_and_started(mime, &format, None)
+        .inspect_err(|e| log_thumb_once(&format!("generate_thumbnail_hw: setup falhou: {e}")))
+        .ok()?;
+
+    let targets = std::iter::once(primary_target_us)
+        .chain(thumbnail_seek::fallback_seek_targets_us(primary_target_us));
+    let mut image: Option<ThumbnailImage> = None;
+    let mut fed = false;
+    for target_us in targets {
+        if cancel.is_stopped() {
+            image = None;
+            break;
+        }
+        if image
+            .as_ref()
+            .is_some_and(|img| !is_effectively_black(&img.rgba))
+        {
+            break;
+        }
+        if demuxer.input_context.seek(target_us, ..target_us).is_err() {
+            continue;
+        }
+        if fed && video_decoder.flush().is_err() {
+            break;
+        }
+        fed = true;
+        if let Some(config) = &config {
+            let _ = video_decoder.decode_packet(config, 0, 2, |_| true, || {}, || true);
+        }
+        image = decode_and_scale_hw(
+            demuxer,
+            &mut video_decoder,
+            video_stream_index,
+            video_is_nal_based,
+            max_width,
+            max_height,
+            format_3d,
+        )
+        .or(image);
+    }
+    let _ = video_decoder.stop();
+    image
+}
+
 fn log_thumb_once(msg: &str) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -611,6 +736,7 @@ fn decode_and_scale_hw(
     video_is_nal_based: bool,
     max_width: u32,
     max_height: u32,
+    format_3d: Format3D,
 ) -> Option<ThumbnailImage> {
     let mut tried = 0u32;
 
@@ -635,7 +761,7 @@ fn decode_and_scale_hw(
         };
 
         match video_decoder.decode_one_frame_raw(&frame_data, pts, 0) {
-            Ok(Some(raw)) => return raw_frame_to_thumbnail(&raw, max_width, max_height),
+            Ok(Some(raw)) => return raw_frame_to_thumbnail(&raw, max_width, max_height, format_3d),
             Ok(None) => continue,
             Err(_) => break,
         }
@@ -651,6 +777,7 @@ fn raw_frame_to_thumbnail(
     raw: &RawFrame,
     max_width: u32,
     max_height: u32,
+    format_3d: Format3D,
 ) -> Option<ThumbnailImage> {
     use media_logic::yuv_convert::{yuv420_to_rgba_scaled, YuvLayout, YuvPlanes};
 
@@ -715,7 +842,17 @@ fn raw_frame_to_thumbnail(
         }
     };
 
-    let rgba = yuv420_to_rgba_scaled(&planes, layout, width, height, max_width, max_height)?;
+    // One eye of a stereo frame: the crop starts at the top-left corner, so sampling only the
+    // cropped width/height of the same planes is enough.
+    let crop = format_3d.thumbnail_dimensions(width, height);
+    let rgba = yuv420_to_rgba_scaled(
+        &planes,
+        layout,
+        crop.width.max(2),
+        crop.height.max(2),
+        max_width,
+        max_height,
+    )?;
     Some(ThumbnailImage {
         rgba,
         width: max_width,
