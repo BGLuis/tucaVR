@@ -266,6 +266,7 @@ jobs:
             native/include/screen_layout.h \
             native/include/bed_mode.h \
             native/include/dominant_hand.h \
+            native/include/controls_autohide.h \
             native/include/color_grading.h \
             native/include/video_layer.h \
             native/include/ycbcr_format.h

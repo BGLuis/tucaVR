@@ -68,6 +68,7 @@
 #include "vulkan_msaa.h"
 #include "screen_layout.h"
 #include "bed_mode.h"
+#include "controls_autohide.h"
 #include "dominant_hand.h"
 #include "video_layer.h"
 #include "ycbcr_format.h"

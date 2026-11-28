@@ -37,6 +37,7 @@ TESTS=(
     "test_frame_layer_bound"
     "test_ycbcr_format"
     "test_dominant_hand"
+    "test_controls_autohide"
 )
 
 EXTRA_FLAGS=()
