@@ -1,8 +1,10 @@
 //! Operacoes de protocolo NFS v3 (Mount, Export, Lookup, Read, Readdir).
 
 use super::rpc::*;
+use std::collections::HashMap;
 use std::io;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 const NFS3_OK: u32 = 0;
 const NF3DIR: u32 = 2;
@@ -25,6 +27,11 @@ fn choose_read_size(rtmax: u32, rtpref: u32) -> usize {
         size => size,
     }
 }
+
+pub type FileHandle = Vec<u8>;
+
+const READDIRPLUS_DIRCOUNT: u32 = 32 * 1024;
+const READDIRPLUS_MAXCOUNT: u32 = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct NfsDirEntry {
@@ -74,6 +81,8 @@ pub struct RawEntry {
     pub name: String,
     pub cookie: u64,
     attrs: Option<Fattr3>,
+    /// `name_handle` of READDIRPLUS; a `post_op_fh3`, so the server may leave it out.
+    handle: Option<Vec<u8>>,
 }
 
 #[doc(hidden)]
@@ -105,16 +114,18 @@ pub fn parse_dir_page(resp: &[u8], plus: bool) -> Result<DirPage, String> {
         let name = reader.read_string().map_err(io_err)?;
         let cookie = reader.read_u64().map_err(io_err)?;
         let mut attrs = None;
+        let mut handle = None;
         if plus {
             attrs = read_post_op_attr(&mut reader).map_err(io_err)?;
             if reader.read_u32().map_err(io_err)? != 0 {
-                reader.read_bytes().map_err(io_err)?; // name_handle
+                handle = Some(reader.read_bytes().map_err(io_err)?.to_vec());
             }
         }
         entries.push(RawEntry {
             name,
             cookie,
             attrs,
+            handle,
         });
     }
     let eof = reader.read_u32().map_err(io_err)? != 0;
@@ -157,17 +168,65 @@ fn portmap_get_port(
     })
 }
 
-/// Conexao com o `mountd`. O NFS fica na porta 2049 (RFC 1813 §2.3), mas o `mountd` de um
-/// servidor Linux escuta numa porta propria, que so o `rpcbind` informa. Se o `rpcbind`
-/// nao responde (firewall, NAS que expoe so a 2049), tenta o `mountd` na mesma porta do
-/// NFS, que era o comportamento anterior.
-fn connect_mount(
+/// Connects to `mountd` and runs a `PROG_MOUNT` RPC. NFS listens on 2049 (RFC 1813 §2.3), while
+/// Linux `mountd` listens on its own port reported by `rpcbind`; when `rpcbind` does not answer
+/// (firewalled port 111 or a NAS exposing mountd on the NFS port), this falls back to `nfs_port`.
+/// The resolved port is cached only once the `PROG_MOUNT` RPC actually succeeds, so a transient
+/// `rpcbind` failure never pins the `nfs_port` fallback while a separate `mountd` port exists.
+fn with_mount_rpc<T>(
     host: &str,
     portmap_port: u16,
     nfs_port: u16,
     timeout: Duration,
-) -> Result<RpcClient, String> {
-    let mount_port = match portmap_get_port(host, portmap_port, PROG_MOUNT, VERSION_3, timeout) {
+    mut op: impl FnMut(&mut RpcClient) -> Result<T, String>,
+) -> Result<T, String> {
+    let key = (host.to_string(), portmap_port, nfs_port);
+    if let Some(port) = cached_mount_port(&key) {
+        if let Ok(mut rpc) = RpcClient::connect(host, port, timeout)
+            && let Ok(res) = op(&mut rpc)
+        {
+            return Ok(res);
+        }
+        forget_mount_port(&key);
+    }
+    let mount_port = lookup_mount_port(host, portmap_port, nfs_port, timeout);
+    let mut rpc = RpcClient::connect(host, mount_port, timeout)?;
+    let res = op(&mut rpc)?;
+    remember_mount_port(key, mount_port);
+    Ok(res)
+}
+
+// Where each server's mountd listens, so every listing, scan and probe does not ask the rpcbind
+// again. Without it, a firewalled port 111 cost a full connect timeout per mount before the
+// fallback to the NFS port.
+type MountPortKey = (String, u16, u16);
+const MOUNT_PORT_TTL: Duration = Duration::from_secs(300);
+static MOUNT_PORTS: LazyLock<Mutex<HashMap<MountPortKey, (u16, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_mount_port(key: &MountPortKey) -> Option<u16> {
+    let ports = MOUNT_PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    ports
+        .get(key)
+        .filter(|(_, at)| at.elapsed() < MOUNT_PORT_TTL)
+        .map(|&(port, _)| port)
+}
+
+fn remember_mount_port(key: MountPortKey, port: u16) {
+    let mut ports = MOUNT_PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    ports.retain(|_, (_, at)| at.elapsed() < MOUNT_PORT_TTL);
+    ports.insert(key, (port, Instant::now()));
+}
+
+fn forget_mount_port(key: &MountPortKey) {
+    MOUNT_PORTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(key);
+}
+
+fn lookup_mount_port(host: &str, portmap_port: u16, nfs_port: u16, timeout: Duration) -> u16 {
+    match portmap_get_port(host, portmap_port, PROG_MOUNT, VERSION_3, timeout) {
         Ok(port) => port,
         Err(e) => {
             log::info!(
@@ -175,8 +234,7 @@ fn connect_mount(
             );
             nfs_port
         }
-    };
-    RpcClient::connect(host, mount_port, timeout)
+    }
 }
 
 /// Executa MOUNT v3 e devolve o file handle raiz do export.
@@ -208,8 +266,9 @@ fn list_exports_via(
     nfs_port: u16,
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
-    let mut rpc = connect_mount(host, portmap_port, nfs_port, timeout)?;
-    let resp_bytes = rpc.call(PROG_MOUNT, VERSION_3, MOUNTPROC3_EXPORT, &[])?;
+    let resp_bytes = with_mount_rpc(host, portmap_port, nfs_port, timeout, |rpc| {
+        rpc.call(PROG_MOUNT, VERSION_3, MOUNTPROC3_EXPORT, &[])
+    })?;
     let mut reader = XdrReader::new(&resp_bytes);
     let mut exports = Vec::new();
 
@@ -235,6 +294,7 @@ fn list_exports_via(
 
 pub struct NfsClient {
     rpc: RpcClient,
+    lookups: u32,
 }
 
 impl NfsClient {
@@ -256,12 +316,11 @@ impl NfsClient {
         export_path: &str,
         timeout: Duration,
     ) -> Result<(Self, Vec<u8>), String> {
-        let root_handle = {
-            let mut mount_rpc = connect_mount(host, portmap_port, nfs_port, timeout)?;
-            mount_export(&mut mount_rpc, export_path)?
-        };
+        let root_handle = with_mount_rpc(host, portmap_port, nfs_port, timeout, |mount_rpc| {
+            mount_export(mount_rpc, export_path)
+        })?;
         let rpc = RpcClient::connect(host, nfs_port, timeout)?;
-        Ok((Self { rpc }, root_handle))
+        Ok((Self { rpc, lookups: 0 }, root_handle))
     }
 
     /// Tamanho de READ que o servidor prefere (FSINFO, RFC 1813 §3.3.19), limitado a 1 MiB. Servidores
@@ -298,6 +357,7 @@ impl NfsClient {
         dir_handle: &[u8],
         name: &str,
     ) -> Result<(Vec<u8>, u64, bool, i64), String> {
+        self.lookups += 1;
         let mut args = XdrWriter::new();
         args.write_bytes(dir_handle);
         args.write_string(name);
@@ -351,10 +411,34 @@ impl NfsClient {
         Ok((current_handle, current_size, current_is_dir))
     }
 
+    /// NFS NULL procedure (RFC 1813 §3.3.0): `true` when the server still answers on this
+    /// connection. One round trip, used before reusing a pooled client.
+    pub fn ping(&mut self) -> bool {
+        self.rpc.call(PROG_NFS, VERSION_3, 0, &[]).is_ok()
+    }
+
+    /// How many LOOKUP calls this client made (diagnostics for the integration tests).
+    pub fn lookup_count(&self) -> u32 {
+        self.lookups
+    }
+
     /// Lista os itens dentro de um diretório via READDIRPLUS, caindo para READDIR quando o
     /// servidor nao o suporta. O READDIR nao traz atributos, e o servidor tambem pode omiti-los
     /// no READDIRPLUS: nesses casos o tipo e o tamanho vem de um LOOKUP por entrada.
     pub fn readdir(&mut self, dir_handle: &[u8]) -> Result<Vec<NfsDirEntry>, String> {
+        Ok(self
+            .readdir_with_handles(dir_handle)?
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect())
+    }
+
+    /// Like `readdir`, plus each entry's file handle when READDIRPLUS returned it, so a folder
+    /// walk can list a child without resolving its path again from the export root.
+    pub fn readdir_with_handles(
+        &mut self,
+        dir_handle: &[u8],
+    ) -> Result<Vec<(NfsDirEntry, Option<FileHandle>)>, String> {
         let mut entries = Vec::new();
         let mut cookie = 0u64;
         let mut cookieverf = [0u8; 8];
@@ -366,8 +450,11 @@ impl NfsClient {
             args.write_u64(cookie);
             args.write_raw(&cookieverf);
             let proc = if use_plus {
-                args.write_u32(4096); // dircount
-                args.write_u32(32768); // maxcount
+                // Directory-info bytes and whole-reply bytes (RFC 1813 §3.3.17). 4096 bytes of names
+                // fit ~100 entries, so a big folder took several round trips; the server is free to
+                // return fewer bytes than asked.
+                args.write_u32(READDIRPLUS_DIRCOUNT);
+                args.write_u32(READDIRPLUS_MAXCOUNT);
                 NFSPROC3_READDIRPLUS
             } else {
                 args.write_u32(32768); // count
@@ -401,12 +488,15 @@ impl NfsClient {
                         }
                     }
                 };
-                entries.push(NfsDirEntry {
-                    name: raw.name,
-                    is_dir: attrs.is_dir,
-                    size: attrs.size,
-                    mtime: attrs.mtime,
-                });
+                entries.push((
+                    NfsDirEntry {
+                        name: raw.name,
+                        is_dir: attrs.is_dir,
+                        size: attrs.size,
+                        mtime: attrs.mtime,
+                    },
+                    raw.handle,
+                ));
             }
             cookieverf = page.cookieverf;
 
@@ -821,6 +911,69 @@ mod tests {
         assert_eq!(root, vec![0xCD; 8]);
     }
 
+    // Every listing, folder scan and thumbnail probe mounted again, and each mount asked the
+    // rpcbind first: with port 111 firewalled that was a full connect timeout every time.
+    #[test]
+    fn the_mountd_port_is_asked_from_the_rpcbind_once_per_server() {
+        let mountd = fake_rpc_server(|_, _, _| mount_ok(&[0x11; 4]));
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = asked.clone();
+        let portmap = fake_rpc_server(move |_, _, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut w = XdrWriter::new();
+            w.write_u32(mountd as u32);
+            w.into_bytes()
+        });
+        let nfsd = fake_rpc_server(|_, _, _| Vec::new());
+
+        for _ in 0..3 {
+            NfsClient::open_export_via("127.0.0.1", portmap, nfsd, "/export", T).unwrap();
+        }
+
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // A transient rpcbind failure falls back to `nfs_port`; if MOUNT fails on `nfs_port` (because
+    // mountd listens on its own port), that fallback must not be cached and lock out mountd.
+    #[test]
+    fn a_failed_mount_does_not_cache_the_nfs_port_fallback() {
+        let mountd = fake_rpc_server(|_, _, _| mount_ok(&[0x22; 4]));
+        let portmap_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = portmap_up.clone();
+        let portmap = fake_rpc_server(move |_, _, _| {
+            let mut w = XdrWriter::new();
+            // 0 = not registered (simulates transient rpcbind failure -> fallback to nfs_port)
+            w.write_u32(if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                mountd as u32
+            } else {
+                0
+            });
+            w.into_bytes()
+        });
+        // nfsd returns non-zero MOUNT status (does not serve MOUNT on nfs_port)
+        let nfsd = fake_rpc_server(|_, _, _| {
+            let mut w = XdrWriter::new();
+            w.write_u32(13); // MNT3ERR_ACCES / rejected
+            w.into_bytes()
+        });
+        let key = ("127.0.0.1".to_string(), portmap, nfsd);
+        forget_mount_port(&key);
+
+        assert!(NfsClient::open_export_via("127.0.0.1", portmap, nfsd, "/export", T).is_err());
+        assert_eq!(
+            cached_mount_port(&key),
+            None,
+            "failed mount must not poison MOUNT_PORTS with nfs_port"
+        );
+
+        portmap_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_client, root) =
+            NfsClient::open_export_via("127.0.0.1", portmap, nfsd, "/export", T).unwrap();
+        assert_eq!(root, vec![0x22; 4]);
+        assert_eq!(cached_mount_port(&key), Some(mountd));
+        forget_mount_port(&key);
+    }
+
     #[test]
     fn falls_back_to_the_nfs_port_when_mount_is_not_registered() {
         let both = fake_rpc_server(|_, _, _| mount_ok(&[0xEF; 4]));
@@ -858,6 +1011,69 @@ mod tests {
         w.write_raw(&post_op_attr(Some((ftype, size)))); // obj_attributes
         w.write_raw(&post_op_attr(None)); // dir_attributes
         w.into_bytes()
+    }
+
+    // The folder scan resolved every queued folder from the export root: a folder four levels down
+    // cost four LOOKUPs before its READDIRPLUS, although the parent's READDIRPLUS had already
+    // returned its handle.
+    #[test]
+    fn a_folder_scan_lists_children_through_their_readdirplus_handles() {
+        let lookups = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = lookups.clone();
+        // root [0] -> a/ [1] -> b/ [2] -> c/ [3] -> movie.mkv
+        let nfsd = fake_rpc_server(move |program, procedure, args| {
+            assert_eq!(program, PROG_NFS);
+            match procedure {
+                NFSPROC3_LOOKUP => {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut w = XdrWriter::new();
+                    w.write_u32(2); // NFS3ERR_NOENT
+                    w.write_raw(&post_op_attr(None));
+                    w.into_bytes()
+                }
+                NFSPROC3_READDIRPLUS => {
+                    let dir = XdrReader::new(args).read_bytes().unwrap().to_vec();
+                    let child = |name, handle: &'static [u8]| Entry {
+                        name,
+                        cookie: 1,
+                        attrs: Some((NF3DIR, 4096)),
+                        handle: Some(handle),
+                    };
+                    match dir.as_slice() {
+                        [0] => dir_response(true, &[child("a", &[1])], true),
+                        [1] => dir_response(true, &[child("b", &[2])], true),
+                        [2] => dir_response(true, &[child("c", &[3])], true),
+                        [3] => dir_response(
+                            true,
+                            &[Entry {
+                                name: "movie.mkv",
+                                cookie: 1,
+                                attrs: Some((1, 1_000_000)),
+                                handle: Some(&[4]),
+                            }],
+                            true,
+                        ),
+                        other => panic!("READDIRPLUS de handle inesperado: {other:?}"),
+                    }
+                }
+                other => panic!("procedimento inesperado: {other}"),
+            }
+        });
+        let mut client = NfsClient {
+            rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
+        };
+
+        let result = crate::nfs::scan_on(
+            &mut client,
+            &[0],
+            "",
+            media_logic::session::InterruptHandle::new(),
+        );
+
+        assert_eq!(result, crate::folder_scan::ScanResult::found());
+        assert_eq!(client.lookup_count(), 0);
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// Servidor sem READDIRPLUS: o cliente cai para READDIR, que nao traz tipo nem tamanho, e resolve
@@ -920,6 +1136,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         let entries = client.readdir(&[0xDD; 8]).unwrap();
@@ -979,6 +1196,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         let entries = client.readdir(&[0xDD; 8]).unwrap();
@@ -1050,6 +1268,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         assert_eq!(client.read_size(&[1; 8]), 512 * 1024);
@@ -1065,6 +1284,7 @@ mod tests {
         });
         let mut client = NfsClient {
             rpc: RpcClient::connect("127.0.0.1", nfsd, T).unwrap(),
+            lookups: 0,
         };
 
         assert_eq!(client.read_size(&[1; 8]), DEFAULT_READ_SIZE);

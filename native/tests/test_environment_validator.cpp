@@ -372,6 +372,37 @@ static void TestValidateEnvironmentFile() {
     std::cout << "[PASS] TestValidateEnvironmentFile (file loading variant tested)\n";
 }
 
+static void TestComputeEnvironmentTextureMipLevels() {
+    assert(ComputeEnvironmentTextureMipLevels(1, 1, false) == 1);
+    assert(ComputeEnvironmentTextureMipLevels(1024, 512, false) == 11);
+    assert(ComputeEnvironmentTextureMipLevels(2048, 2048, false) == 12);
+    assert(ComputeEnvironmentTextureMipLevels(0, 0, false) == 1);
+    assert(ComputeEnvironmentTextureMipLevels(2048, 2048, true) == 1);
+    std::cout << "[PASS] TestComputeEnvironmentTextureMipLevels (texture mip levels calculation)\n";
+}
+
+static void TestBuiltInEnvironmentAssets() {
+    struct AssetSpec {
+        const char *path;
+        size_t maxTriangles;
+    };
+    const AssetSpec specs[] = {
+        {"app/src/main/assets/environments/cinema/model.glb", 22000},
+        {"app/src/main/assets/environments/living_room/model.glb", 15000},
+        {"app/src/main/assets/environments/space/model.glb", 8000},
+    };
+    for (const auto &spec : specs) {
+        EnvironmentValidationReport report;
+        EnvironmentValidationResult res = ValidateEnvironmentFile(spec.path, &report);
+        assert(res == EnvironmentValidationResult::Ok);
+        assert(report.totalTriangles > 0 && report.totalTriangles <= spec.maxTriangles);
+        assert(report.maxTextureWidth <= kMaxEnvironmentTextureDimension);
+        assert(report.maxTextureHeight <= kMaxEnvironmentTextureDimension);
+        std::cout << "[PASS] TestBuiltInEnvironmentAssets: " << spec.path << " (" << report.totalTriangles
+                  << " tris, maxTex=" << report.maxTextureWidth << "x" << report.maxTextureHeight << ")\n";
+    }
+}
+
 int main() {
     std::cout << "--- Executing unit tests for environment_validator.h ---\n";
     Test100kTrianglesAccepted();
@@ -384,6 +415,8 @@ int main() {
     TestInvalidGltfRejected();
     TestNonIndexedTriangles();
     TestValidateEnvironmentFile();
+    TestComputeEnvironmentTextureMipLevels();
+    TestBuiltInEnvironmentAssets();
     std::cout << "--- All environment_validator.h unit tests passed successfully! ---\n";
     return 0;
 }

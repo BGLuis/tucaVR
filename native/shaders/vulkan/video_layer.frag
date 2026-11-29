@@ -23,9 +23,7 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     const vec2 texelSize = vec2(pc.texelWidth, pc.texelHeight);
-    vec3 color = (pc.sharpness <= 0.01 || texelSize.x <= 0.0 || texelSize.y <= 0.0)
-        ? texture(videoTexture, vTexCoord).rgb
-        : ApplySGSR1(vTexCoord, pc.sharpness, texelSize);
+    vec3 color = SampleVideoSgsrOrLinear(vTexCoord, pc.sharpness, texelSize);
     if (pc.isHdr != 0) {
         color = TonemapHdrToSdr(color, pc.isHdr, pc.hdrLuminance);
     }
@@ -35,6 +33,8 @@ void main() {
     } else if (abs(pc.colorTemperature - 6500.0) > 1.0 && pc.colorTemperature > 1000.0) {
         color = ApplyColorTemperature(color, pc.colorTemperature);
     }
+
+    color = ApplyLut3D(color);
 
     outColor = vec4(SrgbEotf(color), 1.0);
 }

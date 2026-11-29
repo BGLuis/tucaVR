@@ -65,6 +65,11 @@
     <string name="settings_foveated_mode_auto">Auto (Adaptive)</string>
     <string name="settings_direct_video_layer_label">Direct video layer</string>
     <string name="settings_direct_video_layer_description">Shows flat 2D, SBS and OU video as its own layer for a sharper picture. Turn off to compare with the previous rendering. Vulkan only.</string>
+    <string name="settings_lut_label">3D Color LUT (.cube)</string>
+    <string name="settings_lut_description">Apply a creative color grading LUT to video playback.</string>
+    <string name="settings_lut_none">None</string>
+    <string name="settings_lut_load_button">Load LUT</string>
+    <string name="settings_lut_clear_button">Clear LUT</string>
     <string name="settings_ambient_mode_label">Ambient Mode</string>
     <string name="settings_ambient_mode_description">Adds a soft glow behind the screen, colored from the video frame. Only visible in the Void environment. Vulkan only.</string>
     <string name="settings_section_lighting">Environment &amp; Lighting</string>
@@ -265,6 +270,14 @@
     <string name="network_saved_servers_header">Saved servers</string>
     <string name="network_saved_servers_empty">(no server saved)</string>
 
+    <!-- Network: error codes sent by the bridge as ERROR:<CODE>:<detail> (NetworkError) -->
+    <string name="network_error_auth">The server rejected the username or password, or denied access.</string>
+    <string name="network_error_timeout">The server took too long to answer. Check the address and your network.</string>
+    <string name="network_error_not_found">The share, folder or file was not found on the server.</string>
+    <string name="network_error_tls">The secure connection failed: the server certificate is not trusted.</string>
+    <string name="network_error_unreachable">Could not reach the server. Check the address, the port and that it is on the same network.</string>
+    <string name="network_error_unknown">Could not connect to the server.</string>
+
     <!-- Network: DLNA tab -->
     <string name="network_dlna_header">UPnP / DLNA Servers</string>
     <string name="network_dlna_empty">(no DLNA server saved or discovered)</string>
@@ -379,6 +392,15 @@
     <string name="network_sftp_form_status_connecting">Connecting…</string>
     <string name="network_sftp_form_status_error_format">Failed: %1$s</string>
     <string name="network_sftp_form_status_connected">Connected</string>
+    <string name="network_sftp_trust_title">Trust this server?</string>
+    <string name="network_sftp_trust_message">This is the first connection to %1$s. Compare this fingerprint with the server\'s own (ssh-keygen -lf on the server); once trusted, it is saved and checked on every connection.\n\n%2$s · %3$s</string>
+    <string name="network_sftp_trust_confirm">Trust and connect</string>
+    <string name="network_sftp_trust_cancel">Cancel</string>
+    <string name="network_sftp_trust_canceled">Server not trusted. Nothing was saved.</string>
+    <string name="network_sftp_host_key_changed">The server identity changed. If you expected it (reinstalled or recreated server), edit the server, forget its host key and connect again.</string>
+    <string name="network_sftp_pinned_host_key_format">Trusted host key: %1$s</string>
+    <string name="network_sftp_forget_host_key">Forget host key</string>
+    <string name="network_sftp_host_key_forgotten">Host key forgotten. The next connection will ask you to trust the server again.</string>
 
     <!-- T5.4: Network: NFS tab -->
     <string name="network_nfs_saved_servers_header">Saved servers</string>
@@ -588,6 +610,33 @@
     <string name="settings_debug_stats_open_button">Open Statistics Panel</string>
     <string name="settings_telemetry_export_label">Export Debug Telemetry (CSV)</string>
     <string name="settings_telemetry_export_description">Periodically records performance time-series (FPS, jitter, queue, thermal) to session CSV files in debug storage.</string>
+
+    <!-- Settings: About (Phase 1.0 T2.4 / Issue #71) -->
+    <string name="settings_section_about">About</string>
+    <string name="settings_about_description">Application version, open-source component licences, translator credits and privacy information.</string>
+    <string name="settings_about_version_format">%1$s %2$s (%3$d)</string>
+    <string name="settings_about_app_tagline">2D, 3D and VR video player for Meta Quest 3. No telemetry or analytics.</string>
+    <string name="settings_about_licenses_title">Open-source licences</string>
+    <string name="settings_about_licenses_subtitle">Third-party components included in the app.</string>
+    <string name="settings_about_component_ffmpeg">FFmpeg</string>
+    <string name="settings_about_license_ffmpeg">LGPL 2.1 · without --enable-gpl</string>
+    <string name="settings_about_component_geckoview">GeckoView</string>
+    <string name="settings_about_license_geckoview">MPL 2.0</string>
+    <string name="settings_about_component_meta_openxr">Meta OpenXR SDK</string>
+    <string name="settings_about_license_meta_openxr">Oculus SDK License Agreement</string>
+    <string name="settings_about_component_rust_crates">Rust crates</string>
+    <string name="settings_about_license_rust">MIT / Apache-2.0 · cargo-deny</string>
+    <string name="settings_about_translators_title">Translators</string>
+    <string name="settings_about_translators_subtitle">Loaded from assets/TRANSLATORS.md: adding a contributor requires no code change.</string>
+    <string name="settings_about_translators_empty">No translator credits listed yet.</string>
+    <string name="settings_about_reviewed_by_format">Reviewed by: %1$s</string>
+    <string name="settings_about_review_pending">Pending review</string>
+    <string name="settings_about_privacy_eyebrow">PRIVACY</string>
+    <string name="settings_about_privacy_version_format">%1$s (%2$d) · %3$s</string>
+    <string name="settings_about_build_debug">Debug</string>
+    <string name="settings_about_build_release">Release</string>
+    <string name="settings_about_privacy_headline">No data leaves the Quest.</string>
+    <string name="settings_about_privacy_details">The debug exporter writes CSV only on device and is off by default. No password is ever written to logs.</string>
 
     <!-- Debug Stats Modal -->
     <string name="player_btn_debug_stats">Stats for Nerds</string>
@@ -849,5 +898,48 @@
     <string name="settings_telemetry_gpu">GPU Frametime: %1$s</string>
     <string name="settings_telemetry_temp">Thermal Status: %1$s</string>
     <string name="settings_telemetry_refresh">Display Refresh: %1$s</string>
+
+    <!-- Startup intro -->
+    <string name="intro_skip_hint">Press the trigger or pinch to skip</string>
+
+    <!-- Issue #67: Missing unified settings sections -->
+    <string name="settings_dominant_hand_label">Dominant Hand</string>
+    <string name="settings_dominant_hand_desc">Choose which controller or tracked hand leads the pointer ray. Auto switches to whichever hand presses trigger or pinch.</string>
+    <string name="settings_dominant_hand_auto">Auto</string>
+    <string name="settings_dominant_hand_right">Right</string>
+    <string name="settings_dominant_hand_left">Left</string>
+    <string name="settings_section_accessibility">Accessibility</string>
+    <string name="settings_accessibility_desc">Comfort tools, virtual screen position reset and IPD guidance.</string>
+    <string name="settings_reset_screen_label">Reset Screen Position</string>
+    <string name="settings_reset_screen_desc">Restores the virtual cinema screen to the default position and size for the active environment.</string>
+    <string name="settings_reset_screen_button">Reset Position</string>
+    <string name="settings_reset_screen_done">Screen position restored to environment defaults.</string>
+    <string name="settings_ipd_hint_label">IPD &amp; Eye Comfort</string>
+    <string name="settings_ipd_hint_desc">For the sharpest 3D image and least eye strain, adjust the lens spacing (IPD) wheel on the bottom-left edge of your Quest 3 until text looks crisp.</string>
+    <string name="settings_section_language">Language</string>
+    <string name="settings_language_desc">Override the interface language and preferred subtitle language independently of the headset system language.</string>
+    <string name="settings_language_label">App Language</string>
+    <string name="settings_language_auto">Automatic</string>
+    <string name="settings_language_pt_br">Português (BR)</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_language_es">Español</string>
+    <string name="settings_language_preview_title">Live String Preview</string>
+    <string name="settings_language_preview_sample_format">%1$s · %2$s · %3$s · %4$s · %5$s</string>
+    <string name="settings_section_network">Network</string>
+    <string name="settings_network_desc">Default connection timeout for remote sources and trusted SFTP server fingerprints.</string>
+    <string name="settings_network_timeout_label">Connection Timeout</string>
+    <string name="settings_network_timeout_desc">Maximum wait time when connecting to SMB, SFTP, FTP, NFS, WebDAV and HTTP(S) servers.</string>
+    <string name="settings_network_timeout_seconds_format">%1$ds</string>
+    <string name="settings_network_trusted_sftp_title">Trusted SFTP Servers</string>
+    <string name="settings_network_trusted_sftp_desc">Servers whose SSH host key fingerprint was verified and pinned on first connection.</string>
+    <string name="settings_network_trusted_sftp_empty">No trusted SFTP servers pinned yet.</string>
+    <string name="settings_network_trusted_sftp_host_format">%1$s:%2$d</string>
+    <string name="settings_network_trusted_sftp_forget">Forget</string>
+    <string name="settings_restore_defaults_title">Reset Settings</string>
+    <string name="settings_restore_defaults_desc">Restore all player, video, audio, controls, language and network timeout settings to their defaults. Saved servers, credentials, playlists and history are kept.</string>
+    <string name="settings_restore_defaults_button">Restore Defaults</string>
+    <string name="settings_restore_defaults_confirm_title">Restore default settings?</string>
+    <string name="settings_restore_defaults_confirm_message">All preferences (video, lighting, audio, controls, language and network timeout) will return to factory defaults. Saved servers, passwords and playback history will not be deleted.</string>
+    <string name="settings_restore_defaults_confirm_action">Restore</string>
 
 </resources>

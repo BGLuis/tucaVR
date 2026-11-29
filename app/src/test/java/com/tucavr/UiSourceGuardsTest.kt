@@ -202,20 +202,25 @@ class UiSourceGuardsTest {
                 ?: error("Repository root with native/include/color_grading.h not found")
 
         val headerText = File(rootDir, "native/include/color_grading.h").readText()
-        val videoFrag = File(rootDir, "native/shaders/vulkan/video.frag").readText()
-        val stereoFrag = File(rootDir, "native/shaders/vulkan/stereo.frag").readText()
-        val cubemapFrag = File(rootDir, "native/shaders/vulkan/stereo_cubemap.frag").readText()
-        val layerShaders =
-            File(rootDir, "native/shaders/vulkan/video_common.glsl").readText() +
-                File(rootDir, "native/shaders/vulkan/video_layer.frag").readText()
+        val rawShaderFiles =
+            listOf(
+                "video.frag" to File(rootDir, "native/shaders/vulkan/video.frag"),
+                "stereo.frag" to File(rootDir, "native/shaders/vulkan/stereo.frag"),
+                "stereo_cubemap.frag" to File(rootDir, "native/shaders/vulkan/stereo_cubemap.frag"),
+                "video_layer.frag" to File(rootDir, "native/shaders/vulkan/video_layer.frag"),
+            )
+
+        for ((name, file) in rawShaderFiles) {
+            assertTrue(
+                "$name must include video_common.glsl",
+                file.readText().contains("#include \"video_common.glsl\""),
+            )
+        }
 
         val shaders =
-            listOf(
-                "video.frag" to videoFrag,
-                "stereo.frag" to stereoFrag,
-                "stereo_cubemap.frag" to cubemapFrag,
-                "video_layer.frag with video_common.glsl" to layerShaders,
-            )
+            rawShaderFiles.map { (name, file) ->
+                name to readShaderWithIncludes(file)
+            }
 
         // 1. Verify Hable Filmic constants in header
         assertTrue("color_grading.h must define kHableA = 0.15f", headerText.contains("kHableA = 0.15f"))
@@ -302,6 +307,14 @@ class UiSourceGuardsTest {
             Regex("""CreateUiImage\([^;]*state\.pgsSubtitleImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
         )
         assertTrue(
+            "The Canvas text subtitle image must use an sRGB format so sampling decodes its gamma-coded RGB",
+            Regex("""CreateUiImage\([^;]*state\.textSubtitleImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
+        )
+        assertTrue(
+            "The scrub overlay image must use an sRGB format so sampling decodes its gamma-coded RGB",
+            Regex("""CreateUiImage\([^;]*state\.scrubOverlayImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
+        )
+        assertTrue(
             "ambient.frag must define the exact piecewise sRGB EOTF (Issue #248)",
             ambientFrag.contains("vec3 SrgbEotf(vec3 c)") && ambientFrag.contains("c / 12.92") && ambientFrag.contains("vec3(2.4)"),
         )
@@ -309,6 +322,30 @@ class UiSourceGuardsTest {
         assertTrue(
             "ambient.frag must linearize the halo in its final outColor write (Issue #248)",
             finalOutput.contains("SrgbEotf(color)"),
+        )
+
+        val envFrag = File(rootDir, "native/shaders/vulkan/environment.frag").readText()
+        assertTrue(
+            "environment.frag must linearize screenAmbientTexture with exact SrgbEotf",
+            envFrag.contains("vec3 SrgbEotf(vec3 c)") && envFrag.contains("SrgbEotf(texture(screenAmbientTexture"),
+        )
+        assertTrue(
+            "skyboxImage must be created with VK_FORMAT_R8G8B8A8_SRGB so deep space is not double-gamma washed out",
+            Regex("""CreateUiImage\([^;]*state\.skyboxImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
+        )
+        val particlesFrag = File(rootDir, "native/shaders/vulkan/particles.frag").readText()
+        assertFalse(
+            "particles.frag must avoid discard to keep Adreno Early-Z / LRZ active",
+            Regex("""\bdiscard\s*;""").containsMatchIn(particlesFrag),
+        )
+        val skyboxVert = File(rootDir, "native/shaders/vulkan/skybox.vert").readText()
+        assertFalse(
+            "skybox.vert must not output raw .xyww (z=1.0), which causes half-sphere clipping and MSAA z-fighting on Adreno",
+            skyboxVert.contains(".xyww"),
+        )
+        assertTrue(
+            "vr_player_app_vulkan.cpp must check blit format properties before generating sRGB skybox mipmaps",
+            renderer.contains("VK_FORMAT_FEATURE_BLIT_SRC_BIT") && renderer.contains("FormatSupportsLinearBlitMipmaps"),
         )
     }
 
@@ -326,6 +363,41 @@ class UiSourceGuardsTest {
                 content.contains("viewCache.shouldWritePlaying") &&
                 content.contains("viewCache.reset()"),
         )
+    }
+
+    @Test
+    fun `panel swapchain copy does not stall GPU with vkQueueWaitIdle and YCbCr conversion is dynamic`() {
+        val rootDir = TestPaths.moduleDir.parentFile
+        val renderer = File(rootDir, "native/src/vr_player_app_vulkan.cpp").readText()
+
+        val updateFn =
+            renderer
+                .substringAfter("UpdatePanelSwapchainFromHwb(")
+                .substringBefore("\nstatic void InitCursorSwapchain(")
+        assertFalse(
+            "UpdatePanelSwapchainFromHwb must not call vkQueueWaitIdle (Issue #151)",
+            updateFn.contains("vkQueueWaitIdle"),
+        )
+
+        val createPipelineFn =
+            renderer
+                .substringAfter("CreateYcbcrAndVideoPipeline(")
+                .substringBefore("\nvoid CreateStereoPipeline(")
+        assertFalse(
+            "CreateYcbcrAndVideoPipeline must not hardcode VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709 (Issue #151)",
+            createPipelineFn.contains("VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709"),
+        )
+    }
+
+    private fun readShaderWithIncludes(shaderFile: File): String {
+        val baseDir = shaderFile.parentFile
+        val includeRegex = Regex("""^\s*#include\s+"([^"]+)"""", RegexOption.MULTILINE)
+        return includeRegex.replace(shaderFile.readText()) { matchResult ->
+            val includedFileName = matchResult.groupValues[1]
+            val includedFile = File(baseDir, includedFileName)
+            assertTrue("Included file $includedFileName must exist in $baseDir", includedFile.isFile)
+            readShaderWithIncludes(includedFile)
+        }
     }
 
     private fun assertMatchesBaseline(rule: String) {

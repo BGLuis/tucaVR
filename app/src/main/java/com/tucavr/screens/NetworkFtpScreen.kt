@@ -30,6 +30,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -40,6 +41,7 @@ import com.tucavr.navigation.Destination
 import com.tucavr.navigation.PlaybackSource
 import com.tucavr.network.FtpCredentialStore
 import com.tucavr.network.FtpServer
+import com.tucavr.network.NetworkError
 import com.tucavr.screens.adapters.FileAdapter
 import com.tucavr.screens.components.MediaBrowserToolbar
 import kotlinx.coroutines.CoroutineScope
@@ -214,7 +216,7 @@ class NetworkFtpScreen(
                             statusText.text =
                                 context.getString(
                                     R.string.network_ftp_form_status_error_format,
-                                    result.removePrefix("ERROR:"),
+                                    NetworkError.userMessage(context, result),
                                 )
                         } else {
                             statusText.text = context.getString(R.string.network_ftp_form_status_connected)
@@ -513,7 +515,18 @@ class NetworkFtpScreen(
                     sourceKind = "ftp",
                     folderKeyFor = { entry -> CacheKeys.forFolder("ftp", server.host, server.port, null, entry.path) },
                     scanFnFor = { entry ->
-                        { activity.nativeFtpScanFolderHasMedia(server.host, server.port, server.username, server.password, entry.path) }
+                        {
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeFtpScanFolderHasMedia(
+                                    server.host,
+                                    server.port,
+                                    server.username,
+                                    server.password,
+                                    entry.path,
+                                    cancelToken,
+                                )
+                            }
+                        }
                     },
                 ),
             onStateChange = { state ->
@@ -529,7 +542,7 @@ class NetworkFtpScreen(
             }
             is NetworkDirectoryState.Error -> {
                 cachedRawEntries = emptyList()
-                val msg = context.getString(R.string.network_ftp_form_status_error_format, state.message)
+                val msg = context.getString(R.string.network_ftp_form_status_error_format, NetworkError.userMessage(context, state.message))
                 countLabel?.text = msg
                 emptyLabel?.text = msg
                 clearFiltersButton?.visibility = View.GONE

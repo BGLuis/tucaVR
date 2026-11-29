@@ -131,51 +131,44 @@ static void TestAssOffsetsPos() {
     std::cout << "[PASS] TestAssOffsetsPos\n";
 }
 
-static void TestAssLineCursorX() {
-    float lineWidth = 100.0f;
-    float maxLineWidth = 200.0f;
+static void TestTextSubtitleQuadBounds() {
+    AssSubtitleInfo bottomCenter{};
+    bottomCenter.alignment = 2;
+    bottomCenter.has_pos = 0;
 
-    // Alinhado à esquerda (\an 1, 4, 7)
-    float curLeft = ComputeAssLineCursorX(1, lineWidth, maxLineWidth);
-    assert(FloatNear(curLeft, -100.0f));
+    float offX = 0.0f, offY = 0.0f, scaleX = 0.0f, scaleY = 0.0f;
+    // 16:9 planar screen (3.2m x 1.8m), 960x120px raster bitmap -> square pixels
+    bool ok =
+        ComputeTextSubtitleQuadBounds(960, 120, bottomCenter, 3.2f, 1.8f, 1.0f, false, offX, offY, scaleX, scaleY);
+    assert(ok);
+    assert(FloatNear(scaleX, 1.6f));
+    assert(FloatNear(scaleY, 0.2f));
+    // Square pixel ratio preserved (scaleX / scaleY == 960 / 120 == 8.0)
+    assert(FloatNear(scaleX / scaleY, 8.0f));
+    // Bottom-aligned cue shifts upward by half its height so multi-line cues grow inward
+    assert(FloatNear(offX, 0.0f));
+    assert(FloatNear(offY, -1.8f * 0.42f + 0.1f));
 
-    // Centralizado (\an 2, 5, 8)
-    float curCenter = ComputeAssLineCursorX(2, lineWidth, maxLineWidth);
-    assert(FloatNear(curCenter, -50.0f));
+    // Ultrawide 2.39:1 screen (4.3m x 1.8m): scale must still stay proportional to 16:9 height (3.2m)
+    float uwOffX = 0.0f, uwOffY = 0.0f, uwScaleX = 0.0f, uwScaleY = 0.0f;
+    assert(ComputeTextSubtitleQuadBounds(960, 120, bottomCenter, 4.3f, 1.8f, 1.0f, false, uwOffX, uwOffY, uwScaleX,
+                                         uwScaleY));
+    assert(FloatNear(uwScaleX, 1.6f));
+    assert(FloatNear(uwScaleY, 0.2f));
 
-    // Alinhado à direita (\an 3, 6, 9)
-    float curRight = ComputeAssLineCursorX(3, lineWidth, maxLineWidth);
-    assert(FloatNear(curRight, 0.0f)); // 200*0.5 - 100 = 0
+    // Top-right alignment grows downward and left from top-right margin
+    AssSubtitleInfo topRight{};
+    topRight.alignment = 9;
+    topRight.has_pos = 0;
+    assert(ComputeTextSubtitleQuadBounds(480, 120, topRight, 3.2f, 1.8f, 1.0f, false, offX, offY, scaleX, scaleY));
+    assert(FloatNear(offX, 3.2f * 0.35f - scaleX * 0.5f));
+    assert(FloatNear(offY, 1.8f * 0.42f - scaleY * 0.5f));
 
-    std::cout << "[PASS] TestAssLineCursorX\n";
-}
+    // Zero dimensions or non-positive scale rejected
+    assert(!ComputeTextSubtitleQuadBounds(0, 120, bottomCenter, 3.2f, 1.8f, 1.0f, false, offX, offY, scaleX, scaleY));
+    assert(!ComputeTextSubtitleQuadBounds(960, 120, bottomCenter, 3.2f, 1.8f, 0.0f, false, offX, offY, scaleX, scaleY));
 
-static void TestFindSpanForByteOffset() {
-    AssSpanFfi spans[2]{};
-    spans[0].char_offset = 0;
-    spans[0].char_length = 5;
-    spans[0].r = 255;
-    spans[0].g = 0;
-    spans[0].b = 0;
-    spans[0].a = 255;
-
-    spans[1].char_offset = 5;
-    spans[1].char_length = 6;
-    spans[1].r = 0;
-    spans[1].g = 255;
-    spans[1].b = 0;
-    spans[1].a = 255;
-
-    const AssSpanFfi *s0 = FindSpanForByteOffset(spans, 2, 2);
-    assert(s0 != nullptr && s0->r == 255 && s0->g == 0);
-
-    const AssSpanFfi *s1 = FindSpanForByteOffset(spans, 2, 7);
-    assert(s1 != nullptr && s1->r == 0 && s1->g == 255);
-
-    const AssSpanFfi *sOut = FindSpanForByteOffset(spans, 2, 20);
-    assert(sOut == nullptr);
-
-    std::cout << "[PASS] TestFindSpanForByteOffset\n";
+    std::cout << "[PASS] TestTextSubtitleQuadBounds\n";
 }
 
 int main() {
@@ -184,8 +177,7 @@ int main() {
     TestPgsQuadBoundsSphere();
     TestAssOffsetsAlignment();
     TestAssOffsetsPos();
-    TestAssLineCursorX();
-    TestFindSpanForByteOffset();
+    TestTextSubtitleQuadBounds();
     std::cout << "--- Todos os testes de subtitle_layout.h passaram com sucesso! ---\n";
     return 0;
 }

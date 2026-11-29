@@ -1,9 +1,18 @@
 // Video color pipeline shared by the shaders that sample the decoded YCbCr frame (included, not compiled alone):
-// HDR tone mapping, color temperature, SGSR1 sharpening and the sRGB linearization for the *_SRGB swapchains.
-// Only video_layer.frag includes it today; video.frag, stereo.frag and stereo_cubemap.frag still carry their own
-// copies of these functions.
+// HDR tone mapping, color temperature, SGSR1 sharpening, sRGB linearization for the *_SRGB swapchains, and
+// ITU-R BT.601 RGB-to-YCbCr conversion.
+// Included by video.frag, stereo.frag, stereo_cubemap.frag, and video_layer.frag.
 
 layout(set = 0, binding = 0) uniform sampler2D videoTexture;
+layout(set = 0, binding = 1) uniform sampler3D lutTexture;
+
+// RGB to YCbCr conversion (ITU-R BT.601) for illumination-invariant color distance measurement
+vec3 RgbToYcbcr(vec3 rgb) {
+    float y  =  0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+    float cb = -0.168736 * rgb.r - 0.331264 * rgb.g + 0.5 * rgb.b;
+    float cr =  0.5 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b;
+    return vec3(y, cb, cr);
+}
 
 // ST 2084 (PQ EOTF): converts PQ signal [0.0, 1.0] to relative linear luminance [0.0, 1.0],
 // where 1.0 corresponds to the theoretical peak of 10,000 nits.
@@ -185,10 +194,51 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
     return mix(c, finalColor, clamp(sharpness * 1.5, 0.0, 1.0));
 }
 
+// Multi-tap box-bilinear area downsampling filter.
+// Smooths high-frequency detail and eliminates shimmering when minifying video textures.
+vec3 SampleVideoDownscale(vec2 uv, vec2 texelSize) {
+    vec2 fw = max(fwidth(uv), texelSize);
+    vec2 offset = fw * 0.333333;
+    vec3 center = texture(videoTexture, uv).rgb;
+    vec3 s0 = texture(videoTexture, uv + vec2(-offset.x, -offset.y)).rgb;
+    vec3 s1 = texture(videoTexture, uv + vec2( offset.x, -offset.y)).rgb;
+    vec3 s2 = texture(videoTexture, uv + vec2(-offset.x,  offset.y)).rgb;
+    vec3 s3 = texture(videoTexture, uv + vec2( offset.x,  offset.y)).rgb;
+    return center * 0.36 + (s0 + s1 + s2 + s3) * 0.16;
+}
+
+// Unified video texture sampler:
+// - Uses multi-tap area downsampling when minifying (downscaling) the video texture
+//   to eliminate high-frequency shimmering and aliasing.
+// - Uses SGSR1 edge-adaptive upscaling when magnifying with sharpness > 0.01.
+// - Falls back to standard bilinear texture fetch otherwise.
+vec3 SampleVideoSgsrOrLinear(vec2 uv, float sharpness, vec2 texelSize) {
+    if (texelSize.x <= 0.0 || texelSize.y <= 0.0) {
+        return texture(videoTexture, uv).rgb;
+    }
+    vec2 fw = fwidth(uv);
+    if (fw.x > texelSize.x * 1.05 || fw.y > texelSize.y * 1.05) {
+        return SampleVideoDownscale(uv, texelSize);
+    }
+    if (sharpness > 0.01) {
+        return ApplySGSR1(uv, sharpness, texelSize);
+    }
+    return texture(videoTexture, uv).rgb;
+}
+
 // Exact piecewise sRGB EOTF. The eye swapchain is an *_SRGB format, so the hardware applies the
 // sRGB OETF on write; linearizing the video's gamma-coded value here makes that encode round-trip to the
 // original code value instead of encoding twice.
 vec3 SrgbEotf(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+}
+
+// 3D .cube Color LUT evaluation. Maps input normalized SDR RGB to half-texel centered
+// coordinates in [0.5/size, 1.0 - 0.5/size] to perform seamless trilinear interpolation
+// across the table entries.
+vec3 ApplyLut3D(vec3 sdrRgb) {
+    vec3 texSize = vec3(textureSize(lutTexture, 0));
+    vec3 coord = (0.5 / texSize) + clamp(sdrRgb, 0.0, 1.0) * ((texSize - 1.0) / texSize);
+    return texture(lutTexture, coord).rgb;
 }

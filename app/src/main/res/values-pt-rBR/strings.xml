@@ -56,6 +56,11 @@
     <string name="settings_foveated_mode_auto">Automatico (Adaptativo)</string>
     <string name="settings_direct_video_layer_label">Camada de vídeo direta</string>
     <string name="settings_direct_video_layer_description">Exibe vídeo 2D, SBS e OU plano como uma camada própria para uma imagem mais nítida. Desative para comparar com a renderização anterior. Somente Vulkan.</string>
+    <string name="settings_lut_label">LUT de Cor 3D (.cube)</string>
+    <string name="settings_lut_description">Aplica uma LUT criativa de gradação de cor à reprodução de vídeo.</string>
+    <string name="settings_lut_none">Nenhum</string>
+    <string name="settings_lut_load_button">Carregar LUT</string>
+    <string name="settings_lut_clear_button">Limpar LUT</string>
     <string name="settings_ambient_mode_label">Modo Ambiente</string>
     <string name="settings_ambient_mode_description">Adiciona um halo de luz suave atras da tela, com a cor do proprio video. So visivel no ambiente Void. So no Vulkan.</string>
     <string name="settings_section_lighting">Iluminação e Ambiente</string>
@@ -256,6 +261,14 @@
     <string name="network_saved_servers_header">Servidores salvos</string>
     <string name="network_saved_servers_empty">(nenhum servidor salvo)</string>
 
+    <!-- Network: error codes sent by the bridge as ERROR:<CODE>:<detail> (NetworkError) -->
+    <string name="network_error_auth">O servidor recusou o usuário ou a senha, ou negou o acesso.</string>
+    <string name="network_error_timeout">O servidor demorou demais para responder. Confira o endereço e a sua rede.</string>
+    <string name="network_error_not_found">O compartilhamento, a pasta ou o arquivo não foi encontrado no servidor.</string>
+    <string name="network_error_tls">A conexão segura falhou: o certificado do servidor não é confiável.</string>
+    <string name="network_error_unreachable">Não foi possível alcançar o servidor. Confira o endereço, a porta e se ele está na mesma rede.</string>
+    <string name="network_error_unknown">Não foi possível conectar ao servidor.</string>
+
     <!-- Rede: aba DLNA -->
     <string name="network_dlna_header">Servidores UPnP / DLNA</string>
     <string name="network_dlna_empty">(nenhum servidor DLNA salvo ou descoberto)</string>
@@ -369,6 +382,15 @@
     <string name="network_sftp_form_status_connecting">Conectando...</string>
     <string name="network_sftp_form_status_error_format">Falha: %1$s</string>
     <string name="network_sftp_form_status_connected">Conectado</string>
+    <string name="network_sftp_trust_title">Confiar neste servidor?</string>
+    <string name="network_sftp_trust_message">É a primeira conexão com %1$s. Compare esta impressão digital com a do servidor (ssh-keygen -lf no servidor); depois de confiada, ela fica salva e é conferida em toda conexão.\n\n%2$s · %3$s</string>
+    <string name="network_sftp_trust_confirm">Confiar e conectar</string>
+    <string name="network_sftp_trust_cancel">Cancelar</string>
+    <string name="network_sftp_trust_canceled">Servidor não confiado. Nada foi salvo.</string>
+    <string name="network_sftp_host_key_changed">A identidade do servidor mudou. Se isso era esperado (servidor reinstalado ou recriado), edite o servidor, esqueça a chave dele e conecte de novo.</string>
+    <string name="network_sftp_pinned_host_key_format">Chave confiável do servidor: %1$s</string>
+    <string name="network_sftp_forget_host_key">Esquecer chave do servidor</string>
+    <string name="network_sftp_host_key_forgotten">Chave esquecida. A próxima conexão vai pedir para confiar no servidor de novo.</string>
 
     <!-- T5.4: Rede: aba NFS -->
     <string name="network_nfs_saved_servers_header">Servidores salvos</string>
@@ -576,6 +598,33 @@
     <string name="settings_debug_stats_open_button">Abrir painel de estatísticas</string>
     <string name="settings_telemetry_export_label">Exportar Telemetria de Debug (CSV)</string>
     <string name="settings_telemetry_export_description">Grava periodicamente série temporal de desempenho (FPS, jitter, fila, térmico) em arquivos CSV de sessão na pasta de debug.</string>
+
+    <!-- Configurações: Sobre (Fase 1.0 T2.4 / Issue #71) -->
+    <string name="settings_section_about">Sobre</string>
+    <string name="settings_about_description">Versão do aplicativo, licenças de componentes de código aberto, créditos de tradução e informações de privacidade.</string>
+    <string name="settings_about_version_format">%1$s %2$s (%3$d)</string>
+    <string name="settings_about_app_tagline">Player de vídeo 2D, 3D e VR para Meta Quest 3. Sem telemetria nem analytics.</string>
+    <string name="settings_about_licenses_title">Licenças de código aberto</string>
+    <string name="settings_about_licenses_subtitle">Componentes de terceiros incluídos no app.</string>
+    <string name="settings_about_component_ffmpeg">FFmpeg</string>
+    <string name="settings_about_license_ffmpeg">LGPL 2.1 · sem --enable-gpl</string>
+    <string name="settings_about_component_geckoview">GeckoView</string>
+    <string name="settings_about_license_geckoview">MPL 2.0</string>
+    <string name="settings_about_component_meta_openxr">Meta OpenXR SDK</string>
+    <string name="settings_about_license_meta_openxr">Oculus SDK License Agreement</string>
+    <string name="settings_about_component_rust_crates">Crates Rust</string>
+    <string name="settings_about_license_rust">MIT / Apache-2.0 · cargo-deny</string>
+    <string name="settings_about_translators_title">Tradutores</string>
+    <string name="settings_about_translators_subtitle">Lidos de assets/TRANSLATORS.md: entrar na lista não exige mudar código.</string>
+    <string name="settings_about_translators_empty">Nenhum crédito de tradução listado ainda.</string>
+    <string name="settings_about_reviewed_by_format">Revisado por: %1$s</string>
+    <string name="settings_about_review_pending">Revisão pendente</string>
+    <string name="settings_about_privacy_eyebrow">PRIVACIDADE</string>
+    <string name="settings_about_privacy_version_format">%1$s (%2$d) · %3$s</string>
+    <string name="settings_about_build_debug">Debug</string>
+    <string name="settings_about_build_release">Release</string>
+    <string name="settings_about_privacy_headline">Nenhum dado sai do Quest.</string>
+    <string name="settings_about_privacy_details">O exportador de depuração grava CSV só no aparelho e vem desligado por padrão. Nenhuma senha vai para o log.</string>
 
     <!-- Modal de Estatísticas Técnicas -->
     <string name="player_btn_debug_stats">Estatísticas Técnicas</string>
@@ -837,5 +886,48 @@
     <string name="settings_telemetry_gpu">Tempo de GPU: %1$s</string>
     <string name="settings_telemetry_temp">Status Térmico: %1$s</string>
     <string name="settings_telemetry_refresh">Taxa de Atualização: %1$s</string>
+
+    <!-- Startup intro -->
+    <string name="intro_skip_hint">Aperte o gatilho ou faça pinça para pular</string>
+
+    <!-- Issue #67: Missing unified settings sections -->
+    <string name="settings_dominant_hand_label">Mão Dominante</string>
+    <string name="settings_dominant_hand_desc">Escolha qual controle ou mão rastreada conduz o raio apontador. Automático alterna para a mão que apertar o gatilho ou fizer pinça.</string>
+    <string name="settings_dominant_hand_auto">Automático</string>
+    <string name="settings_dominant_hand_right">Direita</string>
+    <string name="settings_dominant_hand_left">Esquerda</string>
+    <string name="settings_section_accessibility">Acessibilidade</string>
+    <string name="settings_accessibility_desc">Opções de conforto, redefinição de posição da tela e orientação de IPD.</string>
+    <string name="settings_reset_screen_label">Redefinir Posição da Tela</string>
+    <string name="settings_reset_screen_desc">Restaura a tela virtual para a posição e o tamanho padrão do ambiente ativo.</string>
+    <string name="settings_reset_screen_button">Redefinir Posição</string>
+    <string name="settings_reset_screen_done">Posição da tela restaurada para o padrão do ambiente.</string>
+    <string name="settings_ipd_hint_label">IPD e Conforto Visual</string>
+    <string name="settings_ipd_hint_desc">Para maior nitidez em 3D e menor fadiga ocular, ajuste o seletor físico de distância entre as lentes (IPD) na borda inferior esquerda do Quest 3 até o texto ficar nítido.</string>
+    <string name="settings_section_language">Idioma</string>
+    <string name="settings_language_desc">Substitui o idioma da interface e o idioma preferido de legendas independentemente do idioma do sistema.</string>
+    <string name="settings_language_label">Idioma do Aplicativo</string>
+    <string name="settings_language_auto">Automático</string>
+    <string name="settings_language_pt_br">Português (BR)</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_language_es">Español</string>
+    <string name="settings_language_preview_title">Prévia ao Vivo dos Textos</string>
+    <string name="settings_language_preview_sample_format">%1$s · %2$s · %3$s · %4$s · %5$s</string>
+    <string name="settings_section_network">Rede</string>
+    <string name="settings_network_desc">Tempo limite padrão de conexão para fontes remotas e servidores SFTP confiáveis.</string>
+    <string name="settings_network_timeout_label">Tempo Limite de Conexão</string>
+    <string name="settings_network_timeout_desc">Tempo máximo de espera ao conectar em servidores SMB, SFTP, FTP, NFS, WebDAV e HTTP(S).</string>
+    <string name="settings_network_timeout_seconds_format">%1$ds</string>
+    <string name="settings_network_trusted_sftp_title">Servidores SFTP Confiáveis</string>
+    <string name="settings_network_trusted_sftp_desc">Servidores cuja impressão digital da chave SSH foi verificada e fixada na primeira conexão.</string>
+    <string name="settings_network_trusted_sftp_empty">Nenhum servidor SFTP confiável salvo ainda.</string>
+    <string name="settings_network_trusted_sftp_host_format">%1$s:%2$d</string>
+    <string name="settings_network_trusted_sftp_forget">Esquecer</string>
+    <string name="settings_restore_defaults_title">Redefinir Configurações</string>
+    <string name="settings_restore_defaults_desc">Restaura todas as preferências de vídeo, iluminação, áudio, controles, idioma e tempo limite de rede para os padrões. Servidores salvos, credenciais, playlists e histórico são preservados.</string>
+    <string name="settings_restore_defaults_button">Restaurar Padrões</string>
+    <string name="settings_restore_defaults_confirm_title">Restaurar configurações padrão?</string>
+    <string name="settings_restore_defaults_confirm_message">Todas as preferências (vídeo, iluminação, áudio, controles, idioma e tempo limite de rede) voltarão aos valores de fábrica. Servidores salvos, senhas e histórico não serão apagados.</string>
+    <string name="settings_restore_defaults_confirm_action">Restaurar</string>
 
 </resources>

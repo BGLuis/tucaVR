@@ -95,6 +95,9 @@ class VRControlsPresentation(
 
     private var lastKnownBatteryPercent: Int = 100
     private var lastKnownIsCharging: Boolean = false
+    private var lastKnownTitle: String = ""
+    private var lastKnownIsLoading: Boolean = false
+    private var lastKnownIsPlaying: Boolean = false
     private var isDragging = false
     private var lastSeekTime = 0L
     private var totalDuration = 0f
@@ -307,11 +310,7 @@ class VRControlsPresentation(
                 activity.nativeSetBedMode(bedMode)
             },
             onRecenter = {
-                activity.screenTransformStore.reset(currentEnv)
-                val defaultT = ScreenTransformStore.getDefaultTransform(currentEnv)
-                activity.nativeSetScreenTransform(defaultT.posX, defaultT.posY, defaultT.posZ, defaultT.scaleX, defaultT.scaleY)
-                activity.nativeResetScreenPosition()
-                activity.nativeRecenter()
+                activity.recenterAndResetScreen()
                 dismissOpenPopup()
             },
             onDismiss = { dismissOpenPopup() },
@@ -328,8 +327,7 @@ class VRControlsPresentation(
                 dismissOpenPopup()
             },
             onResetAnchor = {
-                activity.nativeResetScreenPosition()
-                activity.nativeRecenter()
+                activity.recenterAndResetScreen()
             },
             onImportEnvironment = {
                 VRActivity.openEnvironmentFilePicker(activity)
@@ -445,7 +443,40 @@ class VRControlsPresentation(
         }
     }
 
+    data class ControlsUiSnapshot(
+        val title: String,
+        val currentSec: Float,
+        val totalSec: Float,
+        val speed: Float,
+        val volume: Float,
+        val isLoading: Boolean,
+        val isPlaying: Boolean,
+    )
+
+    fun snapshotUiState(): ControlsUiSnapshot =
+        ControlsUiSnapshot(
+            title = lastKnownTitle,
+            currentSec = lastKnownCurrentSec,
+            totalSec = totalDuration,
+            speed = currentSpeed,
+            volume = currentVolume,
+            isLoading = lastKnownIsLoading,
+            isPlaying = lastKnownIsPlaying,
+        )
+
+    fun restoreUiState(snapshot: ControlsUiSnapshot) {
+        currentSpeed = snapshot.speed
+        currentVolume = snapshot.volume
+        updateSpeedButtonLabel(snapshot.speed)
+        if (snapshot.title.isNotEmpty()) {
+            updateTitle(snapshot.title)
+        }
+        updateProgress(snapshot.currentSec, snapshot.totalSec)
+        updateMediaState(snapshot.isLoading, snapshot.isPlaying)
+    }
+
     fun updateTitle(title: String) {
+        lastKnownTitle = title
         if (::titleLabel.isInitialized) {
             titleLabel.setTextIfChanged(title)
         }
@@ -454,6 +485,9 @@ class VRControlsPresentation(
     fun resetPlaybackState() {
         stopScrubPreview()
         dismissOpenPopup()
+        lastKnownTitle = ""
+        lastKnownIsLoading = false
+        lastKnownIsPlaying = false
         if (::timeLabel.isInitialized) timeLabel.text = "00:00"
         if (::totalTimeLabel.isInitialized) totalTimeLabel.text = "00:00"
         if (::titleLabel.isInitialized) titleLabel.text = ""
@@ -584,6 +618,8 @@ class VRControlsPresentation(
         isLoading: Boolean,
         isPlaying: Boolean,
     ) {
+        lastKnownIsLoading = isLoading
+        lastKnownIsPlaying = isPlaying
         val targetLoadingVisibility = if (isLoading) View.VISIBLE else View.GONE
         if (::loadingSpinner.isInitialized && loadingSpinner.visibility != targetLoadingVisibility) {
             loadingSpinner.visibility = targetLoadingVisibility
@@ -611,6 +647,11 @@ class VRControlsPresentation(
                 networkScrubJob =
                     scrubScope.launch {
                         networkScrubStrip = NetworkThumbnailGenerator.getScrubStrip(context, activity, source)
+                        // The strip usually lands while the thumb is held still, and the preview was
+                        // only drawn on the next progress change: draw the frame under the thumb now.
+                        if (networkScrubStrip != null && isDragging && totalDuration > 0) {
+                            updateScrubPreview((seekBar.progress.toFloat() / SEEK_BAR_MAX) * totalDuration)
+                        }
                     }
             }
             is PlaybackSource.LocalFile -> {

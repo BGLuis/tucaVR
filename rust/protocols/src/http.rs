@@ -17,10 +17,11 @@
 //! especulava (que https funcionaria nativamente) — verificado direto no
 //! binario, nao assumido.
 
-use crate::chunking::split_range;
+use crate::chunking::{fetch_concurrently, split_range};
 use crate::prefetch::RangeSource;
+use std::collections::HashMap;
 use std::io;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Tamanho de cada sub-GET concorrente dentro de um `read_range` (T7.2,
@@ -78,33 +79,110 @@ pub(crate) fn client_builder() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder().tls_certs_only(bundled_roots().iter().cloned())
 }
 
-fn base_client() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn request_timeout() -> Duration {
+    crate::connect_timeout().max(Duration::from_secs(20))
+}
+
+/// Who a blocking client is for; two roles never share a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ClientRole {
+    /// `https://` URLs: `probe` and `HttpsRangeSource`.
+    HttpsUrl,
+    Webdav {
+        accept_invalid_certs: bool,
+    },
+    /// No `User-Agent`: media servers pick a renderer profile from it.
+    Dlna,
+    /// HLS master playlist probe; no `User-Agent`, like the HLS stream source.
+    HlsManifest,
+    /// DASH MPD probe: no `User-Agent` and no automatic redirects (R-01, see
+    /// `dash::fetch_and_probe_representations`).
+    DashManifest,
+}
+
+/// A client of its own, for playback (see `shared_client`).
+pub(crate) fn dedicated_client(role: ClientRole) -> Result<reqwest::blocking::Client, String> {
     #[allow(unused_mut)] // "mut" so e usado com a feature "integration-tests" habilitada
     let mut builder = client_builder()
+        .connect_timeout(crate::connect_timeout())
+        .timeout(request_timeout());
+    if matches!(role, ClientRole::HttpsUrl | ClientRole::Webdav { .. }) {
         // T7.1 "custom headers": User-Agent fixo por enquanto — a API aqui
         // aceita headers arbitrarios (ver `HttpsRangeSource::new`), mas nao
         // ha UI para o usuario customizar User-Agent/Referer nesta sessao.
-        .user_agent("VRMultimediaPlayer/0.1")
-        .timeout(Duration::from_secs(10));
+        builder = builder.user_agent("VRMultimediaPlayer/0.1");
+    }
+    if let ClientRole::Webdav {
+        accept_invalid_certs: true,
+    } = role
+    {
+        builder = builder.tls_danger_accept_invalid_certs(true);
+    }
+    if role == ClientRole::DashManifest {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
 
     // Feature de cargo, nunca habilitada no build de producao (app/build.gradle.kts
     // nao ativa "integration-tests" em nenhum profile): permite que os testes de
     // integracao em `tests/https_integration.rs` confiem no certificado
     // auto-assinado do container `https-test` (ver docker/network-tests/), para
-    // exercitar este mesmo `base_client()` — o codigo de producao de verdade —
+    // exercitar este mesmo cliente — o codigo de producao de verdade —
     // contra um servidor HTTPS real em vez de so mocks in-process. Fora dessa
     // feature, este bloco nem compila; nao ha superficie de risco em producao.
     #[cfg(feature = "integration-tests")]
+    if role == ClientRole::HttpsUrl
+        && let Ok(ca_path) = std::env::var("VRPLAYER_TEST_CA_CERT")
     {
-        if let Ok(ca_path) = std::env::var("VRPLAYER_TEST_CA_CERT") {
-            let pem = std::fs::read(&ca_path)
-                .map_err(|e| format!("falha ao ler VRPLAYER_TEST_CA_CERT ({ca_path}): {e}"))?;
-            let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| e.to_string())?;
-            builder = builder.tls_certs_merge([cert]);
-        }
+        let pem = std::fs::read(&ca_path)
+            .map_err(|e| format!("falha ao ler VRPLAYER_TEST_CA_CERT ({ca_path}): {e}"))?;
+        let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| e.to_string())?;
+        builder = builder.tls_certs_merge([cert]);
     }
 
     builder.build().map_err(|e| e.to_string())
+}
+
+type ClientKey = (ClientRole, u64);
+
+static SHARED_CLIENTS: LazyLock<Mutex<HashMap<ClientKey, reqwest::blocking::Client>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+static SHARED_CLIENT_BUILDS: LazyLock<Mutex<HashMap<ClientKey, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// One client per role and connect timeout, shared by every short-lived caller (listings,
+/// folder scans, DLNA, thumbnail probes). Each `reqwest::blocking::Client` holds a connection
+/// pool and spawns its own runtime thread, and building one clones the 140+ bundled root
+/// certificates, so creating one per call paid a thread, the certificates and a TLS handshake
+/// every time. Playback keeps a dedicated client (`HttpsRangeSource::new`,
+/// `WebdavFileSource::open`) so its reads never queue behind other traffic on a shared thread.
+pub(crate) fn shared_client(role: ClientRole) -> Result<reqwest::blocking::Client, String> {
+    let key = (role, crate::get_connect_timeout_secs());
+    let mut clients = SHARED_CLIENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(client) = clients.get(&key) {
+        return Ok(client.clone());
+    }
+    let client = dedicated_client(role)?;
+    #[cfg(test)]
+    {
+        *SHARED_CLIENT_BUILDS.lock().unwrap().entry(key).or_default() += 1;
+    }
+    clients.insert(key, client.clone());
+    Ok(client)
+}
+
+#[cfg(test)]
+pub(crate) fn max_shared_client_builds_per_key() -> usize {
+    SHARED_CLIENT_BUILDS
+        .lock()
+        .unwrap()
+        .values()
+        .copied()
+        .max()
+        .unwrap_or(0)
 }
 
 fn parse_content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -142,7 +220,7 @@ fn parse_content_length_header(headers: &reqwest::header::HeaderMap) -> Option<u
 /// status/headers da resposta (mais confiavel que o header `Accept-Ranges`
 /// sozinho, que alguns servidores omitem mesmo suportando ranges).
 pub fn probe(url: &str) -> HttpCapabilities {
-    let client = match base_client() {
+    let client = match shared_client(ClientRole::HttpsUrl) {
         Ok(c) => c,
         Err(e) => {
             return HttpCapabilities {
@@ -217,6 +295,19 @@ pub struct HttpsRangeSource {
 
 impl HttpsRangeSource {
     pub fn new(url: &str) -> Result<Self, String> {
+        Self::open_with(url, || dedicated_client(ClientRole::HttpsUrl))
+    }
+
+    /// Like `new`, on the shared client: for thumbnail and metadata probes, which read a few
+    /// blocks and close.
+    pub fn new_for_probe(url: &str) -> Result<Self, String> {
+        Self::open_with(url, || shared_client(ClientRole::HttpsUrl))
+    }
+
+    fn open_with(
+        url: &str,
+        client: impl FnOnce() -> Result<reqwest::blocking::Client, String>,
+    ) -> Result<Self, String> {
         let caps = probe(url);
         if !caps.reachable {
             return Err(caps
@@ -234,9 +325,8 @@ impl HttpsRangeSource {
         let len = caps.content_length.ok_or_else(|| {
             "Content-Length desconhecido — nao da para alocar o buffer de leitura".to_string()
         })?;
-        let client = base_client()?;
         Ok(Self {
-            client,
+            client: client()?,
             url: url.to_string(),
             len,
         })
@@ -280,21 +370,8 @@ impl RangeSource for HttpsRangeSource {
 
         let mut total = 0usize;
         'batches: for batch in chunks.chunks(HTTP_MAX_CONCURRENT_CHUNKS) {
-            let mut results: Vec<io::Result<Vec<u8>>> = Vec::with_capacity(batch.len());
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|&(chunk_offset, chunk_len)| {
-                        let client = self.client.clone();
-                        let url = self.url.clone();
-                        scope.spawn(move || fetch_range(&client, &url, chunk_offset, chunk_len))
-                    })
-                    .collect();
-                for handle in handles {
-                    results.push(handle.join().unwrap_or_else(|_| {
-                        Err(io::Error::other("thread de leitura HTTP entrou em panico"))
-                    }));
-                }
+            let mut results = fetch_concurrently(batch, |chunk_offset, chunk_len| {
+                fetch_range(&self.client, &self.url, chunk_offset, chunk_len)
             });
 
             for attempt in 1..=HTTP_CHUNK_RETRY_ATTEMPTS {
@@ -316,24 +393,9 @@ impl RangeSource for HttpsRangeSource {
                     HTTP_CHUNK_RETRY_BACKOFF_CAP,
                     crate::retry::cheap_rand_unit(),
                 ));
-                let retried: Vec<io::Result<Vec<u8>>> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = retry_slots
-                        .iter()
-                        .map(|&i| {
-                            let (chunk_offset, chunk_len) = batch[i];
-                            let client = self.client.clone();
-                            let url = self.url.clone();
-                            scope.spawn(move || fetch_range(&client, &url, chunk_offset, chunk_len))
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| {
-                            h.join().unwrap_or_else(|_| {
-                                Err(io::Error::other("thread de leitura HTTP entrou em panico"))
-                            })
-                        })
-                        .collect()
+                let retry_batch: Vec<(u64, u32)> = retry_slots.iter().map(|&i| batch[i]).collect();
+                let retried = fetch_concurrently(&retry_batch, |chunk_offset, chunk_len| {
+                    fetch_range(&self.client, &self.url, chunk_offset, chunk_len)
                 });
                 for (slot, result) in retry_slots.into_iter().zip(retried) {
                     results[slot] = result;
@@ -374,6 +436,28 @@ mod tests {
             webpki_root_certs::TLS_SERVER_ROOT_CERTS.len()
         );
         assert!(client_builder().build().is_ok());
+    }
+
+    // Listings, folder scans, DLNA browsing and probes used to build a client per call: a new
+    // runtime thread, a copy of every bundled root certificate and a cold connection pool.
+    #[test]
+    fn webdav_dlna_and_probe_callers_reuse_one_client_per_configuration() {
+        let webdav = crate::webdav::WebdavTarget {
+            host: "nas.local".into(),
+            port: 443,
+            use_https: true,
+            accept_invalid_certs: true,
+            base_path: String::new(),
+            file_path: String::new(),
+            username: String::new(),
+            password: String::new(),
+        };
+        for _ in 0..20 {
+            crate::webdav::create_client(&webdav).unwrap();
+            shared_client(ClientRole::Dlna).unwrap();
+            shared_client(ClientRole::HttpsUrl).unwrap();
+        }
+        assert_eq!(max_shared_client_builds_per_key(), 1);
     }
 
     /// Servidor que responde HEAD normalmente e anuncia suporte a range

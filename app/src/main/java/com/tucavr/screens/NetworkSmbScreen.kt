@@ -30,6 +30,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -38,6 +39,7 @@ import com.tucavr.filebrowser.canReuseBrowser
 import com.tucavr.filebrowser.sortMediaEntries
 import com.tucavr.navigation.Destination
 import com.tucavr.navigation.PlaybackSource
+import com.tucavr.network.NetworkError
 import com.tucavr.network.SmbCredentialStore
 import com.tucavr.network.SmbServer
 import com.tucavr.screens.adapters.FileAdapter
@@ -227,7 +229,7 @@ class NetworkSmbScreen(
                             statusText.text =
                                 context.getString(
                                     R.string.network_smb_form_status_error_format,
-                                    result.removePrefix("ERROR:"),
+                                    NetworkError.userMessage(context, result),
                                 )
                         } else {
                             val shares = result.split("\n").filter { it.isNotBlank() }
@@ -544,15 +546,18 @@ class NetworkSmbScreen(
                     folderKeyFor = { entry -> CacheKeys.forFolder("smb", server.host, server.port, server.share, entry.path) },
                     scanFnFor = { entry ->
                         {
-                            activity.nativeSmbScanFolderHasMedia(
-                                server.host,
-                                server.port,
-                                server.username,
-                                server.password,
-                                server.domain,
-                                server.share,
-                                entry.path,
-                            )
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeSmbScanFolderHasMedia(
+                                    server.host,
+                                    server.port,
+                                    server.username,
+                                    server.password,
+                                    server.domain,
+                                    server.share,
+                                    entry.path,
+                                    cancelToken,
+                                )
+                            }
                         }
                     },
                 ),
@@ -569,7 +574,7 @@ class NetworkSmbScreen(
             }
             is NetworkDirectoryState.Error -> {
                 cachedRawEntries = emptyList()
-                val msg = context.getString(R.string.network_smb_form_status_error_format, state.message)
+                val msg = context.getString(R.string.network_smb_form_status_error_format, NetworkError.userMessage(context, state.message))
                 countLabel?.text = msg
                 emptyLabel?.text = msg
                 clearFiltersButton?.visibility = View.GONE

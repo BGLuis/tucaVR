@@ -5,8 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-BUILD_DIR="/tmp/tucavr_native_tests_build"
-mkdir -p "$BUILD_DIR"
+BUILD_DIR="$(mktemp -d /tmp/tucavr_native_tests_XXXXXX)"
 
 echo "=== Building and Running the Native C++ Unit Tests (Host) ==="
 
@@ -23,6 +22,7 @@ TESTS=(
     "test_subtitle_layout"
     "test_hand_tracking"
     "test_environment_config"
+    "test_environment_lighting"
     "test_environment_validator"
     "test_browser_pose"
     "test_panel_pick"
@@ -36,6 +36,9 @@ TESTS=(
     "test_color_grading"
     "test_video_layer"
     "test_frame_layer_bound"
+    "test_ycbcr_format"
+    "test_dominant_hand"
+    "test_controls_autohide"
 )
 
 EXTRA_FLAGS=()
@@ -52,6 +55,17 @@ if ! echo '#include <openxr/openxr.h>' | $CXX -E - >/dev/null 2>&1; then
     fi
 fi
 
+VULKAN_INCLUDE_FLAGS=()
+if ! echo '#include <vulkan/vulkan.h>' | $CXX -E - >/dev/null 2>&1; then
+    VULKAN_HEADER=$(find /opt/android-sdk /opt/android-ndk "$HOME/Android" "$HOME/.gradle/caches" -path "*/vulkan/src/include/vulkan/vulkan.h" -print -quit 2>/dev/null || true)
+    if [ -z "$VULKAN_HEADER" ]; then
+        VULKAN_HEADER=$(find /opt/android-sdk /opt/android-ndk "$HOME/Android" "$HOME/.gradle/caches" -name "vulkan.h" -print -quit 2>/dev/null || true)
+    fi
+    if [ -n "$VULKAN_HEADER" ]; then
+        VULKAN_INCLUDE_FLAGS+=("-I" "$(dirname "$(dirname "$VULKAN_HEADER")")")
+    fi
+fi
+
 # Extra sources a test links against (the vendored encoder is third-party code).
 ASTC_SOURCES=(native/src/astc_transcode.cpp native/third_party/astcenc/astcenc_*.cpp)
 
@@ -65,6 +79,7 @@ compile_test() {
         "${EXTRA_FLAGS[@]}" \
         -I native/include \
         "${OPENXR_INCLUDE_FLAGS[@]}" \
+        "${VULKAN_INCLUDE_FLAGS[@]}" \
         "native/tests/${name}.cpp" \
         "${extra_sources[@]}" \
         -pthread -o "$BUILD_DIR/${name}"

@@ -1,7 +1,5 @@
 //! Cliente SOAP para ações UPnP ContentDirectory (T7.3).
 
-use std::time::Duration;
-
 /// Monta o payload XML do envelope SOAP para a ação `Browse`.
 pub fn build_browse_envelope(object_id: &str, start_index: u32, max_count: u32) -> String {
     format!(
@@ -77,10 +75,7 @@ pub fn execute_browse_soap(
 ) -> Result<String, String> {
     let envelope = build_browse_envelope(object_id, start_index, max_count);
 
-    let client = crate::http::client_builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::http::shared_client(crate::http::ClientRole::Dlna)?;
 
     let resp = client
         .post(control_url)

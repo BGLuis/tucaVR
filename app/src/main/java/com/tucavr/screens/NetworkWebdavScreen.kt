@@ -30,6 +30,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -38,6 +39,7 @@ import com.tucavr.filebrowser.canReuseBrowser
 import com.tucavr.filebrowser.sortMediaEntries
 import com.tucavr.navigation.Destination
 import com.tucavr.navigation.PlaybackSource
+import com.tucavr.network.NetworkError
 import com.tucavr.network.SavedServer
 import com.tucavr.network.SavedServerDao
 import com.tucavr.network.ServerCredentialStore
@@ -291,7 +293,7 @@ class NetworkWebdavScreen(
                             statusText.text =
                                 context.getString(
                                     R.string.network_webdav_form_status_error_format,
-                                    result.removePrefix("ERROR:"),
+                                    NetworkError.userMessage(context, result),
                                 )
                         } else {
                             statusText.text = context.getString(R.string.network_webdav_form_status_connected)
@@ -395,7 +397,11 @@ class NetworkWebdavScreen(
                 }
 
             if (result.startsWith("ERROR:")) {
-                statusView.text = context.getString(R.string.network_webdav_form_status_error_format, result.removePrefix("ERROR:"))
+                statusView.text =
+                    context.getString(
+                        R.string.network_webdav_form_status_error_format,
+                        NetworkError.userMessage(context, result),
+                    )
                 return@launch
             }
 
@@ -701,16 +707,19 @@ class NetworkWebdavScreen(
                                     // ignore
                                 }
                             }
-                            activity.nativeWebdavScanFolderHasMedia(
-                                server.host,
-                                server.port,
-                                server.path,
-                                entry.path,
-                                server.username,
-                                password,
-                                useHttps,
-                                acceptInvalidCerts,
-                            )
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeWebdavScanFolderHasMedia(
+                                    server.host,
+                                    server.port,
+                                    server.path,
+                                    entry.path,
+                                    server.username,
+                                    password,
+                                    useHttps,
+                                    acceptInvalidCerts,
+                                    cancelToken,
+                                )
+                            }
                         }
                     },
                 ),
@@ -727,7 +736,11 @@ class NetworkWebdavScreen(
             }
             is NetworkDirectoryState.Error -> {
                 cachedRawEntries = emptyList()
-                val msg = context.getString(R.string.network_webdav_form_status_error_format, state.message)
+                val msg =
+                    context.getString(
+                        R.string.network_webdav_form_status_error_format,
+                        NetworkError.userMessage(context, state.message),
+                    )
                 countLabel?.text = msg
                 emptyLabel?.text = msg
                 clearFiltersButton?.visibility = View.GONE

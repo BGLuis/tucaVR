@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -38,6 +39,7 @@ import com.tucavr.debug.VRLog
 import com.tucavr.designsystem.KeyboardBinding
 import com.tucavr.environment.CustomEnvironmentInstaller
 import com.tucavr.environment.InstallResult
+import com.tucavr.filebrowser.NetworkThumbnailGenerator
 import com.tucavr.history.AppDatabase
 import com.tucavr.history.PlaybackHistoryTracker
 import com.tucavr.history.historyKey
@@ -46,6 +48,7 @@ import com.tucavr.network.FisheyeFovPreferenceStore
 import com.tucavr.network.Format3DPreferenceStore
 import com.tucavr.network.FtpCredentialStore
 import com.tucavr.network.LegacyCredentialMigrator
+import com.tucavr.network.NetworkPreferenceStore
 import com.tucavr.network.ServerCredentialStore
 import com.tucavr.network.SftpCredentialStore
 import com.tucavr.network.SmbCredentialStore
@@ -53,6 +56,7 @@ import com.tucavr.playlist.Playlist
 import com.tucavr.playlist.PlaylistItem
 import com.tucavr.playlist.PlaylistQueueManager
 import com.tucavr.playlist.toPlaybackSource
+import com.tucavr.subtitles.SubtitleCanvasRasterizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -141,6 +145,9 @@ class VRActivity : NativeActivity() {
     val thermalMonitor: ThermalMonitor by lazy { ThermalMonitor(this) }
     val screenTransformStore: ScreenTransformStore by lazy { ScreenTransformStore(this) }
     val environmentStore: EnvironmentStore by lazy { EnvironmentStore(this) }
+    val lutStore: LutStore by lazy { LutStore(this) }
+    val languageStore: LanguagePreferenceStore by lazy { LanguagePreferenceStore(this) }
+    val networkPreferenceStore: NetworkPreferenceStore by lazy { NetworkPreferenceStore(this) }
 
     fun applySavedScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
         val t = screenTransformStore.get(environmentId)
@@ -233,6 +240,10 @@ class VRActivity : NativeActivity() {
         private set
     var lastMediaProgressTotal: Float = 0f
         private set
+    var lastKnownMediaIsLoading: Boolean = false
+        private set
+    var lastKnownMediaIsPlaying: Boolean = false
+        private set
 
     fun setDebugStatsEnabled(enabled: Boolean) {
         isDebugStatsEnabled = enabled
@@ -256,6 +267,8 @@ class VRActivity : NativeActivity() {
         currentPlaybackSource = source
         currentMediaMetadata = null
         currentAudioTrackOrdinal = 0
+        lastKnownMediaIsLoading = false
+        lastKnownMediaIsPlaying = source != null
         if (source != null) {
             CoroutineScope(Dispatchers.IO).launch {
                 currentMediaMetadata = com.tucavr.filebrowser.MediaMetadataReader.readCached(this@VRActivity, source)
@@ -265,6 +278,11 @@ class VRActivity : NativeActivity() {
             presentation?.updateMediaState(false, source != null)
         }
     }
+
+    private val subtitleRasterizer =
+        SubtitleCanvasRasterizer { seq, rgba, width, height ->
+            nativeUpdateTextSubtitleBitmap(seq, rgba, width, height)
+        }
 
     // #171: Notifica o motor nativo quando novos dispositivos de saída de áudio
     // (fones Bluetooth, etc.) são conectados no meio da reprodução.
@@ -366,6 +384,19 @@ class VRActivity : NativeActivity() {
                                 playSftp(server, path)
                             }
                         }
+                        // Generates the scrub strip of the current network source, as a seekbar
+                        // drag does, and logs how long it took: measures the strip from adb without
+                        // anyone holding the seekbar in the headset.
+                        ACTION_DEBUG_GENERATE_SCRUB_STRIP -> {
+                            val source = currentPlaybackSource
+                            CoroutineScope(Dispatchers.IO).launch {
+                                val startedAt = SystemClock.elapsedRealtime()
+                                val strip =
+                                    source?.let { NetworkThumbnailGenerator.getScrubStrip(this@VRActivity, this@VRActivity, it) }
+                                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                                VRLog.i("debug scrub strip: ok=${strip != null} ms=$elapsedMs")
+                            }
+                        }
                     }
                 }
             }
@@ -378,6 +409,7 @@ class VRActivity : NativeActivity() {
                 addAction(ACTION_DEBUG_CAPTURE_FRAME)
                 addAction(ACTION_DEBUG_SET_CAMERA_OFFSET)
                 addAction(ACTION_DEBUG_PLAY_SFTP)
+                addAction(ACTION_DEBUG_GENERATE_SCRUB_STRIP)
             }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
@@ -425,6 +457,16 @@ class VRActivity : NativeActivity() {
                     ActivityManager.TaskDescription(label)
             }
         setTaskDescription(description)
+    }
+
+    private var startupSystemLocale: java.util.Locale = java.util.Locale.getDefault()
+
+    override fun attachBaseContext(newBase: Context) {
+        val locales = newBase.resources.configuration.locales
+        startupSystemLocale = if (!locales.isEmpty) locales[0] else java.util.Locale.getDefault()
+        super.attachBaseContext(
+            LanguagePreferenceStore(newBase).createLocalizedContext(newBase, systemLocale = startupSystemLocale),
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -511,66 +553,10 @@ class VRActivity : NativeActivity() {
         (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memoryInfo)
         nativeSetDeviceTotalMemoryBytes(memoryInfo.totalMem)
 
-        // Fase 0.4 T5: empurra o modo persistido de Foveated Rendering pro Rust/C++
-        val fovMode = FeatureFlags.getFoveatedRenderingMode(this)
-        nativeSetFoveationMode(fovMode)
+        // Set before the first XR frame so the environment never shows behind the intro; VRPresentation clears it.
+        nativeSetIntroActive(!IntroSequenceController.hasCompletedIntroOnce)
 
-        // Pausar ao sair: empurra preferência inicial de auto-pause para a camada nativa
-        nativeSetPauseOnExit(FeatureFlags.isEnabled(this, FeatureFlags.Flag.PAUSE_ON_EXIT))
-
-        // Modo Ambiente: empurra o estado persistido do halo de luz ambiente
-        nativeSetAmbientMode(FeatureFlags.isEnabled(this, FeatureFlags.Flag.AMBIENT_MODE))
-
-        // RF-ENV-007: Ajuste de Iluminação e Cor do Ambiente (Fase 0.5 §4)
-        nativeSetEnvironmentBrightness(FeatureFlags.getEnvironmentBrightness(this))
-        nativeSetScreenGlowIntensity(FeatureFlags.getScreenGlowIntensityFloat(this))
-        nativeSetColorTemperature(FeatureFlags.getColorTemperature(this))
-        nativeSetHdrLuminance(HdrLuminanceStore(this).get())
-        nativeSetNightMode(FeatureFlags.isNightModeEnabled(this))
-
-        // Fase 0.3 Seção 2: empurra o estado persistido do toggle de Passthrough.
-        // A capacidade real (extensão XR_FB_passthrough presente) só é conhecida
-        // depois que o C++ cria o XrInstance; o painel de controles consulta
-        // nativeIsPassthroughSupported() ao ser montado pra habilitar o botão.
-        nativeSetPassthroughEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.PASSTHROUGH))
-        nativeSetPassthroughStyle(
-            FeatureFlags.getPassthroughOpacity(this),
-            FeatureFlags.getPassthroughEdgeRendering(this),
-        )
-        val initialMaskMode = FeatureFlags.getPassthroughMaskMode(this)
-        val safeInitialMode =
-            if (initialMaskMode == PassthroughMaskMode.PACKED_ALPHA.id) {
-                PassthroughMaskMode.OFF.id
-            } else {
-                initialMaskMode
-            }
-        nativeSetChromaKeyMode(safeInitialMode)
-        if (safeInitialMode == PassthroughMaskMode.CHROMA_KEY.id) {
-            nativeSetChromaKeyColor(FeatureFlags.getChromaKeyColor(this))
-            nativeSetChromaKeySimilarity(FeatureFlags.getChromaKeySimilarity(this))
-            nativeSetChromaKeySmoothness(FeatureFlags.getChromaKeySmoothness(this))
-        }
-
-        // Fase 0.3 Seção 3/4: empurra valores persistidos de Áudio Espacial e Head Tracking pro nativo
-        nativeSetSpatialAudioMode(FeatureFlags.getSpatialAudioMode(this))
-        nativeSetSpatialAudioHeadTracking(FeatureFlags.isEnabled(this, FeatureFlags.Flag.SPATIAL_HEAD_TRACKING))
-        // T4.4: inicializa o modo screen-locked a partir da preferência persistida
-        nativeSetAudioScreenLocked(FeatureFlags.isEnabled(this, FeatureFlags.Flag.SPATIAL_SCREEN_LOCKED))
-
-        // Fase 0.3 Seção 5: empurra valor persistido de Hand Tracking / Gestos pro nativo
-        nativeSetHandTrackingEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.HAND_TRACKING))
-
-        // Painel de Estatísticas Técnicas / Stats for Nerds (ver docs/DEBUGGING.md)
-        isDebugStatsEnabled = FeatureFlags.isEnabled(this, FeatureFlags.Flag.DEBUG_STATS_PANEL)
-        refreshNativeDebugStatsStream()
-
-        // Issue #100: Geometria dinâmica da superfície cilíndrica da UI e preferências de controle
-        val fovDeg = FeatureFlags.getUiPanelFov(this)
-        val distanceM = FeatureFlags.getUiPanelDistance(this)
-        nativeSetUiPanelGeometry(distanceM, fovDeg)
-        nativeSetByButtonAsBack(FeatureFlags.isEnabled(this, FeatureFlags.Flag.BY_BUTTON_AS_BACK))
-        nativeSetHoverHapticsEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.HOVER_HAPTICS))
-        nativeSetDirectVideoLayerEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.DIRECT_VIDEO_LAYER))
+        applyPersistedSettingsToNative()
 
         // F8: ANR e crash nativo (inclusive o abort do ART no teardown Vulkan)
         // não deixam rastro no handler de exceções da JVM abaixo — ApplicationExitInfo
@@ -610,12 +596,165 @@ class VRActivity : NativeActivity() {
             previousHandler?.uncaughtException(thread, throwable)
         }
 
-        // Upscaling de vídeo (Vulkan MQSR / SGSR1): empurra modo persistido pro nativo
+        // Handled in applyPersistedSettingsToNative()
+    }
+
+    private fun applyPersistedSettingsToNative() {
+        nativeSetFoveationMode(FeatureFlags.getFoveatedRenderingMode(this))
+        nativeSetPauseOnExit(FeatureFlags.isEnabled(this, FeatureFlags.Flag.PAUSE_ON_EXIT))
+        nativeSetAmbientMode(FeatureFlags.isEnabled(this, FeatureFlags.Flag.AMBIENT_MODE))
+
+        nativeSetEnvironmentBrightness(FeatureFlags.getEnvironmentBrightness(this))
+        nativeSetScreenGlowIntensity(FeatureFlags.getScreenGlowIntensityFloat(this))
+        nativeSetColorTemperature(FeatureFlags.getColorTemperature(this))
+        nativeSetHdrLuminance(HdrLuminanceStore(this).get())
+        nativeSetNightMode(FeatureFlags.isNightModeEnabled(this))
+
+        nativeSetPassthroughEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.PASSTHROUGH))
+        nativeSetPassthroughStyle(
+            FeatureFlags.getPassthroughOpacity(this),
+            FeatureFlags.getPassthroughEdgeRendering(this),
+        )
+        val initialMaskMode = FeatureFlags.getPassthroughMaskMode(this)
+        val safeInitialMode =
+            if (initialMaskMode == PassthroughMaskMode.PACKED_ALPHA.id) {
+                PassthroughMaskMode.OFF.id
+            } else {
+                initialMaskMode
+            }
+        nativeSetChromaKeyMode(safeInitialMode)
+        if (safeInitialMode == PassthroughMaskMode.CHROMA_KEY.id) {
+            nativeSetChromaKeyColor(FeatureFlags.getChromaKeyColor(this))
+            nativeSetChromaKeySimilarity(FeatureFlags.getChromaKeySimilarity(this))
+            nativeSetChromaKeySmoothness(FeatureFlags.getChromaKeySmoothness(this))
+        }
+
+        nativeSetSpatialAudioMode(FeatureFlags.getSpatialAudioMode(this))
+        nativeSetSpatialAudioHeadTracking(FeatureFlags.isEnabled(this, FeatureFlags.Flag.SPATIAL_HEAD_TRACKING))
+        nativeSetAudioScreenLocked(FeatureFlags.isEnabled(this, FeatureFlags.Flag.SPATIAL_SCREEN_LOCKED))
+
+        nativeSetHandTrackingEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.HAND_TRACKING))
+        nativeSetDominantHand(FeatureFlags.getDominantHandMode(this).id)
+
+        isDebugStatsEnabled = FeatureFlags.isEnabled(this, FeatureFlags.Flag.DEBUG_STATS_PANEL)
+        refreshNativeDebugStatsStream()
+
+        val fovDeg = FeatureFlags.getUiPanelFov(this)
+        val distanceM = FeatureFlags.getUiPanelDistance(this)
+        nativeSetUiPanelGeometry(distanceM, fovDeg)
+        nativeSetByButtonAsBack(FeatureFlags.isEnabled(this, FeatureFlags.Flag.BY_BUTTON_AS_BACK))
+        nativeSetHoverHapticsEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.HOVER_HAPTICS))
+        nativeSetDirectVideoLayerEnabled(FeatureFlags.isEnabled(this, FeatureFlags.Flag.DIRECT_VIDEO_LAYER))
+        if (lutStore.hasActiveLut()) {
+            lutStore.getActiveLutBytes()?.let { bytes ->
+                nativeLoadVideoLut(bytes)
+            }
+        } else {
+            nativeClearVideoLut()
+        }
+
         nativeSetUpscalingMode(upscalingStore.get().id)
         nativeSetMatchContentFrameRate(FeatureFlags.isEnabled(this, FeatureFlags.Flag.MATCH_CONTENT_FRAME_RATE))
+        nativeSetNetworkConnectTimeoutSecs(networkPreferenceStore.getConnectTimeoutSeconds())
+        nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
+    }
+
+    private fun localizedOuterContext(): Context =
+        languageStore.createLocalizedContext(
+            this,
+            systemLocale = startupSystemLocale,
+            forceOverride = true,
+        )
+
+    /**
+     * Switches the active UI and subtitle language live by rebuilding the VirtualDisplay Presentations
+     * without recreating the NativeActivity / OpenXR session.
+     */
+    fun setAppLanguage(language: LanguagePreferenceStore.AppLanguage) {
+        languageStore.set(language)
+        nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
+        runOnUiThread {
+            rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.LANGUAGE)
+        }
+    }
+
+    /**
+     * Restores all configurable settings to factory defaults while keeping saved servers, credentials,
+     * playback history, playlists, and downloads untouched.
+     */
+    fun restoreAllSettingsDefaults() {
+        SettingsResetter.resetAll(this)
+        debugStatsMode = DebugStatsDisplayMode.CLOSED
+        nativeSetFullStatsActive(false)
+        nativeSetModalDocked(false, 0.0f)
+        nativeHideModalPanel()
+        presentation?.hideFullDebugStats()
+        ambientAudioManager.stopAmbient()
+        nativeSetEnvironment(EnvironmentStore.DEFAULT_ENV)
+        nativeResetScreenPosition()
+        applyPersistedSettingsToNative()
+        runOnUiThread {
+            rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.ABOUT)
+        }
+    }
+
+    private fun rebuildPresentationsOnSettings(category: com.tucavr.screens.SettingsScreen.Category) {
+        val outer = localizedOuterContext()
+        val controlsSnapshot = controlsPresentation?.snapshotUiState()
+
+        virtualDisplay?.display?.let { display ->
+            try {
+                presentation?.dismiss()
+            } catch (_: Exception) {
+            }
+            presentation =
+                VRPresentation(
+                    outerContext = outer,
+                    display = display,
+                    activity = this,
+                    initialDestination = com.tucavr.navigation.Destination.Settings,
+                    initialSettingsCategory = category,
+                ).also { p ->
+                    p.show()
+                    if (xrSessionFocused) p.onXrSessionFocused()
+                    if (currentPlaybackSource != null) {
+                        p.updateMediaState(lastKnownMediaIsLoading, lastKnownMediaIsPlaying)
+                    }
+                }
+        }
+
+        controlsVirtualDisplay?.display?.let { display ->
+            try {
+                controlsPresentation?.dismiss()
+            } catch (_: Exception) {
+            }
+            controlsPresentation =
+                VRControlsPresentation(outer, display, this) {
+                    nativeTogglePlayPause()
+                }.also { cp ->
+                    cp.show()
+                    cp.updatePassthroughState(FeatureFlags.isEnabled(this, FeatureFlags.Flag.PASSTHROUGH))
+                    cp.onDebugStatsFlagChanged(isDebugStatsEnabled)
+                    if (currentPlaybackSource != null && controlsSnapshot != null) {
+                        cp.restoreUiState(controlsSnapshot)
+                    }
+                }
+        }
+
+        modalVirtualDisplay?.display?.let { display ->
+            try {
+                modalPresentation?.dismiss()
+            } catch (_: Exception) {
+            }
+            modalPresentation =
+                VRModalPresentation(this, display, outer).also { mp ->
+                    mp.show()
+                }
+        }
     }
 
     override fun onDestroy() {
+        subtitleRasterizer.shutdown()
         (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
             ?.unregisterAudioDeviceCallback(audioDeviceCallback)
 
@@ -833,6 +972,7 @@ class VRActivity : NativeActivity() {
         @JvmStatic
         fun onNativeScreenTransformChanged(
             activity: VRActivity,
+            envId: String?,
             posX: Float,
             posY: Float,
             posZ: Float,
@@ -840,13 +980,25 @@ class VRActivity : NativeActivity() {
             scaleY: Float,
         ) {
             activity.runOnUiThread {
-                val currentEnv = activity.environmentStore.getActiveEnvironment()
-                activity.screenTransformStore.save(currentEnv, posX, posY, posZ, scaleX, scaleY)
+                val targetEnv = envId?.takeIf { it.isNotBlank() } ?: activity.environmentStore.getActiveEnvironment()
+                activity.screenTransformStore.save(targetEnv, posX, posY, posZ, scaleX, scaleY)
+            }
+        }
+
+        @JvmStatic
+        fun onNativeScreenTransformReset(
+            activity: VRActivity,
+            envId: String?,
+        ) {
+            activity.runOnUiThread {
+                val targetEnv = envId?.takeIf { it.isNotBlank() } ?: activity.environmentStore.getActiveEnvironment()
+                activity.screenTransformStore.reset(targetEnv)
             }
         }
 
         private const val PICK_VIDEO_REQUEST_CODE = 1001
         private const val PICK_ENVIRONMENT_REQUEST_CODE = 1002
+        private const val PICK_LUT_REQUEST_CODE = 1003
 
         // Ver hook de auto-play em onCreate/onNewIntent/onResume.
         const val EXTRA_AUTO_PLAY_PATH = "video_path"
@@ -872,6 +1024,7 @@ class VRActivity : NativeActivity() {
         const val EXTRA_SFTP_PATH = "path"
         const val EXTRA_SFTP_USER = "user"
         const val EXTRA_SFTP_PASSWORD = "password"
+        const val ACTION_DEBUG_GENERATE_SCRUB_STRIP = "com.tucavr.debug.GENERATE_SCRUB_STRIP"
         private const val AUTO_PLAY_DELAY_MS = 3000L
         private const val PLAYBACK_ERROR_POLL_MS = 1000L
 
@@ -911,6 +1064,18 @@ class VRActivity : NativeActivity() {
         }
 
         @JvmStatic
+        fun openLutFilePicker(activity: VRActivity) {
+            activity.runOnUiThread {
+                val intent =
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                activity.startActivityForResult(intent, PICK_LUT_REQUEST_CODE)
+            }
+        }
+
+        @JvmStatic
         fun setupVirtualDisplay(
             activity: VRActivity,
             surface: Surface,
@@ -928,7 +1093,7 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.virtualDisplay?.display?.let { display ->
-                    activity.presentation = VRPresentation(activity, display, activity)
+                    activity.presentation = VRPresentation(activity.localizedOuterContext(), display, activity)
                     activity.presentation?.show()
                     if (activity.xrSessionFocused) activity.presentation?.onXrSessionFocused()
                 }
@@ -1018,7 +1183,7 @@ class VRActivity : NativeActivity() {
 
                 activity.controlsVirtualDisplay?.display?.let { display ->
                     activity.controlsPresentation =
-                        VRControlsPresentation(activity, display, activity) {
+                        VRControlsPresentation(activity.localizedOuterContext(), display, activity) {
                             activity.nativeTogglePlayPause()
                         }
                     activity.controlsPresentation?.show()
@@ -1086,7 +1251,7 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.modalVirtualDisplay?.display?.let { display ->
-                    activity.modalPresentation = VRModalPresentation(activity, display, activity)
+                    activity.modalPresentation = VRModalPresentation(activity, display, activity.localizedOuterContext())
                     activity.modalPresentation?.show()
                 }
             }
@@ -1294,6 +1459,19 @@ class VRActivity : NativeActivity() {
             }
         }
 
+        @JvmStatic
+        fun requestSubtitleRasterize(
+            activity: VRActivity,
+            seq: Long,
+            utf8Text: ByteArray,
+            alignment: Int,
+            playResY: Float,
+            packedSpans: IntArray?,
+        ) {
+            val text = String(utf8Text, Charsets.UTF_8)
+            activity.subtitleRasterizer.requestRasterize(seq, text, alignment, playResY, packedSpans)
+        }
+
         /**
          * "Buffer estilo YouTube" (ver media_logic::buffer_gate no lado
          * Rust): segundos de video ja bufferizados a frente do ponteiro de
@@ -1326,6 +1504,8 @@ class VRActivity : NativeActivity() {
             isLoading: Boolean,
             isPlaying: Boolean,
         ) {
+            activity.lastKnownMediaIsLoading = isLoading
+            activity.lastKnownMediaIsPlaying = isPlaying
             activity.runOnUiThread {
                 activity.controlsPresentation?.updateMediaState(isLoading, isPlaying)
                 activity.presentation?.updateMediaState(isLoading, isPlaying)
@@ -1387,6 +1567,8 @@ class VRActivity : NativeActivity() {
             }
         } else if (requestCode == PICK_ENVIRONMENT_REQUEST_CODE && resultCode == RESULT_OK) {
             data?.data?.let { uri -> importEnvironment(uri) }
+        } else if (requestCode == PICK_LUT_REQUEST_CODE && resultCode == RESULT_OK) {
+            data?.data?.let { uri -> loadLutFromUri(uri) }
         }
     }
 
@@ -1448,10 +1630,10 @@ class VRActivity : NativeActivity() {
         VRLog.i("Starting playback session $sessionId for $sourceType $sourceRedacted")
         nativeSetSessionId(sessionId)
         ambientAudioManager.setDucked(true)
-        // T7.6: informa o idioma do sistema para a auto-selecao de faixa de
+        // T7.6: informa o idioma ativo para a auto-selecao de faixa de
         // legenda embutida (aplicada no proximo load nativo, se o usuario nao
         // tiver escolhido uma faixa manualmente).
-        nativeSetPreferredSubtitleLanguage(java.util.Locale.getDefault().toLanguageTag())
+        nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
     }
 
     // T9.1-T9.3: os 3 entry points de playback (playFile/playUrl/playSmb) sao
@@ -1831,6 +2013,8 @@ class VRActivity : NativeActivity() {
 
     external fun nativeSetDirectVideoLayerEnabled(enabled: Boolean)
 
+    external fun nativeSetIntroActive(active: Boolean)
+
     external fun nativeRequestFrameCapture(path: String)
 
     external fun nativeSetDebugCameraOffset(
@@ -1882,6 +2066,43 @@ class VRActivity : NativeActivity() {
         panY: Float,
     ) {
         nativeSetPhotoPan(panX, panY)
+    }
+
+    external fun nativeLoadVideoLut(data: ByteArray): Boolean
+
+    external fun nativeClearVideoLut()
+
+    var onLutChanged: (() -> Unit)? = null
+
+    fun openLutFilePicker() = openLutFilePicker(this)
+
+    fun clearLut() {
+        nativeClearVideoLut()
+        lutStore.clear()
+        runOnUiThread { onLutChanged?.invoke() }
+    }
+
+    fun loadLutFromUri(uri: Uri) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null || bytes.isEmpty()) {
+                    return@launch
+                }
+                val success = nativeLoadVideoLut(bytes)
+                if (success) {
+                    val name = displayNameOf(uri) ?: "custom.cube"
+                    lutStore.save(name, bytes)
+                    withContext(Dispatchers.Main) {
+                        onLutChanged?.invoke()
+                    }
+                } else {
+                    VRLog.w("Failed to parse or load .cube LUT from $uri")
+                }
+            } catch (e: Exception) {
+                VRLog.e("Error loading LUT: ${e.message}")
+            }
+        }
     }
 
     /**
@@ -2007,6 +2228,13 @@ class VRActivity : NativeActivity() {
         val currentEnv = environmentStore.getActiveEnvironment()
         screenTransformStore.reset(currentEnv)
         nativeResetScreenPosition()
+    }
+
+    fun recenterAndResetScreen() {
+        val currentEnv = environmentStore.getActiveEnvironment()
+        screenTransformStore.reset(currentEnv)
+        nativeResetScreenPosition()
+        nativeRecenter()
     }
 
     /**
@@ -2142,6 +2370,7 @@ class VRActivity : NativeActivity() {
         message: String,
         confirmText: String = getString(R.string.network_delete_server_confirm),
         cancelText: String = getString(R.string.network_delete_server_cancel),
+        onCancel: () -> Unit = {},
         onConfirm: () -> Unit,
     ) {
         runOnUiThread {
@@ -2151,6 +2380,7 @@ class VRActivity : NativeActivity() {
                 message = message,
                 confirmText = confirmText,
                 cancelText = cancelText,
+                onCancel = onCancel,
                 onConfirm = onConfirm,
             )
         }
@@ -2273,6 +2503,7 @@ class VRActivity : NativeActivity() {
         domain: String,
         share: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T7.1: probe HEAD-based de URL HTTP(S) (bloqueante, mesma ressalva acima).
@@ -2306,6 +2537,7 @@ class VRActivity : NativeActivity() {
         username: String,
         password: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T6.4: playback SFTP. `privateKey`: conteudo PEM da chave privada (nao
@@ -2342,6 +2574,7 @@ class VRActivity : NativeActivity() {
         privateKey: String,
         expectedFingerprint: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T6.2 / #57: Consulta host key SFTP para confirmacao TOFU sem autenticar.
@@ -2350,13 +2583,23 @@ class VRActivity : NativeActivity() {
         port: Int,
     ): String
 
-    // Drops the pooled SMB/SFTP sessions of a removed server (does not block).
+    // Drops the pooled SMB/SFTP/FTP/NFS sessions of a removed server (does not block).
     external fun nativeSmbClosePooledSessions(
         host: String,
         port: Int,
     )
 
     external fun nativeSftpClosePooledSessions(
+        host: String,
+        port: Int,
+    )
+
+    external fun nativeFtpClosePooledSessions(
+        host: String,
+        port: Int,
+    )
+
+    external fun nativeNfsClosePooledSessions(
         host: String,
         port: Int,
     )
@@ -2387,6 +2630,7 @@ class VRActivity : NativeActivity() {
         exportPath: String,
         dirPath: String,
         version: Int,
+        cancelToken: Long,
     ): String
 
     // T5.2/T5.4: listagem de exports NFS (bloqueante — SEMPRE de Dispatchers.IO).
@@ -2430,6 +2674,7 @@ class VRActivity : NativeActivity() {
         password: String,
         useHttps: Boolean,
         acceptInvalidCerts: Boolean,
+        cancelToken: Long,
     ): String
 
     // T10.1: Varredura de servidores na rede local (bloqueante — SEMPRE de Dispatchers.IO).
@@ -2455,7 +2700,8 @@ class VRActivity : NativeActivity() {
 
     // Network thumbnails: open the remote file once (handle, 0 on failure), then read the metadata
     // wire string and decode one RGBA frame from that same session. Blocking, Dispatchers.IO only.
-    // The handle must always be released with nativeThumbnailSessionClose (decode also consumes it).
+    // The handle must always be released with nativeThumbnailSessionClose; after a decode its metadata
+    // may carry the stereo layout the decoded frame revealed.
     external fun nativeSmbThumbnailOpen(
         host: String,
         port: Int,
@@ -2520,6 +2766,9 @@ class VRActivity : NativeActivity() {
 
     // Cancela a geração de um thumbnail em andamento associada ao cancelToken
     external fun nativeCancelThumbnailGeneration(cancelToken: Long)
+
+    // Stops the *ScanFolderHasMedia call running with cancelToken (see NativeCancellation).
+    external fun nativeCancelFolderScan(cancelToken: Long)
 
     // Preview de arrasto no seekbar (T-seek-ux): mesma logica das duas
     // funcoes acima, so que devolve N frames concatenados (um a cada
@@ -2740,6 +2989,13 @@ class VRActivity : NativeActivity() {
     // Legendas (SRT / WebVTT — Fase 0.2 T9.1-T9.6)
     external fun nativeSetSubtitleTrack(trackIndex: Int)
 
+    external fun nativeUpdateTextSubtitleBitmap(
+        seq: Long,
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+    )
+
     external fun nativeGetSubtitleTrack(): Int
 
     external fun nativeSetSubtitleOffsetMs(offsetMs: Long)
@@ -2780,4 +3036,9 @@ class VRActivity : NativeActivity() {
     external fun nativeSetUpscalingMode(mode: Int)
 
     external fun nativeSetMatchContentFrameRate(enabled: Boolean)
+
+    // Issue #67: Dominant hand mode (0=Auto, 1=Right, 2=Left) and network connect timeout (seconds)
+    external fun nativeSetDominantHand(mode: Int)
+
+    external fun nativeSetNetworkConnectTimeoutSecs(seconds: Int)
 }

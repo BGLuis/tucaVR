@@ -92,9 +92,6 @@ if(VRPLAYER_GRAPHICS_API STREQUAL "VULKAN")
     # Stage 5: stereo/sphere shaders (SBS/OU/360/180) with CAS sharpening
     vrplayer_compile_shader(stereo.vert kStereoVertSpirv)
     vrplayer_compile_shader(stereo.frag kStereoFragSpirv)
-    # Stage 6: MSDF subtitle shaders (T9.3)
-    vrplayer_compile_shader(subtitle.vert kSubtitleVertSpirv)
-    vrplayer_compile_shader(subtitle.frag kSubtitleFragSpirv)
     # Phase 0.4 Section 6: advanced Cubemap and EAC projection shaders
     vrplayer_compile_shader(stereo_cubemap.vert kStereoCubemapVertSpirv)
     vrplayer_compile_shader(stereo_cubemap.frag kStereoCubemapFragSpirv)
@@ -119,6 +116,18 @@ endif()
 # -----------------------------------------------------------------------------
 add_library(vrplayer_native SHARED ${SOURCE_FILES})
 
+target_compile_options(vrplayer_native PRIVATE
+    -ffunction-sections
+    -fdata-sections
+    -fvisibility=hidden
+    $<$<NOT:$<CONFIG:Debug>>:-flto=thin>
+)
+target_link_options(vrplayer_native PRIVATE
+    -Wl,--gc-sections
+    -Wl,--icf=safe
+    $<$<NOT:$<CONFIG:Debug>>:-flto=thin>
+)
+
 if(VRPLAYER_GRAPHICS_API STREQUAL "VULKAN")
     add_dependencies(vrplayer_native vrplayer_shaders)
     target_include_directories(vrplayer_native PRIVATE ${SHADER_GEN_DIR})
@@ -131,6 +140,12 @@ if(VRPLAYER_GRAPHICS_API STREQUAL "VULKAN")
     target_compile_definitions(astcenc PRIVATE
         ASTCENC_NEON=1 ASTCENC_SVE=0 ASTCENC_SSE=0 ASTCENC_AVX=0
         ASTCENC_POPCNT=0 ASTCENC_F16C=0 ASTCENC_DECOMPRESS_ONLY=0)
+    target_compile_options(astcenc PRIVATE
+        -ffunction-sections
+        -fdata-sections
+        -fvisibility=hidden
+        $<$<NOT:$<CONFIG:Debug>>:-flto=thin>
+    )
     target_link_libraries(vrplayer_native astcenc)
 endif()
 

@@ -506,6 +506,20 @@ pub extern "C" fn evaluate_upscaling_ffi(
 static QUALITY_CONTROLLER: Lazy<Mutex<media_logic::quality::QualityController>> =
     Lazy::new(|| Mutex::new(media_logic::quality::QualityController::new()));
 
+/// Lets the governor pick a display refresh rate that is a whole multiple of the video's
+/// frame rate; 0.0 means unknown.
+fn set_quality_content_fps(fps: f32) {
+    if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
+        qc.set_content_fps(fps);
+    }
+}
+
+fn reset_quality_for_new_video() {
+    if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
+        qc.reset_for_new_content();
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn quality_controller_set_enabled(enabled: u32) {
     if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
@@ -818,6 +832,7 @@ static LAST_NETWORK_BYTES: AtomicU64 = AtomicU64::new(0);
 static LAST_VIDEO_QUEUE_DEPTH: AtomicU32 = AtomicU32::new(0);
 // (1 << 32) | 1: square pixels until a video reports its SAR.
 static LAST_VIDEO_SAR: AtomicU64 = AtomicU64::new((1 << 32) | 1);
+static LAST_VIDEO_HDR: AtomicU32 = AtomicU32::new(0);
 static LAST_VIDEO_PRESENTATION_PENDING: AtomicU32 = AtomicU32::new(0);
 static LAST_NETWORK_LAST_BLOCK_FETCH_MS: media_logic::session::AtomicF32 =
     media_logic::session::AtomicF32::new(0.0);
@@ -912,10 +927,9 @@ pub extern "C" fn get_video_sample_aspect_ratio() -> u64 {
 /// HDR. O C++ repassa o codigo ao shader pra escolher o tonemap certo.
 #[no_mangle]
 pub extern "C" fn get_video_is_hdr() -> u32 {
-    match CONTROLLER.try_lock() {
-        Ok(controller) => controller.hdr_transfer().shader_code(),
-        Err(_) => 0,
-    }
+    media_logic::session::try_sample_cached(&CONTROLLER, &LAST_VIDEO_HDR, |controller| {
+        controller.hdr_transfer().shader_code()
+    })
 }
 
 /// Debug (docs/DEBUGGING.md): bytes recebidos da rede pelo PrefetchReader da
@@ -1177,8 +1191,16 @@ fn string_to_c_char(s: String) -> *mut std::os::raw::c_char {
     // CString::new falharia nesse caso — troca por um placeholder em vez de
     // propagar o erro (essa funcao nao tem como retornar Result para o C ABI).
     std::ffi::CString::new(s)
-        .unwrap_or_else(|_| std::ffi::CString::new("ERROR:nome invalido (NUL embutido)").unwrap())
+        .unwrap_or_else(|_| {
+            std::ffi::CString::new("ERROR:UNKNOWN:nome invalido (NUL embutido)").unwrap()
+        })
         .into_raw()
+}
+
+/// Returns a failure as `ERROR:<CODE>:<detail>` (see `protocols::error_code`):
+/// Kotlin shows a translated message for `<CODE>` and logs `<detail>`.
+fn error_to_c_char(detail: impl std::fmt::Display) -> *mut std::os::raw::c_char {
+    string_to_c_char(protocols::error_code::to_wire(&detail.to_string()))
 }
 
 /// Libera uma string retornada por `smb_list_shares`, `smb_list_directory`,
@@ -1323,6 +1345,7 @@ pub extern "C" fn start_smb_playback(
         }
 
         reset_3d_mode();
+        reset_quality_for_new_video();
         DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
@@ -1332,8 +1355,10 @@ pub extern "C" fn start_smb_playback(
                     log(6, &format!("Error loading SMB video: {:?}", e));
                 }
                 set_last_playback_error(format!("{:?}", e));
+                set_quality_content_fps(0.0);
             } else {
                 apply_screen_mode_after_load(&controller);
+                set_quality_content_fps(controller.video_fps());
                 unsafe {
                     log(4, "SMB video loaded successfully!");
                 }
@@ -1346,7 +1371,7 @@ pub extern "C" fn start_smb_playback(
 /// conexao"/"status de conexao" da UI — se isto tem sucesso, autenticacao e
 /// conectividade estao OK. Chamada BLOQUEANTE (I/O de rede sincrono) —
 /// Kotlin deve chamar isto de uma coroutine em `Dispatchers.IO`, nunca da UI
-/// thread. Retorna as shares separadas por `\n`, ou `"ERROR:<mensagem>"`.
+/// thread. Retorna as shares separadas por `\n`, ou `"ERROR:<CODE>:<mensagem>"`.
 #[no_mangle]
 pub extern "C" fn smb_list_shares(
     host: *const std::os::raw::c_char,
@@ -1358,7 +1383,7 @@ pub extern "C" fn smb_list_shares(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1376,14 +1401,14 @@ pub extern "C" fn smb_list_shares(
 
     match protocols::smb::list_shares(&target) {
         Ok(shares) => string_to_c_char(shares.join("\n")),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
 /// T6.1/T6.4: lista um diretorio dentro de um share (navegacao do file
 /// browser SMB). `path` vazio = raiz do share. Chamada BLOQUEANTE, mesma
 /// ressalva de `smb_list_shares`. Cada linha do retorno e
-/// `nome\t{0|1}\ttamanho` (1 = diretorio), ou `"ERROR:<mensagem>"`.
+/// `nome\t{0|1}\ttamanho` (1 = diretorio), ou `"ERROR:<CODE>:<mensagem>"`.
 #[no_mangle]
 pub extern "C" fn smb_list_directory(
     host: *const std::os::raw::c_char,
@@ -1397,11 +1422,11 @@ pub extern "C" fn smb_list_directory(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let share = match cstr_to_string(share) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:share invalido".into()),
+            None => return error_to_c_char("share invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1434,8 +1459,38 @@ pub extern "C" fn smb_list_directory(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
+}
+
+// A JNI scan cannot see its coroutine being cancelled; Kotlin forwards the cancellation through
+// `cancel_folder_scan` with the token it passed to the scan.
+static FOLDER_SCAN_CANCELS: std::sync::LazyLock<media_logic::cancel_registry::CancelRegistry> =
+    std::sync::LazyLock::new(|| {
+        media_logic::cancel_registry::CancelRegistry::new(std::time::Duration::from_secs(60))
+    });
+
+fn folder_scan_to_wire(
+    cancel_token: u64,
+    scan: impl FnOnce(
+        media_logic::session::InterruptHandle,
+    ) -> Result<protocols::folder_scan::ScanResult, String>,
+) -> *mut std::os::raw::c_char {
+    let guard = FOLDER_SCAN_CANCELS.register(cancel_token);
+    match scan(guard.handle().clone()) {
+        Ok(result) => string_to_c_char(format!(
+            "{}\t{}",
+            result.has_media as i32, result.completed_fully as i32
+        )),
+        Err(e) => error_to_c_char(e),
+    }
+}
+
+/// Stops the `*_scan_folder_has_media` call running under `cancel_token`, or the next one to
+/// start with it. Token `0` is never cancelled.
+#[no_mangle]
+pub extern "C" fn cancel_folder_scan(cancel_token: u64) {
+    FOLDER_SCAN_CANCELS.cancel(cancel_token);
 }
 
 /// Poda de pastas vazias (rede) — varredura recursiva "esta pasta tem alguma midia
@@ -1443,7 +1498,8 @@ pub extern "C" fn smb_list_directory(
 /// conexao para toda a subarvore, sem limite de profundidade fixo, com deadline de
 /// seguranca de 10s. Chamada BLOQUEANTE (pode levar ate o deadline inteiro numa
 /// arvore vazia grande) — Kotlin SEMPRE de `Dispatchers.IO`, nunca da UI thread.
-/// Retorna `"{0|1}\t{0|1}"` (has_media\tcompleted_fully) ou `"ERROR:<mensagem>"`.
+/// Retorna `"{0|1}\t{0|1}"` (has_media\tcompleted_fully) ou `"ERROR:<CODE>:<mensagem>"`.
+/// `cancel_token` (0 = none) lets `cancel_folder_scan` stop it between listings.
 #[no_mangle]
 pub extern "C" fn smb_scan_folder_has_media(
     host: *const std::os::raw::c_char,
@@ -1453,15 +1509,16 @@ pub extern "C" fn smb_scan_folder_has_media(
     domain: *const std::os::raw::c_char,
     share: *const std::os::raw::c_char,
     path: *const std::os::raw::c_char,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let share = match cstr_to_string(share) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:share invalido".into()),
+            None => return error_to_c_char("share invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1478,13 +1535,9 @@ pub extern "C" fn smb_scan_folder_has_media(
     };
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
-    match protocols::smb::scan_has_media(&target, &path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::smb::scan_has_media(&target, &path, cancel)
+    })
 }
 
 /// T6.4: inicia playback de um arquivo via FTP. Mesma logica de
@@ -1535,6 +1588,7 @@ pub extern "C" fn start_ftp_playback(
         }
 
         reset_3d_mode();
+        reset_quality_for_new_video();
         DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
@@ -1544,8 +1598,10 @@ pub extern "C" fn start_ftp_playback(
                     log(6, &format!("Error loading FTP video: {:?}", e));
                 }
                 set_last_playback_error(format!("{:?}", e));
+                set_quality_content_fps(0.0);
             } else {
                 apply_screen_mode_after_load(&controller);
+                set_quality_content_fps(controller.video_fps());
                 unsafe {
                     log(4, "FTP video loaded successfully!");
                 }
@@ -1557,7 +1613,7 @@ pub extern "C" fn start_ftp_playback(
 /// T6.1/T6.4: lista um diretorio num servidor FTP (tambem serve de "testar
 /// conexao"). Chamada BLOQUEANTE, mesma ressalva de `smb_list_shares` —
 /// Kotlin SEMPRE de `Dispatchers.IO`. Cada linha do retorno e
-/// `nome\t{0|1}\ttamanho` (1 = diretorio), ou `"ERROR:<mensagem>"`.
+/// `nome\t{0|1}\ttamanho` (1 = diretorio), ou `"ERROR:<CODE>:<mensagem>"`.
 #[no_mangle]
 pub extern "C" fn ftp_list_directory(
     host: *const std::os::raw::c_char,
@@ -1569,7 +1625,7 @@ pub extern "C" fn ftp_list_directory(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1599,7 +1655,7 @@ pub extern "C" fn ftp_list_directory(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -1612,11 +1668,12 @@ pub extern "C" fn ftp_scan_folder_has_media(
     username: *const std::os::raw::c_char,
     password: *const std::os::raw::c_char,
     path: *const std::os::raw::c_char,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1630,13 +1687,9 @@ pub extern "C" fn ftp_scan_folder_has_media(
     };
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
-    match protocols::ftp::scan_has_media(&target, &path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::ftp::scan_has_media(&target, &path, cancel)
+    })
 }
 
 /// T6.4: inicia playback de um arquivo via SFTP. Mesma logica de
@@ -1701,6 +1754,7 @@ pub extern "C" fn start_sftp_playback(
         }
 
         reset_3d_mode();
+        reset_quality_for_new_video();
         DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
@@ -1710,8 +1764,10 @@ pub extern "C" fn start_sftp_playback(
                     log(6, &format!("Error loading SFTP video: {:?}", e));
                 }
                 set_last_playback_error(format!("{:?}", e));
+                set_quality_content_fps(0.0);
             } else {
                 apply_screen_mode_after_load(&controller);
+                set_quality_content_fps(controller.video_fps());
                 unsafe {
                     log(4, "SFTP video loaded successfully!");
                 }
@@ -1736,7 +1792,7 @@ pub extern "C" fn sftp_list_directory(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1753,7 +1809,7 @@ pub extern "C" fn sftp_list_directory(
         }
     };
     if let Err(e) = target.validate() {
-        return string_to_c_char(format!("ERROR:{e}"));
+        return error_to_c_char(e);
     }
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
@@ -1773,13 +1829,7 @@ pub extern "C" fn sftp_list_directory(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => {
-            if e.starts_with("ERROR:") {
-                string_to_c_char(e.replace('\n', " "))
-            } else {
-                string_to_c_char(format!("ERROR:{}", e.replace('\n', " ")))
-            }
-        }
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -1794,11 +1844,12 @@ pub extern "C" fn sftp_scan_folder_has_media(
     private_key: *const std::os::raw::c_char,
     expected_fingerprint: *const std::os::raw::c_char,
     path: *const std::os::raw::c_char,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -1815,23 +1866,13 @@ pub extern "C" fn sftp_scan_folder_has_media(
         }
     };
     if let Err(e) = target.validate() {
-        return string_to_c_char(format!("ERROR:{e}"));
+        return error_to_c_char(e);
     }
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
-    match protocols::sftp::scan_has_media(&target, &path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => {
-            if e.starts_with("ERROR:") {
-                string_to_c_char(e.replace('\n', " "))
-            } else {
-                string_to_c_char(format!("ERROR:{}", e.replace('\n', " ")))
-            }
-        }
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::sftp::scan_has_media(&target, &path, cancel)
+    })
 }
 
 /// T6.2 / #57: Consulta o fingerprint SHA-256 da host key do servidor SFTP (TOFU) sem autenticar.
@@ -1842,22 +1883,16 @@ pub extern "C" fn sftp_probe_host_key(
 ) -> *mut std::os::raw::c_char {
     let host = match unsafe { cstr_to_string(host) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:host invalido".into()),
+        None => return error_to_c_char("host invalido"),
     };
     let port = port.clamp(1, u16::MAX as i32) as u16;
     match protocols::sftp::probe_host_key(&host, port) {
         Ok(fp) => string_to_c_char(fp),
-        Err(e) => {
-            if e.starts_with("ERROR:") {
-                string_to_c_char(e.replace('\n', " "))
-            } else {
-                string_to_c_char(format!("ERROR:{}", e.replace('\n', " ")))
-            }
-        }
+        Err(e) => error_to_c_char(e),
     }
 }
 
-/// Drops the pooled SMB/SFTP sessions of a server (called when the user removes it).
+/// Drops the pooled SMB/SFTP/FTP/NFS sessions of a server (called when the user removes it).
 /// Does not block: the sessions are closed in the background.
 #[no_mangle]
 pub extern "C" fn smb_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
@@ -1870,6 +1905,20 @@ pub extern "C" fn smb_close_pooled_sessions(host: *const std::os::raw::c_char, p
 pub extern "C" fn sftp_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
     if let Some(host) = unsafe { cstr_to_string(host) } {
         protocols::sftp::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ftp_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
+    if let Some(host) = unsafe { cstr_to_string(host) } {
+        protocols::ftp::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nfs_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
+    if let Some(host) = unsafe { cstr_to_string(host) } {
+        protocols::nfs::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
     }
 }
 
@@ -1920,6 +1969,7 @@ pub extern "C" fn start_nfs_playback(
         }
 
         reset_3d_mode();
+        reset_quality_for_new_video();
         DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
@@ -1929,8 +1979,10 @@ pub extern "C" fn start_nfs_playback(
                     log(6, &format!("Error loading NFS video: {:?}", e));
                 }
                 set_last_playback_error(format!("{:?}", e));
+                set_quality_content_fps(0.0);
             } else {
                 apply_screen_mode_after_load(&controller);
+                set_quality_content_fps(controller.video_fps());
                 unsafe {
                     log(4, "NFS video loaded successfully!");
                 }
@@ -1951,11 +2003,11 @@ pub extern "C" fn nfs_list_directory(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let export_path = match cstr_to_string(export_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:export_path invalido".into()),
+            None => return error_to_c_char("export_path invalido"),
         };
         protocols::nfs::NfsTarget {
             host,
@@ -1983,7 +2035,7 @@ pub extern "C" fn nfs_list_directory(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -1996,15 +2048,16 @@ pub extern "C" fn nfs_scan_folder_has_media(
     export_path: *const std::os::raw::c_char,
     dir_path: *const std::os::raw::c_char,
     version: i32,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let export_path = match cstr_to_string(export_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:export_path invalido".into()),
+            None => return error_to_c_char("export_path invalido"),
         };
         protocols::nfs::NfsTarget {
             host,
@@ -2016,13 +2069,9 @@ pub extern "C" fn nfs_scan_folder_has_media(
     };
     let dir_path = unsafe { cstr_to_string(dir_path).unwrap_or_default() };
 
-    match protocols::nfs::scan_has_media(&target, &dir_path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::nfs::scan_has_media(&target, &dir_path, cancel)
+    })
 }
 
 /// T5.2/T5.4: Lista exports disponíveis num servidor NFS. Chamada BLOQUEANTE.
@@ -2033,13 +2082,13 @@ pub extern "C" fn nfs_list_exports(
 ) -> *mut std::os::raw::c_char {
     let host = match unsafe { cstr_to_string(host) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:host invalido".into()),
+        None => return error_to_c_char("host invalido"),
     };
     let port = port.clamp(1, u16::MAX as i32) as u16;
 
     match protocols::nfs::list_exports(&host, port) {
         Ok(exports) => string_to_c_char(exports.join("\n")),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -2098,6 +2147,7 @@ pub extern "C" fn start_webdav_playback(
         }
 
         reset_3d_mode();
+        reset_quality_for_new_video();
         DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
@@ -2107,8 +2157,10 @@ pub extern "C" fn start_webdav_playback(
                     log(6, &format!("Error loading WebDAV video: {:?}", e));
                 }
                 set_last_playback_error(format!("{:?}", e));
+                set_quality_content_fps(0.0);
             } else {
                 apply_screen_mode_after_load(&controller);
+                set_quality_content_fps(controller.video_fps());
                 unsafe {
                     log(4, "WebDAV video loaded successfully!");
                 }
@@ -2132,11 +2184,11 @@ pub extern "C" fn webdav_list_directory(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let base_path = match cstr_to_string(base_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:base_path invalido".into()),
+            None => return error_to_c_char("base_path invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -2169,7 +2221,7 @@ pub extern "C" fn webdav_list_directory(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -2185,15 +2237,16 @@ pub extern "C" fn webdav_scan_folder_has_media(
     password: *const std::os::raw::c_char,
     use_https: i32,
     accept_invalid_certs: i32,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".into()),
+            None => return error_to_c_char("host invalido"),
         };
         let base_path = match cstr_to_string(base_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:base_path invalido".into()),
+            None => return error_to_c_char("base_path invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -2210,13 +2263,9 @@ pub extern "C" fn webdav_scan_folder_has_media(
     };
     let dir_path = unsafe { cstr_to_string(dir_path).unwrap_or_default() };
 
-    match protocols::webdav::scan_has_media(&target, &dir_path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::webdav::scan_has_media(&target, &dir_path, cancel)
+    })
 }
 
 /// T10.1: Varredura de servidores na rede local (mDNS + SSDP). Chamada BLOQUEANTE.
@@ -2237,14 +2286,14 @@ pub extern "C" fn discovery_scan_network(timeout_ms: u32) -> *mut std::os::raw::
 }
 
 /// T7.2: Obtém o Device Description XML de um servidor DLNA e retorna detalhes (friendlyName, controlURL, icon).
-/// Chamada BLOQUEANTE. Retorna "OK\t{friendlyName}\t{controlURL}\t{iconUrl}" ou "ERROR:<msg>".
+/// Chamada BLOQUEANTE. Retorna "OK\t{friendlyName}\t{controlURL}\t{iconUrl}" ou "ERROR:<CODE>:<msg>".
 #[no_mangle]
 pub extern "C" fn dlna_get_device_description(
     location: *const std::os::raw::c_char,
 ) -> *mut std::os::raw::c_char {
     let location_str = match unsafe { cstr_to_string(location) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:location invalida".into()),
+        None => return error_to_c_char("location invalida"),
     };
 
     match protocols::dlna::fetch_device_description(&location_str) {
@@ -2254,7 +2303,7 @@ pub extern "C" fn dlna_get_device_description(
             dev.control_url,
             dev.icon_url.unwrap_or_default()
         )),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -2270,7 +2319,7 @@ pub extern "C" fn dlna_browse_directory(
 ) -> *mut std::os::raw::c_char {
     let control_url = match unsafe { cstr_to_string(control_url) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:control_url invalida".into()),
+        None => return error_to_c_char("control_url invalida"),
     };
     let object_id = unsafe { cstr_to_string(object_id).unwrap_or_else(|| "0".to_string()) };
 
@@ -2296,7 +2345,7 @@ pub extern "C" fn dlna_browse_directory(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace('\n', " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -2308,7 +2357,7 @@ pub extern "C" fn hls_probe_variants(
 ) -> *mut std::os::raw::c_char {
     let url_str = match unsafe { cstr_to_string(url) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:URL invalida".into()),
+        None => return error_to_c_char("URL invalida"),
     };
 
     match protocols::hls::fetch_and_probe_variants(&url_str) {
@@ -2333,7 +2382,7 @@ pub extern "C" fn hls_probe_variants(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{e}")),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -2345,7 +2394,7 @@ pub extern "C" fn dash_probe_representations(
 ) -> *mut std::os::raw::c_char {
     let url_str = match unsafe { cstr_to_string(url) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:URL invalida".into()),
+        None => return error_to_c_char("URL invalida"),
     };
 
     match protocols::dash::fetch_and_probe_representations(&url_str) {
@@ -2370,7 +2419,7 @@ pub extern "C" fn dash_probe_representations(
                 .collect();
             string_to_c_char(lines.join("\n"))
         }
-        Err(e) => string_to_c_char(format!("ERROR:{e}")),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -2379,21 +2428,19 @@ pub extern "C" fn dash_probe_representations(
 /// arquivo, para a UI poder avisar o usuario (doc, secao 7, aviso
 /// explicito). Chamada BLOQUEANTE (rede sincrona) — chamar de
 /// `Dispatchers.IO`. Retorno: `"OK\t{seekable 0|1}\t{content_length ou -1}"`
-/// ou `"ERROR:<mensagem>"`.
+/// ou `"ERROR:<CODE>:<mensagem>"`.
 #[no_mangle]
 pub extern "C" fn probe_http_url(url: *const std::os::raw::c_char) -> *mut std::os::raw::c_char {
     let url = match unsafe { cstr_to_string(url) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:URL invalida".into()),
+        None => return error_to_c_char("URL invalida"),
     };
     let caps = protocols::http::probe(&url);
     if !caps.reachable {
-        return string_to_c_char(format!(
-            "ERROR:{}",
+        return error_to_c_char(
             caps.error
-                .unwrap_or_else(|| format!("HTTP {}", caps.status))
-                .replace('\n', " ")
-        ));
+                .unwrap_or_else(|| format!("HTTP {}", caps.status)),
+        );
     }
     string_to_c_char(format!(
         "OK\t{}\t{}",
@@ -2430,6 +2477,7 @@ pub extern "C" fn start_video_playback(path: *const std::os::raw::c_char, start_
         }
 
         reset_3d_mode();
+        reset_quality_for_new_video();
         if path_str.starts_with("http://") || path_str.starts_with("https://") {
             DOWNLOAD_MANAGER.set_playback_active(true);
         }
@@ -2441,14 +2489,10 @@ pub extern "C" fn start_video_playback(path: *const std::os::raw::c_char, start_
                     log(6, &format!("Error loading video: {:?}", e));
                 }
                 set_last_playback_error(format!("{:?}", e));
-                if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
-                    qc.set_content_fps(0.0);
-                }
+                set_quality_content_fps(0.0);
             } else {
                 apply_screen_mode_after_load(&controller);
-                if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
-                    qc.set_content_fps(controller.video_fps());
-                }
+                set_quality_content_fps(controller.video_fps());
                 unsafe {
                     log(4, "Video loaded successfully!");
                 }
@@ -2474,6 +2518,12 @@ pub extern "C" fn stop_video_playback() {
 /// herde modo de tela, contadores ou sessão anterior em processos em cache.
 #[no_mangle]
 pub extern "C" fn reset_process_state() {
+    if let Ok(mut lock) = ACTIVE_LUT.write() {
+        if lock.is_some() {
+            *lock = None;
+            LUT_GENERATION_COUNTER.fetch_add(1, Ordering::SeqCst);
+        }
+    }
     DOWNLOAD_MANAGER.set_playback_active(false);
     if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
         qc.set_content_fps(0.0);
@@ -2518,6 +2568,7 @@ pub extern "C" fn reset_process_state() {
     DESIRED_AUDIO_TRACK.store(0, std::sync::atomic::Ordering::Relaxed);
     SUBTITLE_OFFSET_MS.store(0, std::sync::atomic::Ordering::Relaxed);
     PLAYBACK_SPEED_BITS.store(0x3F800000, std::sync::atomic::Ordering::Relaxed);
+    LAST_VIDEO_HDR.store(0, Ordering::Relaxed);
     ERROR_RING.clear();
 }
 
@@ -2590,8 +2641,16 @@ pub extern "C" fn cycle_audio_track() {
 
 #[no_mangle]
 pub extern "C" fn request_audio_reopen() {
-    if let Ok(controller) = CONTROLLER.lock() {
+    // Called from Android's AudioDeviceCallback on the main thread during VRActivity.onCreate()
+    // (#306): never block on CONTROLLER.lock() if a background load/seek currently holds it.
+    if let Ok(controller) = CONTROLLER.try_lock() {
         controller.request_audio_reopen();
+    } else {
+        std::thread::spawn(|| {
+            if let Ok(controller) = CONTROLLER.lock() {
+                controller.request_audio_reopen();
+            }
+        });
     }
 }
 
@@ -2938,7 +2997,8 @@ pub extern "C" fn thumbnail_session_metadata(handle: u64) -> *mut std::os::raw::
     }
 }
 
-/// Decodes one RGBA frame (`max_width * max_height * 4` bytes) from an open session, consuming it.
+/// Decodes one RGBA frame (`max_width * max_height * 4` bytes) from an open session. The session stays
+/// open (its metadata may now carry a visually detected stereo layout) until `thumbnail_session_close`.
 /// BLOCKING. Null on any failure; free the buffer with `free_rust_thumbnail_buffer`.
 #[no_mangle]
 pub extern "C" fn thumbnail_session_decode(
@@ -3137,12 +3197,12 @@ pub extern "C" fn cancel_thumbnail_strip_generation() {
 }
 
 /// Runs `core::metadata::extract` and serializes the result into a wire string
-/// (freed with `free_rust_string`), or `"ERROR:<msg>"` on failure. Reused across
+/// (freed with `free_rust_string`), or `"ERROR:<CODE>:<msg>"` on failure. Reused across
 /// local and network metadata functions.
 fn metadata_to_c_char(internal_uri: &str) -> *mut std::os::raw::c_char {
     match core::metadata::extract(internal_uri) {
         Ok(meta) => string_to_c_char(media_logic::metadata_wire::encode(&meta)),
-        Err(e) => string_to_c_char(format!("ERROR:{}", e.replace(['\n', '\t'], " "))),
+        Err(e) => error_to_c_char(e),
     }
 }
 
@@ -3158,7 +3218,7 @@ pub extern "C" fn read_media_metadata(
 ) -> *mut std::os::raw::c_char {
     let path = match unsafe { cstr_to_string(path) } {
         Some(s) => s,
-        None => return string_to_c_char("ERROR:caminho invalido".to_string()),
+        None => return error_to_c_char("caminho invalido"),
     };
     metadata_to_c_char(&path)
 }
@@ -3177,15 +3237,15 @@ pub extern "C" fn smb_read_metadata(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".to_string()),
+            None => return error_to_c_char("host invalido"),
         };
         let share = match cstr_to_string(share) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:share invalido".to_string()),
+            None => return error_to_c_char("share invalido"),
         };
         let path = match cstr_to_string(path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:caminho invalido".to_string()),
+            None => return error_to_c_char("caminho invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -3215,11 +3275,11 @@ pub extern "C" fn ftp_read_metadata(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".to_string()),
+            None => return error_to_c_char("host invalido"),
         };
         let path = match cstr_to_string(path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:caminho invalido".to_string()),
+            None => return error_to_c_char("caminho invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -3249,11 +3309,11 @@ pub extern "C" fn sftp_read_metadata(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".to_string()),
+            None => return error_to_c_char("host invalido"),
         };
         let path = match cstr_to_string(path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:caminho invalido".to_string()),
+            None => return error_to_c_char("caminho invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -3270,7 +3330,7 @@ pub extern "C" fn sftp_read_metadata(
         }
     };
     if target.validate().is_err() {
-        return string_to_c_char("ERROR:credenciais SFTP invalidas".to_string());
+        return error_to_c_char("credenciais SFTP invalidas");
     }
     metadata_to_c_char(&target.to_internal())
 }
@@ -3287,15 +3347,15 @@ pub extern "C" fn nfs_read_metadata(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".to_string()),
+            None => return error_to_c_char("host invalido"),
         };
         let export_path = match cstr_to_string(export_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:export invalido".to_string()),
+            None => return error_to_c_char("export invalido"),
         };
         let file_path = match cstr_to_string(file_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:caminho invalido".to_string()),
+            None => return error_to_c_char("caminho invalido"),
         };
         protocols::nfs::NfsTarget {
             host,
@@ -3323,15 +3383,15 @@ pub extern "C" fn webdav_read_metadata(
     let target = unsafe {
         let host = match cstr_to_string(host) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:host invalido".to_string()),
+            None => return error_to_c_char("host invalido"),
         };
         let base_path = match cstr_to_string(base_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:base_path invalido".to_string()),
+            None => return error_to_c_char("base_path invalido"),
         };
         let file_path = match cstr_to_string(file_path) {
             Some(s) => s,
-            None => return string_to_c_char("ERROR:caminho invalido".to_string()),
+            None => return error_to_c_char("caminho invalido"),
         };
         let username = cstr_to_string(username).unwrap_or_default();
         let password = cstr_to_string(password).unwrap_or_default();
@@ -3561,7 +3621,7 @@ pub struct AssSubtitleInfo {
 #[no_mangle]
 pub extern "C" fn has_active_pgs() -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        controller.get_active_pgs().is_some()
+        controller.with_active_pgs(|_| ()).is_some()
     } else {
         false
     }
@@ -3577,8 +3637,8 @@ pub extern "C" fn get_active_pgs_info(
     out_screen_h: *mut u16,
 ) -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some(pgs) = controller.get_active_pgs() {
-            unsafe {
+        return controller
+            .with_active_pgs(|pgs| unsafe {
                 if !out_x.is_null() {
                     *out_x = pgs.x;
                 }
@@ -3597,9 +3657,8 @@ pub extern "C" fn get_active_pgs_info(
                 if !out_screen_h.is_null() {
                     *out_screen_h = pgs.screen_height;
                 }
-            }
-            return true;
-        }
+            })
+            .is_some();
     }
     false
 }
@@ -3607,8 +3666,8 @@ pub extern "C" fn get_active_pgs_info(
 #[no_mangle]
 pub extern "C" fn get_active_pgs_id() -> u64 {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some(pgs) = controller.get_active_pgs() {
-            return pgs.start_ms;
+        if let Some(id) = controller.with_active_pgs(|pgs| pgs.start_ms) {
+            return id;
         }
     }
     0
@@ -3620,12 +3679,14 @@ pub extern "C" fn copy_active_pgs_rgba(out_buf: *mut u8, max_len: usize) -> u32 
         return 0;
     }
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some(pgs) = controller.get_active_pgs() {
+        if let Some(copy_len) = controller.with_active_pgs(|pgs| {
             let copy_len = pgs.rgba.len().min(max_len);
             unsafe {
                 std::ptr::copy_nonoverlapping(pgs.rgba.as_ptr(), out_buf, copy_len);
             }
-            return copy_len as u32;
+            copy_len as u32
+        }) {
+            return copy_len;
         }
     }
     0
@@ -3634,7 +3695,7 @@ pub extern "C" fn copy_active_pgs_rgba(out_buf: *mut u8, max_len: usize) -> u32 
 #[no_mangle]
 pub extern "C" fn has_active_ass() -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        controller.get_active_ass_event().is_some()
+        controller.with_active_ass_event(|_, _| ()).is_some()
     } else {
         false
     }
@@ -3649,60 +3710,64 @@ pub extern "C" fn get_active_ass_info(
     max_spans: usize,
 ) -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some((event, script_info)) = controller.get_active_ass_event() {
-            if !out_info.is_null() {
-                let info = AssSubtitleInfo {
-                    alignment: event.alignment as u32,
-                    has_pos: if event.pos.is_some() { 1 } else { 0 },
-                    pos_x: event.pos.map(|p| p.0).unwrap_or(0.0),
-                    pos_y: event.pos.map(|p| p.1).unwrap_or(0.0),
-                    play_res_x: script_info.play_res_x as f32,
-                    play_res_y: script_info.play_res_y as f32,
-                    start_ms: event.start_ms,
-                    end_ms: event.end_ms,
-                    span_count: event.spans.len().min(max_spans) as u32,
-                };
-                unsafe {
-                    *out_info = info;
-                }
-            }
-
-            if !out_text.is_null() && max_text_len > 0 {
-                let bytes = event.text.as_bytes();
-                let copy_len = bytes.len().min(max_text_len - 1);
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_text as *mut u8, copy_len);
-                    *out_text.add(copy_len) = 0;
-                }
-            }
-
-            if !out_spans.is_null() && max_spans > 0 {
-                let count = event.spans.len().min(max_spans);
-                let mut current_offset: u32 = 0;
-                for i in 0..count {
-                    let span = &event.spans[i];
-                    let span_len = span.text.len() as u32;
-                    let ffi_span = AssSpanFfi {
-                        char_offset: current_offset,
-                        char_length: span_len,
-                        r: span.colour.r,
-                        g: span.colour.g,
-                        b: span.colour.b,
-                        a: span.colour.a,
-                        bold: if span.bold { 1 } else { 0 },
-                        italic: if span.italic { 1 } else { 0 },
-                        _reserved: 0,
-                        font_size: span.font_size,
+        return controller
+            .with_active_ass_event(|event, script_info| {
+                if !out_info.is_null() {
+                    let info = AssSubtitleInfo {
+                        alignment: event.alignment as u32,
+                        has_pos: if event.pos.is_some() { 1 } else { 0 },
+                        pos_x: event.pos.map(|p| p.0).unwrap_or(0.0),
+                        pos_y: event.pos.map(|p| p.1).unwrap_or(0.0),
+                        play_res_x: script_info.play_res_x as f32,
+                        play_res_y: script_info.play_res_y as f32,
+                        start_ms: event.start_ms,
+                        end_ms: event.end_ms,
+                        span_count: event.spans.len().min(max_spans) as u32,
                     };
                     unsafe {
-                        *out_spans.add(i) = ffi_span;
+                        *out_info = info;
                     }
-                    current_offset += span_len;
                 }
-            }
 
-            return true;
-        }
+                if !out_text.is_null() && max_text_len > 0 {
+                    let bytes = event.text.as_bytes();
+                    let copy_len = bytes.len().min(max_text_len - 1);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            out_text as *mut u8,
+                            copy_len,
+                        );
+                        *out_text.add(copy_len) = 0;
+                    }
+                }
+
+                if !out_spans.is_null() && max_spans > 0 {
+                    let count = event.spans.len().min(max_spans);
+                    let mut current_offset: u32 = 0;
+                    for i in 0..count {
+                        let span = &event.spans[i];
+                        let span_len = span.text.len() as u32;
+                        let ffi_span = AssSpanFfi {
+                            char_offset: current_offset,
+                            char_length: span_len,
+                            r: span.colour.r,
+                            g: span.colour.g,
+                            b: span.colour.b,
+                            a: span.colour.a,
+                            bold: if span.bold { 1 } else { 0 },
+                            italic: if span.italic { 1 } else { 0 },
+                            _reserved: 0,
+                            font_size: span.font_size,
+                        };
+                        unsafe {
+                            *out_spans.add(i) = ffi_span;
+                        }
+                        current_offset += span_len;
+                    }
+                }
+            })
+            .is_some();
     }
     false
 }
@@ -3817,4 +3882,112 @@ pub extern "C" fn download_get_stats(
 #[no_mangle]
 pub extern "C" fn download_set_playback_active(active: u32) {
     DOWNLOAD_MANAGER.set_playback_active(active != 0);
+}
+
+// ---------------------------------------------------------------------------
+// 3D .cube Color LUT
+// ---------------------------------------------------------------------------
+
+struct ActiveLutState {
+    size: u32,
+    data: Vec<u8>,
+}
+
+static ACTIVE_LUT: Lazy<RwLock<Option<ActiveLutState>>> = Lazy::new(|| RwLock::new(None));
+static LUT_GENERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[no_mangle]
+pub extern "C" fn load_video_lut_cube(data: *const u8, len: usize) -> i32 {
+    if data.is_null() || len == 0 {
+        return 0;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    match media_logic::lut::parse_cube_lut_bytes(slice) {
+        Ok(lut) => {
+            if let Ok(mut lock) = ACTIVE_LUT.write() {
+                *lock = Some(ActiveLutState {
+                    size: lut.size,
+                    data: lut.data,
+                });
+                LUT_GENERATION_COUNTER.fetch_add(1, Ordering::SeqCst);
+                1
+            } else {
+                0
+            }
+        }
+        Err(e) => {
+            log::warn!("load_video_lut_cube failed: {e}");
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn clear_video_lut() {
+    if let Ok(mut lock) = ACTIVE_LUT.write() {
+        if lock.is_some() {
+            *lock = None;
+            LUT_GENERATION_COUNTER.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn get_video_lut_generation() -> u64 {
+    LUT_GENERATION_COUNTER.load(Ordering::SeqCst)
+}
+
+#[no_mangle]
+pub extern "C" fn copy_video_lut_rgba8(
+    out_buf: *mut u8,
+    capacity: usize,
+    out_size: *mut u32,
+) -> i32 {
+    if out_size.is_null() {
+        return -1;
+    }
+    if let Ok(lock) = ACTIVE_LUT.read() {
+        match lock.as_ref() {
+            Some(lut) => {
+                unsafe {
+                    *out_size = lut.size;
+                }
+                let needed = lut.data.len();
+                if out_buf.is_null() {
+                    return needed as i32;
+                }
+                if capacity < needed {
+                    return -1;
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(lut.data.as_ptr(), out_buf, needed);
+                }
+                needed as i32
+            }
+            None => {
+                unsafe {
+                    *out_size = 0;
+                }
+                0
+            }
+        }
+    } else {
+        -1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Network connection timeout configuration
+// ---------------------------------------------------------------------------
+
+/// Configures the global network connection/request timeout in seconds.
+#[no_mangle]
+pub extern "C" fn set_network_connect_timeout_secs(secs: u32) {
+    protocols::set_connect_timeout_secs(secs as u64);
+}
+
+/// Returns the configured global network connection/request timeout in seconds.
+#[no_mangle]
+pub extern "C" fn get_network_connect_timeout_secs() -> u32 {
+    protocols::get_connect_timeout_secs() as u32
 }
