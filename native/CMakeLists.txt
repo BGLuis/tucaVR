@@ -92,9 +92,6 @@ if(VRPLAYER_GRAPHICS_API STREQUAL "VULKAN")
     # Stage 5: stereo/sphere shaders (SBS/OU/360/180) with CAS sharpening
     vrplayer_compile_shader(stereo.vert kStereoVertSpirv)
     vrplayer_compile_shader(stereo.frag kStereoFragSpirv)
-    # Stage 6: MSDF subtitle shaders (T9.3)
-    vrplayer_compile_shader(subtitle.vert kSubtitleVertSpirv)
-    vrplayer_compile_shader(subtitle.frag kSubtitleFragSpirv)
     # Phase 0.4 Section 6: advanced Cubemap and EAC projection shaders
     vrplayer_compile_shader(stereo_cubemap.vert kStereoCubemapVertSpirv)
     vrplayer_compile_shader(stereo_cubemap.frag kStereoCubemapFragSpirv)

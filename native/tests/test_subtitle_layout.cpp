@@ -131,53 +131,6 @@ static void TestAssOffsetsPos() {
     std::cout << "[PASS] TestAssOffsetsPos\n";
 }
 
-static void TestAssLineCursorX() {
-    float lineWidth = 100.0f;
-    float maxLineWidth = 200.0f;
-
-    // Alinhado à esquerda (\an 1, 4, 7)
-    float curLeft = ComputeAssLineCursorX(1, lineWidth, maxLineWidth);
-    assert(FloatNear(curLeft, -100.0f));
-
-    // Centralizado (\an 2, 5, 8)
-    float curCenter = ComputeAssLineCursorX(2, lineWidth, maxLineWidth);
-    assert(FloatNear(curCenter, -50.0f));
-
-    // Alinhado à direita (\an 3, 6, 9)
-    float curRight = ComputeAssLineCursorX(3, lineWidth, maxLineWidth);
-    assert(FloatNear(curRight, 0.0f)); // 200*0.5 - 100 = 0
-
-    std::cout << "[PASS] TestAssLineCursorX\n";
-}
-
-static void TestFindSpanForByteOffset() {
-    AssSpanFfi spans[2]{};
-    spans[0].char_offset = 0;
-    spans[0].char_length = 5;
-    spans[0].r = 255;
-    spans[0].g = 0;
-    spans[0].b = 0;
-    spans[0].a = 255;
-
-    spans[1].char_offset = 5;
-    spans[1].char_length = 6;
-    spans[1].r = 0;
-    spans[1].g = 255;
-    spans[1].b = 0;
-    spans[1].a = 255;
-
-    const AssSpanFfi *s0 = FindSpanForByteOffset(spans, 2, 2);
-    assert(s0 != nullptr && s0->r == 255 && s0->g == 0);
-
-    const AssSpanFfi *s1 = FindSpanForByteOffset(spans, 2, 7);
-    assert(s1 != nullptr && s1->r == 0 && s1->g == 255);
-
-    const AssSpanFfi *sOut = FindSpanForByteOffset(spans, 2, 20);
-    assert(sOut == nullptr);
-
-    std::cout << "[PASS] TestFindSpanForByteOffset\n";
-}
-
 static void TestTextSubtitleQuadBounds() {
     AssSubtitleInfo bottomCenter{};
     bottomCenter.alignment = 2;
@@ -224,8 +177,6 @@ int main() {
     TestPgsQuadBoundsSphere();
     TestAssOffsetsAlignment();
     TestAssOffsetsPos();
-    TestAssLineCursorX();
-    TestFindSpanForByteOffset();
     TestTextSubtitleQuadBounds();
     std::cout << "--- Todos os testes de subtitle_layout.h passaram com sucesso! ---\n";
     return 0;

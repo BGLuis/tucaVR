@@ -159,31 +159,4 @@ inline bool ComputeTextSubtitleQuadBounds(uint32_t texWidth, uint32_t texHeight,
     return true;
 }
 
-// Calcula o alinhamento horizontal inicial de cada linha de texto
-inline float ComputeAssLineCursorX(uint32_t alignment, float lineWidth, float maxLineWidth) {
-    uint32_t align = (alignment >= 1 && alignment <= 9) ? alignment : 2;
-    if (align == 1 || align == 4 || align == 7) {
-        // Alinhado à esquerda
-        return -maxLineWidth * 0.5f;
-    } else if (align == 3 || align == 6 || align == 9) {
-        // Alinhado à direita
-        return (maxLineWidth * 0.5f) - lineWidth;
-    } else {
-        // Centralizado
-        return -lineWidth * 0.5f;
-    }
-}
-
-// Encontra o span correspondente ao deslocamento de bytes no texto
-inline const AssSpanFfi *FindSpanForByteOffset(const AssSpanFfi *spans, uint32_t spanCount, uint32_t byteOffset) {
-    if (!spans || spanCount == 0)
-        return nullptr;
-    for (uint32_t i = 0; i < spanCount; ++i) {
-        if (byteOffset >= spans[i].char_offset && byteOffset < spans[i].char_offset + spans[i].char_length) {
-            return &spans[i];
-        }
-    }
-    return nullptr;
-}
-
 } // namespace vrplayer

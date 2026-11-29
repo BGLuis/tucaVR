@@ -6670,7 +6670,7 @@ static void DrawUiQuads(AppState& state, VkCommandBuffer cmd, const Mat4& proj, 
         CountDrawCall(state.feedbackVertexCount[kindIndex]);
     }
 
-    // Desenho de Legendas MSDF (T9.3)
+    // Subtitles: PGS bitmaps and Canvas-rasterized text/ASS
     DrawSubtitles(state, cmd, proj, view, headCenter);
 }
 
