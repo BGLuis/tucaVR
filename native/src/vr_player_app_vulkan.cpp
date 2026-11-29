@@ -1415,6 +1415,7 @@ struct AppState {
     bool textSubtitleReady = false;
     bool textSubtitleVisible = false;
     std::string requestedTextSubtitleKey = "";
+    std::string uploadedTextSubtitleKey = "";
     float subtitleScale = 1.0f;
     // Legendas PGS (Fase 0.3 T7.4)
     VkDescriptorPool pgsSubtitleDescriptorPool = VK_NULL_HANDLE;
@@ -6451,12 +6452,10 @@ static void UpdateSubtitlesForFrame(AppState& state) {
     }
 
     if (textLen == 0) {
-        if (!state.requestedTextSubtitleKey.empty() || state.textSubtitleVisible) {
-            state.requestedTextSubtitleKey.clear();
-            state.textSubtitleVisible = false;
-            state.lastSubtitleStartMs = 0;
-            g_textSubtitleSeq.fetch_add(1, std::memory_order_acq_rel);
-        }
+        // Only hide: a CONTROLLER try_lock miss in the bridge also reads as "no cue". Keeping the
+        // requested key, its pending raster and the uploaded texture lets the same cue show again
+        // on the next frame without another Kotlin round-trip.
+        state.textSubtitleVisible = false;
         return;
     }
 
@@ -6479,7 +6478,6 @@ static void UpdateSubtitlesForFrame(AppState& state) {
         state.currentAssPosY = assInfo.pos_y;
         state.currentAssPlayResX = assInfo.play_res_x;
         state.currentAssPlayResY = assInfo.play_res_y;
-        state.textSubtitleVisible = false;
 
         const uint64_t seq = g_textSubtitleSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
         RequestKotlinSubtitleRasterize(state, seq, subTextBuf, textLen, alignment,
@@ -6503,9 +6501,14 @@ static void UpdateSubtitlesForFrame(AppState& state) {
             !rgba.empty() && w > 0 && h > 0 && rgba.size() >= static_cast<size_t>(w) * h * 4) {
             EnsureTextSubtitleTexture(state, w, h);
             UpdateUiImageFromBytes(state, rgba.data(), w, h, state.textSubtitleImage);
-            state.textSubtitleVisible = true;
+            // A matching seq means the raster belongs to the currently requested key: every new
+            // request and every key reset bumps g_textSubtitleSeq.
+            state.uploadedTextSubtitleKey = state.requestedTextSubtitleKey;
         }
     }
+
+    state.textSubtitleVisible =
+        state.textSubtitleReady && state.uploadedTextSubtitleKey == state.requestedTextSubtitleKey;
 }
 
 static void DrawSubtitleQuad(AppState& state, VkCommandBuffer cmd, const Mat4& proj, const Mat4& view,
@@ -11602,6 +11605,7 @@ void DestroyAppResources(AppState& state) {
     }
     state.textSubtitleReady = false;
     state.textSubtitleVisible = false;
+    state.uploadedTextSubtitleKey.clear();
 
     // 5.1 Legendas PGS (Fase 0.3 T7.4)
     if (state.pgsSubtitleDescriptorPool != VK_NULL_HANDLE) {
