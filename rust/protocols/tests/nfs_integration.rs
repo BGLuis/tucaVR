@@ -10,7 +10,10 @@
 mod common;
 
 use common::sha256_hex;
-use protocols::nfs::{NfsFileSource, NfsTarget, list_directory, list_exports, scan_has_media};
+use media_logic::session::InterruptHandle;
+use protocols::nfs::{
+    NfsClient, NfsFileSource, NfsTarget, list_directory, list_exports, scan_has_media, scan_on,
+};
 use protocols::prefetch::PrefetchReader;
 use std::io::Read;
 
@@ -127,6 +130,88 @@ fn nfs_file_source_reads_a_file_spanning_many_reads_matching_sha256() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_media_in_the_dash_fixture() {
-    let result = scan_has_media(&target(), "dash").expect("scan_has_media falhou");
+    let result =
+        scan_has_media(&target(), "dash", InterruptHandle::new()).expect("scan_has_media falhou");
     assert!(result.has_media, "a pasta dash tem video.mp4");
+}
+
+/// `scan/` holds four folders, one of them nested: the walk resolves only `scan` itself from the
+/// export root and lists every subfolder through the handle READDIRPLUS returned with it.
+#[test]
+#[ignore]
+fn a_scan_resolves_only_its_start_folder_from_the_export_root() {
+    let t = target();
+    let (mut client, root) = NfsClient::open_export(
+        &t.host,
+        t.port,
+        &t.export_path,
+        std::time::Duration::from_secs(10),
+    )
+    .expect("open_export falhou");
+    let result = scan_on(&mut client, &root, "scan", InterruptHandle::new());
+    assert!(result.has_media, "scan/with-media tem midia");
+    assert_eq!(client.lookup_count(), 1, "so o LOOKUP de `scan`");
+}
+
+/// Thumbnail probes reuse the mount a listing left in the pool (no new rpcbind query, MOUNT or
+/// connect), read the right bytes, and still work after the server dropped every connection (the
+/// stale client fails the NULL ping and is replaced).
+#[test]
+#[ignore]
+fn a_probe_reuses_the_pooled_mount_and_reconnects_after_a_drop() {
+    let direct = target();
+    let proxy = common::TcpProxy::start(&direct.host, direct.port);
+    let proxied = NfsTarget {
+        host: "127.0.0.1".to_string(),
+        port: proxy.port(),
+        ..direct
+    };
+    let read_all = |source: NfsFileSource| {
+        let mut data = Vec::new();
+        PrefetchReader::without_read_ahead(source, 256 * 1024)
+            .read_to_end(&mut data)
+            .expect("leitura do probe falhou");
+        sha256_hex(&data)
+    };
+
+    list_directory(&proxied, "").expect("listagem falhou");
+    for _ in 0..3 {
+        let source = NfsFileSource::open_for_probe(&proxied).expect("probe falhou");
+        assert_eq!(read_all(source), expected_sha256());
+    }
+    assert_eq!(
+        proxy.connections(),
+        1,
+        "listagem e probes na mesma conexao NFS"
+    );
+
+    proxy.drop_connections();
+    let source =
+        NfsFileSource::open_for_probe(&proxied).expect("probe apos queda deveria reconectar");
+    assert_eq!(read_all(source), expected_sha256());
+    assert_eq!(proxy.connections(), 2);
+}
+
+/// Deleting a server drops its pooled mounts: the next listing has to connect again.
+#[test]
+#[ignore]
+fn close_pooled_sessions_forces_a_new_connection() {
+    let direct = target();
+    let proxy = common::TcpProxy::start(&direct.host, direct.port);
+    let proxied = NfsTarget {
+        host: "127.0.0.1".to_string(),
+        port: proxy.port(),
+        ..direct
+    };
+
+    list_directory(&proxied, "").expect("primeira listagem falhou");
+    list_directory(&proxied, "").expect("segunda listagem falhou");
+    assert_eq!(
+        proxy.connections(),
+        1,
+        "a segunda listagem reusa o mount do pool"
+    );
+    protocols::nfs::close_pooled_sessions(&proxied.host, proxied.port);
+    list_directory(&proxied, "").expect("listagem apos fechar falhou");
+    assert_eq!(proxy.connections(), 2);
 }

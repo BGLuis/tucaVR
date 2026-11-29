@@ -10,9 +10,11 @@ pub mod uri;
 
 pub use uri::{WebdavTarget, is_webdav_uri, redact};
 
-use crate::chunking::split_range;
+use crate::chunking::{fetch_concurrently, split_range};
+use crate::folder_scan::{FolderWalk, ScanResult, WalkEntry};
 use crate::prefetch::RangeSource;
 use crate::xml_text;
+use media_logic::session::InterruptHandle;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use std::io;
@@ -42,18 +44,15 @@ pub struct WebdavDirEntry {
     pub mtime: i64,
 }
 
-/// Cria um cliente HTTP `reqwest::blocking::Client` com as configurações do `WebdavTarget`.
-pub fn create_client(target: &WebdavTarget) -> Result<reqwest::blocking::Client, String> {
-    let mut builder = crate::http::client_builder()
-        .user_agent("VRMultimediaPlayer/0.1")
-        .connect_timeout(crate::connect_timeout())
-        .timeout(crate::http::request_timeout());
-
-    if target.accept_invalid_certs {
-        builder = builder.tls_danger_accept_invalid_certs(true);
+fn client_role(target: &WebdavTarget) -> crate::http::ClientRole {
+    crate::http::ClientRole::Webdav {
+        accept_invalid_certs: target.accept_invalid_certs,
     }
+}
 
-    builder.build().map_err(|e| e.to_string())
+/// The shared client for `target`'s TLS settings (see `crate::http::shared_client`).
+pub fn create_client(target: &WebdavTarget) -> Result<reqwest::blocking::Client, String> {
+    crate::http::shared_client(client_role(target))
 }
 
 fn local_name(qname: &[u8]) -> &[u8] {
@@ -272,51 +271,37 @@ fn list_directory_with_client(
     parse_multistatus_xml(reader, &url)
 }
 
-/// Varredura recursiva "esta pasta tem alguma midia reproduzivel?" -- ver
-/// `crate::folder_scan`. Reusa o MESMO cliente HTTP (pool de conexoes
-/// keep-alive) pra todas as subpastas visitadas, pilha explicita, sem
-/// limite de profundidade fixo, para no primeiro arquivo de midia ou no
-/// deadline de seguranca.
+/// Breadth-first walk "does this folder hold any playable media?" (see `crate::folder_scan`),
+/// reusing one HTTP client (and its keep-alive pool) for every folder it lists.
 pub fn scan_has_media(
     target: &WebdavTarget,
     dir_path: &str,
-) -> Result<crate::folder_scan::ScanResult, String> {
+    cancel: InterruptHandle,
+) -> Result<ScanResult, String> {
     let client = create_client(target)?;
-    let deadline = crate::folder_scan::deadline_from_now();
-
-    let mut stack = vec![dir_path.to_string()];
-    let mut result = crate::folder_scan::ScanResult::exhausted_empty();
-
-    while let Some(current) = stack.pop() {
-        if std::time::Instant::now() > deadline {
-            result = crate::folder_scan::ScanResult::timed_out_assume_has_media();
-            break;
-        }
-        let entries = match list_directory_with_client(&client, target, &current) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let mut found = false;
-        for e in &entries {
-            if e.is_dir {
-                let child = if current.is_empty() {
-                    e.name.clone()
-                } else {
-                    format!("{}/{}", current.trim_end_matches('/'), e.name)
-                };
-                stack.push(child);
-            } else if crate::folder_scan::is_media_filename(&e.name) {
-                found = true;
-                break;
-            }
-        }
-        if found {
-            result = crate::folder_scan::ScanResult::found();
-            break;
-        }
-    }
-
-    Ok(result)
+    Ok(
+        FolderWalk::new(dir_path.to_string(), cancel).run_blocking(|current: &String| {
+            let entries = list_directory_with_client(&client, target, current)?;
+            Ok::<_, String>(
+                entries
+                    .into_iter()
+                    .map(|e| {
+                        if e.is_dir {
+                            WalkEntry::Dir(if current.is_empty() {
+                                e.name
+                            } else {
+                                format!("{}/{}", current.trim_end_matches('/'), e.name)
+                            })
+                        } else if crate::folder_scan::is_media_filename(&e.name) {
+                            WalkEntry::Media
+                        } else {
+                            WalkEntry::Other
+                        }
+                    })
+                    .collect(),
+            )
+        }),
+    )
 }
 
 fn parse_content_range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -388,8 +373,17 @@ pub struct WebdavFileSource {
 }
 
 impl WebdavFileSource {
+    /// Playback source on a client of its own (see `crate::http::shared_client`).
     pub fn open(target: &WebdavTarget) -> Result<Self, String> {
-        let client = create_client(target)?;
+        Self::open_on(target, crate::http::dedicated_client(client_role(target))?)
+    }
+
+    /// Like `open`, on the shared client: for thumbnail and metadata probes.
+    pub fn open_for_probe(target: &WebdavTarget) -> Result<Self, String> {
+        Self::open_on(target, create_client(target)?)
+    }
+
+    fn open_on(target: &WebdavTarget, client: reqwest::blocking::Client) -> Result<Self, String> {
         let url = target.file_url();
         let len = probe_file(&client, &url, target)?;
 
@@ -446,28 +440,15 @@ impl RangeSource for WebdavFileSource {
 
         let mut total = 0usize;
         'batches: for batch in chunks.chunks(WEBDAV_MAX_CONCURRENT_CHUNKS) {
-            let mut results: Vec<io::Result<Vec<u8>>> = Vec::with_capacity(batch.len());
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|&(chunk_offset, chunk_len)| {
-                        let client = self.client.clone();
-                        let url = self.url.clone();
-                        let user = self.username.clone();
-                        let pass = self.password.clone();
-                        scope.spawn(move || {
-                            fetch_webdav_range(&client, &url, &user, &pass, chunk_offset, chunk_len)
-                        })
-                    })
-                    .collect();
-
-                for handle in handles {
-                    results.push(handle.join().unwrap_or_else(|_| {
-                        Err(io::Error::other(
-                            "thread de leitura WebDAV entrou em pânico",
-                        ))
-                    }));
-                }
+            let results = fetch_concurrently(batch, |chunk_offset, chunk_len| {
+                fetch_webdav_range(
+                    &self.client,
+                    &self.url,
+                    &self.username,
+                    &self.password,
+                    chunk_offset,
+                    chunk_len,
+                )
             });
 
             for (idx, result) in results.into_iter().enumerate() {

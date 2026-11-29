@@ -57,10 +57,7 @@ pub enum HlsPlaylist {
 
 /// Faz o download da playlist Master HLS e extrai as variantes.
 pub fn fetch_and_probe_variants(url: &str) -> Result<Vec<HlsVariant>, String> {
-    let client = crate::http::client_builder()
-        .connect_timeout(crate::connect_timeout())
-        .timeout(crate::http::request_timeout())
-        .build()
+    let client = crate::http::shared_client(crate::http::ClientRole::HlsManifest)
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let resp = client

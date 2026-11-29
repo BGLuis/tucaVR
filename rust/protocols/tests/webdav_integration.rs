@@ -11,6 +11,7 @@
 mod common;
 
 use common::sha256_hex;
+use media_logic::session::InterruptHandle;
 use protocols::prefetch::RangeSource;
 use protocols::webdav::{
     WebdavFileSource, WebdavTarget, create_client, list_directory, scan_has_media,
@@ -69,8 +70,8 @@ fn list_directory_finds_test_file_on_real_server() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_no_media_for_fixture_with_only_a_non_media_file() {
-    let result =
-        scan_has_media(&target(""), "").expect("scan_has_media falhou contra o servidor real");
+    let result = scan_has_media(&target(""), "", InterruptHandle::new())
+        .expect("scan_has_media falhou contra o servidor real");
     assert!(!result.has_media);
     assert!(result.completed_fully);
 }

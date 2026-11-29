@@ -565,6 +565,8 @@ class NetworkHomeScreen(
                                     when (server.protocol) {
                                         ServerProtocol.SMB -> activity.nativeSmbClosePooledSessions(server.host, server.port)
                                         ServerProtocol.SFTP -> activity.nativeSftpClosePooledSessions(server.host, server.port)
+                                        ServerProtocol.FTP -> activity.nativeFtpClosePooledSessions(server.host, server.port)
+                                        ServerProtocol.NFS -> activity.nativeNfsClosePooledSessions(server.host, server.port)
                                         else -> Unit
                                     }
                                     withContext(Dispatchers.Main) { onChanged() }

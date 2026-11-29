@@ -30,6 +30,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -706,16 +707,19 @@ class NetworkWebdavScreen(
                                     // ignore
                                 }
                             }
-                            activity.nativeWebdavScanFolderHasMedia(
-                                server.host,
-                                server.port,
-                                server.path,
-                                entry.path,
-                                server.username,
-                                password,
-                                useHttps,
-                                acceptInvalidCerts,
-                            )
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeWebdavScanFolderHasMedia(
+                                    server.host,
+                                    server.port,
+                                    server.path,
+                                    entry.path,
+                                    server.username,
+                                    password,
+                                    useHttps,
+                                    acceptInvalidCerts,
+                                    cancelToken,
+                                )
+                            }
                         }
                     },
                 ),

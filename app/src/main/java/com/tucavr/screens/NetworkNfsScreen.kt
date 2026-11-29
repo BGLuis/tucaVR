@@ -27,6 +27,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -496,7 +497,11 @@ class NetworkNfsScreen(
                     sourceKind = "nfs",
                     folderKeyFor = { entry -> CacheKeys.forFolder("nfs", server.host, server.port, server.path, entry.path) },
                     scanFnFor = { entry ->
-                        { activity.nativeNfsScanFolderHasMedia(server.host, server.port, server.path, entry.path, 3) }
+                        {
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeNfsScanFolderHasMedia(server.host, server.port, server.path, entry.path, 3, cancelToken)
+                            }
+                        }
                     },
                 ),
             onStateChange = { state ->

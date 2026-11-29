@@ -1463,12 +1463,43 @@ pub extern "C" fn smb_list_directory(
     }
 }
 
+// A JNI scan cannot see its coroutine being cancelled; Kotlin forwards the cancellation through
+// `cancel_folder_scan` with the token it passed to the scan.
+static FOLDER_SCAN_CANCELS: std::sync::LazyLock<media_logic::cancel_registry::CancelRegistry> =
+    std::sync::LazyLock::new(|| {
+        media_logic::cancel_registry::CancelRegistry::new(std::time::Duration::from_secs(60))
+    });
+
+fn folder_scan_to_wire(
+    cancel_token: u64,
+    scan: impl FnOnce(
+        media_logic::session::InterruptHandle,
+    ) -> Result<protocols::folder_scan::ScanResult, String>,
+) -> *mut std::os::raw::c_char {
+    let guard = FOLDER_SCAN_CANCELS.register(cancel_token);
+    match scan(guard.handle().clone()) {
+        Ok(result) => string_to_c_char(format!(
+            "{}\t{}",
+            result.has_media as i32, result.completed_fully as i32
+        )),
+        Err(e) => error_to_c_char(e),
+    }
+}
+
+/// Stops the `*_scan_folder_has_media` call running under `cancel_token`, or the next one to
+/// start with it. Token `0` is never cancelled.
+#[no_mangle]
+pub extern "C" fn cancel_folder_scan(cancel_token: u64) {
+    FOLDER_SCAN_CANCELS.cancel(cancel_token);
+}
+
 /// Poda de pastas vazias (rede) — varredura recursiva "esta pasta tem alguma midia
 /// reproduzivel?" (ver `protocols::smb::scan_has_media`/`protocols::folder_scan`), UMA
 /// conexao para toda a subarvore, sem limite de profundidade fixo, com deadline de
 /// seguranca de 10s. Chamada BLOQUEANTE (pode levar ate o deadline inteiro numa
 /// arvore vazia grande) — Kotlin SEMPRE de `Dispatchers.IO`, nunca da UI thread.
 /// Retorna `"{0|1}\t{0|1}"` (has_media\tcompleted_fully) ou `"ERROR:<CODE>:<mensagem>"`.
+/// `cancel_token` (0 = none) lets `cancel_folder_scan` stop it between listings.
 #[no_mangle]
 pub extern "C" fn smb_scan_folder_has_media(
     host: *const std::os::raw::c_char,
@@ -1478,6 +1509,7 @@ pub extern "C" fn smb_scan_folder_has_media(
     domain: *const std::os::raw::c_char,
     share: *const std::os::raw::c_char,
     path: *const std::os::raw::c_char,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
@@ -1503,13 +1535,9 @@ pub extern "C" fn smb_scan_folder_has_media(
     };
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
-    match protocols::smb::scan_has_media(&target, &path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => error_to_c_char(e),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::smb::scan_has_media(&target, &path, cancel)
+    })
 }
 
 /// T6.4: inicia playback de um arquivo via FTP. Mesma logica de
@@ -1640,6 +1668,7 @@ pub extern "C" fn ftp_scan_folder_has_media(
     username: *const std::os::raw::c_char,
     password: *const std::os::raw::c_char,
     path: *const std::os::raw::c_char,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
@@ -1658,13 +1687,9 @@ pub extern "C" fn ftp_scan_folder_has_media(
     };
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
-    match protocols::ftp::scan_has_media(&target, &path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => error_to_c_char(e),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::ftp::scan_has_media(&target, &path, cancel)
+    })
 }
 
 /// T6.4: inicia playback de um arquivo via SFTP. Mesma logica de
@@ -1819,6 +1844,7 @@ pub extern "C" fn sftp_scan_folder_has_media(
     private_key: *const std::os::raw::c_char,
     expected_fingerprint: *const std::os::raw::c_char,
     path: *const std::os::raw::c_char,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
@@ -1844,13 +1870,9 @@ pub extern "C" fn sftp_scan_folder_has_media(
     }
     let path = unsafe { cstr_to_string(path).unwrap_or_default() };
 
-    match protocols::sftp::scan_has_media(&target, &path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => error_to_c_char(e),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::sftp::scan_has_media(&target, &path, cancel)
+    })
 }
 
 /// T6.2 / #57: Consulta o fingerprint SHA-256 da host key do servidor SFTP (TOFU) sem autenticar.
@@ -1870,7 +1892,7 @@ pub extern "C" fn sftp_probe_host_key(
     }
 }
 
-/// Drops the pooled SMB/SFTP sessions of a server (called when the user removes it).
+/// Drops the pooled SMB/SFTP/FTP/NFS sessions of a server (called when the user removes it).
 /// Does not block: the sessions are closed in the background.
 #[no_mangle]
 pub extern "C" fn smb_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
@@ -1883,6 +1905,20 @@ pub extern "C" fn smb_close_pooled_sessions(host: *const std::os::raw::c_char, p
 pub extern "C" fn sftp_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
     if let Some(host) = unsafe { cstr_to_string(host) } {
         protocols::sftp::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ftp_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
+    if let Some(host) = unsafe { cstr_to_string(host) } {
+        protocols::ftp::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nfs_close_pooled_sessions(host: *const std::os::raw::c_char, port: i32) {
+    if let Some(host) = unsafe { cstr_to_string(host) } {
+        protocols::nfs::close_pooled_sessions(&host, port.clamp(1, u16::MAX as i32) as u16);
     }
 }
 
@@ -2012,6 +2048,7 @@ pub extern "C" fn nfs_scan_folder_has_media(
     export_path: *const std::os::raw::c_char,
     dir_path: *const std::os::raw::c_char,
     version: i32,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
@@ -2032,13 +2069,9 @@ pub extern "C" fn nfs_scan_folder_has_media(
     };
     let dir_path = unsafe { cstr_to_string(dir_path).unwrap_or_default() };
 
-    match protocols::nfs::scan_has_media(&target, &dir_path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => error_to_c_char(e),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::nfs::scan_has_media(&target, &dir_path, cancel)
+    })
 }
 
 /// T5.2/T5.4: Lista exports disponíveis num servidor NFS. Chamada BLOQUEANTE.
@@ -2204,6 +2237,7 @@ pub extern "C" fn webdav_scan_folder_has_media(
     password: *const std::os::raw::c_char,
     use_https: i32,
     accept_invalid_certs: i32,
+    cancel_token: u64,
 ) -> *mut std::os::raw::c_char {
     let target = unsafe {
         let host = match cstr_to_string(host) {
@@ -2229,13 +2263,9 @@ pub extern "C" fn webdav_scan_folder_has_media(
     };
     let dir_path = unsafe { cstr_to_string(dir_path).unwrap_or_default() };
 
-    match protocols::webdav::scan_has_media(&target, &dir_path) {
-        Ok(result) => string_to_c_char(format!(
-            "{}\t{}",
-            result.has_media as i32, result.completed_fully as i32
-        )),
-        Err(e) => error_to_c_char(e),
-    }
+    folder_scan_to_wire(cancel_token, |cancel| {
+        protocols::webdav::scan_has_media(&target, &dir_path, cancel)
+    })
 }
 
 /// T10.1: Varredura de servidores na rede local (mDNS + SSDP). Chamada BLOQUEANTE.
@@ -2959,7 +2989,8 @@ pub extern "C" fn thumbnail_session_metadata(handle: u64) -> *mut std::os::raw::
     }
 }
 
-/// Decodes one RGBA frame (`max_width * max_height * 4` bytes) from an open session, consuming it.
+/// Decodes one RGBA frame (`max_width * max_height * 4` bytes) from an open session. The session stays
+/// open (its metadata may now carry a visually detected stereo layout) until `thumbnail_session_close`.
 /// BLOCKING. Null on any failure; free the buffer with `free_rust_thumbnail_buffer`.
 #[no_mangle]
 pub extern "C" fn thumbnail_session_decode(

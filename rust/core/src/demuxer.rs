@@ -147,9 +147,10 @@ impl Demuxer {
     }
 
     /// Como `new()`, para quem le so o cabecalho e um ou poucos quadros (miniatura, metadados): as
-    /// fontes remotas usam blocos pequenos e nao buscam nada que nao seja lido.
-    pub fn open_probe(path: &str) -> Result<Self, String> {
-        Self::open_with(path, None, FetchProfile::Probe, None)
+    /// fontes remotas usam blocos pequenos e nao buscam nada que nao seja lido. `interrupt` aborts
+    /// the container probe and every later read; the connection setup itself is not interruptible.
+    pub fn open_probe(path: &str, interrupt: Option<InterruptHandle>) -> Result<Self, String> {
+        Self::open_with(path, None, FetchProfile::Probe, interrupt)
     }
 
     fn open_with(
@@ -164,7 +165,7 @@ impl Demuxer {
         let mut network_stats = None;
 
         let ictx = if let Some(target) = protocols::smb::SmbTarget::from_internal(path) {
-            let shared = Self::smb_source(path, &target, cache)?;
+            let shared = Self::smb_source(path, &target, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -177,7 +178,10 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::ftp::FtpTarget::from_internal(path) {
-            let source = protocols::ftp::FtpFileSource::open(&target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::ftp::FtpFileSource::open(&target)?,
+                FetchProfile::Probe => protocols::ftp::FtpFileSource::open_for_probe(&target)?,
+            };
             let reader = profile.reader(source);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -190,7 +194,7 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::sftp::SftpTarget::from_internal(path) {
-            let shared = Self::sftp_source(path, &target, cache)?;
+            let shared = Self::sftp_source(path, &target, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -203,7 +207,10 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::nfs::NfsTarget::from_internal(path) {
-            let source = protocols::nfs::NfsFileSource::open(&target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::nfs::NfsFileSource::open(&target)?,
+                FetchProfile::Probe => protocols::nfs::NfsFileSource::open_for_probe(&target)?,
+            };
             let reader = profile.reader(source);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -216,7 +223,7 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if let Some(target) = protocols::webdav::WebdavTarget::from_internal(path) {
-            let shared = Self::webdav_source(path, &target, cache)?;
+            let shared = Self::webdav_source(path, &target, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -251,7 +258,7 @@ impl Demuxer {
             )
             .map_err(|e| e.to_string())?
         } else if path.starts_with("https://") {
-            let shared = Self::https_source(path, cache)?;
+            let shared = Self::https_source(path, cache, profile)?;
             let reader = profile.reader(shared);
             network_stats = Some(reader.stats());
             let stream_io = StreamIo::from_read_seek(reader).map_err(|e| e.to_string())?;
@@ -334,9 +341,13 @@ impl Demuxer {
         path: &str,
         target: &protocols::sftp::SftpTarget,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::sftp::SftpFileSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::sftp::SftpFileSource::open(target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::sftp::SftpFileSource::open(target)?,
+                FetchProfile::Probe => protocols::sftp::SftpFileSource::open_for_probe(target)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Sftp(cached_path, conn) = cache {
@@ -355,9 +366,13 @@ impl Demuxer {
         path: &str,
         target: &protocols::smb::SmbTarget,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::smb::SmbFileSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::smb::SmbFileSource::open(target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::smb::SmbFileSource::open(target)?,
+                FetchProfile::Probe => protocols::smb::SmbFileSource::open_for_probe(target)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Smb(cached_path, conn) = cache {
@@ -375,9 +390,13 @@ impl Demuxer {
     fn https_source(
         path: &str,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::http::HttpsRangeSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::http::HttpsRangeSource::new(path)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::http::HttpsRangeSource::new(path)?,
+                FetchProfile::Probe => protocols::http::HttpsRangeSource::new_for_probe(path)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Https(cached_path, conn) = cache {
@@ -395,9 +414,13 @@ impl Demuxer {
         path: &str,
         target: &protocols::webdav::WebdavTarget,
         cache: Option<&mut ConnectionCache>,
+        profile: FetchProfile,
     ) -> Result<SharedRangeSource<protocols::webdav::WebdavFileSource>, String> {
         let Some(cache) = cache else {
-            let source = protocols::webdav::WebdavFileSource::open(target)?;
+            let source = match profile {
+                FetchProfile::Playback => protocols::webdav::WebdavFileSource::open(target)?,
+                FetchProfile::Probe => protocols::webdav::WebdavFileSource::open_for_probe(target)?,
+            };
             return Ok(SharedRangeSource::new(Arc::new(Mutex::new(source))));
         };
         if let ConnectionCache::Webdav(cached_path, conn) = cache {

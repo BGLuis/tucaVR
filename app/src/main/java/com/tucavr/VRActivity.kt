@@ -2466,6 +2466,7 @@ class VRActivity : NativeActivity() {
         domain: String,
         share: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T7.1: probe HEAD-based de URL HTTP(S) (bloqueante, mesma ressalva acima).
@@ -2499,6 +2500,7 @@ class VRActivity : NativeActivity() {
         username: String,
         password: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T6.4: playback SFTP. `privateKey`: conteudo PEM da chave privada (nao
@@ -2535,6 +2537,7 @@ class VRActivity : NativeActivity() {
         privateKey: String,
         expectedFingerprint: String,
         path: String,
+        cancelToken: Long,
     ): String
 
     // T6.2 / #57: Consulta host key SFTP para confirmacao TOFU sem autenticar.
@@ -2543,13 +2546,23 @@ class VRActivity : NativeActivity() {
         port: Int,
     ): String
 
-    // Drops the pooled SMB/SFTP sessions of a removed server (does not block).
+    // Drops the pooled SMB/SFTP/FTP/NFS sessions of a removed server (does not block).
     external fun nativeSmbClosePooledSessions(
         host: String,
         port: Int,
     )
 
     external fun nativeSftpClosePooledSessions(
+        host: String,
+        port: Int,
+    )
+
+    external fun nativeFtpClosePooledSessions(
+        host: String,
+        port: Int,
+    )
+
+    external fun nativeNfsClosePooledSessions(
         host: String,
         port: Int,
     )
@@ -2580,6 +2593,7 @@ class VRActivity : NativeActivity() {
         exportPath: String,
         dirPath: String,
         version: Int,
+        cancelToken: Long,
     ): String
 
     // T5.2/T5.4: listagem de exports NFS (bloqueante — SEMPRE de Dispatchers.IO).
@@ -2623,6 +2637,7 @@ class VRActivity : NativeActivity() {
         password: String,
         useHttps: Boolean,
         acceptInvalidCerts: Boolean,
+        cancelToken: Long,
     ): String
 
     // T10.1: Varredura de servidores na rede local (bloqueante — SEMPRE de Dispatchers.IO).
@@ -2648,7 +2663,8 @@ class VRActivity : NativeActivity() {
 
     // Network thumbnails: open the remote file once (handle, 0 on failure), then read the metadata
     // wire string and decode one RGBA frame from that same session. Blocking, Dispatchers.IO only.
-    // The handle must always be released with nativeThumbnailSessionClose (decode also consumes it).
+    // The handle must always be released with nativeThumbnailSessionClose; after a decode its metadata
+    // may carry the stereo layout the decoded frame revealed.
     external fun nativeSmbThumbnailOpen(
         host: String,
         port: Int,
@@ -2713,6 +2729,9 @@ class VRActivity : NativeActivity() {
 
     // Cancela a geração de um thumbnail em andamento associada ao cancelToken
     external fun nativeCancelThumbnailGeneration(cancelToken: Long)
+
+    // Stops the *ScanFolderHasMedia call running with cancelToken (see NativeCancellation).
+    external fun nativeCancelFolderScan(cancelToken: Long)
 
     // Preview de arrasto no seekbar (T-seek-ux): mesma logica das duas
     // funcoes acima, so que devolve N frames concatenados (um a cada
