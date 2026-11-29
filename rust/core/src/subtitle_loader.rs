@@ -74,6 +74,10 @@ enum EmbeddedKind {
 /// Decoding subtitle packets from the single playback demuxer avoids opening a second
 /// network connection or linearly scanning the whole file, and delivers cues at the
 /// current playback timestamp immediately after resume or seek.
+///
+/// Only packets from the keyframe a seek or resume lands on onwards are decoded, so a
+/// cue whose packet precedes that keyframe (one already on screen at the target time)
+/// is not shown; display resumes with the next cue.
 pub struct InlineSubtitleDecoder {
     stream_index: usize,
     codec_name: &'static str,
