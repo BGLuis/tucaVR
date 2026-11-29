@@ -30,6 +30,7 @@ import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
 import com.tucavr.filebrowser.MediaTypeFilter
+import com.tucavr.filebrowser.NativeCancellation
 import com.tucavr.filebrowser.NetworkDirectoryLoader
 import com.tucavr.filebrowser.NetworkDirectoryState
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
@@ -514,7 +515,18 @@ class NetworkFtpScreen(
                     sourceKind = "ftp",
                     folderKeyFor = { entry -> CacheKeys.forFolder("ftp", server.host, server.port, null, entry.path) },
                     scanFnFor = { entry ->
-                        { activity.nativeFtpScanFolderHasMedia(server.host, server.port, server.username, server.password, entry.path) }
+                        {
+                            NativeCancellation.run(activity::nativeCancelFolderScan) { cancelToken ->
+                                activity.nativeFtpScanFolderHasMedia(
+                                    server.host,
+                                    server.port,
+                                    server.username,
+                                    server.password,
+                                    entry.path,
+                                    cancelToken,
+                                )
+                            }
+                        }
                     },
                 ),
             onStateChange = { state ->

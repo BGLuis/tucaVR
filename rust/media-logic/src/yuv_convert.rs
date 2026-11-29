@@ -149,6 +149,38 @@ mod tests {
         );
     }
 
+    // The hardware thumbnail of a side-by-side video passes the left-eye width as `src_width`
+    // over the full frame's planes and stride: only the left half may show up in the result.
+    #[test]
+    fn a_cropped_source_width_samples_only_the_left_half_of_the_planes() {
+        let (width, height) = (8u32, 4u32);
+        let mut y = vec![16u8; (width * height) as usize];
+        for row in 0..height as usize {
+            for col in (width / 2) as usize..width as usize {
+                y[row * width as usize + col] = 235;
+            }
+        }
+        let (_, u, v) = solid_planar(0, 128, 128, width, height);
+        let planes = YuvPlanes {
+            y: &y,
+            y_stride: width as usize,
+            u: &u,
+            u_stride: (width / 2) as usize,
+            v: &v,
+            v_stride: (width / 2) as usize,
+        };
+
+        let left_eye =
+            yuv420_to_rgba_scaled(&planes, YuvLayout::Planar, width / 2, height, 4, 2).unwrap();
+        assert!(
+            left_eye.as_chunks::<4>().0.iter().all(|px| px[0] < 40),
+            "{left_eye:?}"
+        );
+
+        let full = yuv420_to_rgba_scaled(&planes, YuvLayout::Planar, width, height, 4, 2).unwrap();
+        assert!(full.as_chunks::<4>().0.iter().any(|px| px[0] > 200));
+    }
+
     #[test]
     fn solid_white_frame_converts_to_near_white_rgb() {
         let (y, u, v) = solid_planar(235, 128, 128, 4, 4);

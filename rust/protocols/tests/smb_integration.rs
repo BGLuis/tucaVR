@@ -10,6 +10,7 @@
 mod common;
 
 use common::{TcpProxy, sha256_hex};
+use media_logic::session::InterruptHandle;
 use protocols::prefetch::PrefetchReader;
 use protocols::smb::{
     SmbFileSource, SmbTarget, close_pooled_sessions, list_directory, list_shares, scan_has_media,
@@ -94,7 +95,7 @@ fn list_directory_finds_test_file() {
 #[test]
 #[ignore]
 fn scan_has_media_reports_no_media_for_fixture_with_only_a_non_media_file() {
-    let result = scan_has_media(&auth_target(), "scan/empty-a")
+    let result = scan_has_media(&auth_target(), "scan/empty-a", InterruptHandle::new())
         .expect("scan_has_media falhou contra o servidor real");
     assert!(!result.has_media);
     assert!(result.completed_fully);
@@ -124,7 +125,8 @@ fn listing_root_and_scanning_three_folders_authenticates_once() {
 
     list_directory(&target, "").expect("list_directory da raiz falhou");
     for folder in ["empty-a", "empty-b", "empty-c"] {
-        let result = scan_has_media(&target, &format!("scan/{folder}")).expect("scan falhou");
+        let result = scan_has_media(&target, &format!("scan/{folder}"), InterruptHandle::new())
+            .expect("scan falhou");
         assert!(!result.has_media && result.completed_fully, "{folder}");
     }
 
@@ -160,8 +162,8 @@ fn scan_has_media_does_not_report_empty_when_the_pooled_connection_is_dropped() 
 
     list_directory(&target, "").expect("primeira listagem falhou");
     proxy.drop_connections();
-    let result =
-        scan_has_media(&target, "scan/with-media").expect("scan apos queda deveria reconectar");
+    let result = scan_has_media(&target, "scan/with-media", InterruptHandle::new())
+        .expect("scan apos queda deveria reconectar");
 
     assert!(result.has_media, "a pasta tem clip.mp4");
     assert!(result.completed_fully);
@@ -236,4 +238,37 @@ fn smb_file_source_reads_full_file_matching_sha256_guest() {
         .expect("leitura via PrefetchReader falhou");
 
     assert_eq!(sha256_hex(&buf), expected_sha256());
+}
+
+/// Thumbnail probes reuse the session a listing left in the pool (one TCP connection, one NTLM
+/// round), read the right bytes, and still work after the server dropped every connection.
+#[test]
+#[ignore]
+fn a_probe_reuses_the_pooled_session_and_reconnects_after_a_drop() {
+    let proxy = proxy_to_server();
+    let target = proxied_target(&proxy);
+    let file = SmbTarget {
+        path: test_file_name(),
+        ..target.clone()
+    };
+    let read_all = |source: SmbFileSource| {
+        let mut data = Vec::new();
+        PrefetchReader::without_read_ahead(source, 256 * 1024)
+            .read_to_end(&mut data)
+            .expect("leitura do probe falhou");
+        sha256_hex(&data)
+    };
+
+    list_directory(&target, "").expect("listagem falhou");
+    for _ in 0..3 {
+        let source = SmbFileSource::open_for_probe(&file).expect("probe falhou");
+        assert_eq!(read_all(source), expected_sha256());
+    }
+    assert_eq!(proxy.connections(), 1, "listagem e probes na mesma sessao");
+
+    proxy.drop_connections();
+    let source = SmbFileSource::open_for_probe(&file).expect("probe apos queda deveria reconectar");
+    assert_eq!(read_all(source), expected_sha256());
+    assert_eq!(proxy.connections(), 2);
+    close_pooled_sessions(&target.host, target.port);
 }

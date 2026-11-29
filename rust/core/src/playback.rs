@@ -201,6 +201,32 @@ struct PlaybackSession {
     video_thread: Option<thread::JoinHandle<()>>,
     audio_thread: Option<thread::JoinHandle<()>>,
     command_tx: crossbeam_channel::Sender<DemuxCommand>,
+    _live: LivePlaybackSession,
+}
+
+// Playback sessions alive now, paused ones included: each one holds a video MediaCodec.
+// `core::thumbnail` reads it to decide whether a listing thumbnail may take another one.
+static LIVE_PLAYBACK_SESSIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct LivePlaybackSession;
+
+impl LivePlaybackSession {
+    fn new() -> Self {
+        LIVE_PLAYBACK_SESSIONS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LivePlaybackSession {
+    fn drop(&mut self) {
+        LIVE_PLAYBACK_SESSIONS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// `true` while a video is loaded for playback, playing or paused.
+pub fn playback_active() -> bool {
+    LIVE_PLAYBACK_SESSIONS.load(Ordering::SeqCst) > 0
 }
 
 impl PlaybackSession {
@@ -1511,6 +1537,7 @@ impl PlaybackController {
             video_thread: Some(video_thread),
             audio_thread: Some(audio_thread),
             command_tx,
+            _live: LivePlaybackSession::new(),
         });
 
         Ok(())

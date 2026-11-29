@@ -1,13 +1,16 @@
 use ffmpeg::format::Pixel;
 use ffmpeg::software::scaling::{context::Context as ScalingContext, flag::Flags};
 use ffmpeg_next as ffmpeg;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use crate::decoder::{HwDecoder, RawFrame};
 use crate::demuxer::{Demuxer, ReadPacketOutcome};
+use media_logic::cancel_registry::{CancelGuard, CancelRegistry};
 use media_logic::format3d::Format3D;
+use media_logic::session::InterruptHandle;
+use media_logic::thumbnail_seek;
 use ndk::media::media_format::MediaFormat;
 
 // generate_strip()/generate_strip_hw() sao chamadas SINCRONAS e bloqueantes
@@ -22,40 +25,13 @@ pub fn cancel_strip_generation() {
     STRIP_CANCELLED.store(true, Ordering::Relaxed);
 }
 
-// Cancelamento granular por token para miniaturas individuais de listagem (generate).
-// Evita decodificar vídeos de alta resolução que já saíram da tela durante o scroll.
-static CANCELLED_TOKENS: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+// Per-token cancellation of the listing thumbnails, so a video scrolled past stops downloading and
+// decoding (see `media_logic::cancel_registry`).
+static THUMBNAIL_CANCELS: LazyLock<CancelRegistry> =
+    LazyLock::new(|| CancelRegistry::new(std::time::Duration::from_secs(60)));
 
 pub fn cancel_thumbnail_generation(token: u64) {
-    if token == 0 {
-        return;
-    }
-    if let Ok(mut guard) = CANCELLED_TOKENS.lock() {
-        guard.get_or_insert_with(HashSet::new).insert(token);
-    }
-}
-
-pub fn is_thumbnail_cancelled(token: u64) -> bool {
-    if token == 0 {
-        return false;
-    }
-    if let Ok(guard) = CANCELLED_TOKENS.lock() {
-        if let Some(set) = guard.as_ref() {
-            return set.contains(&token);
-        }
-    }
-    false
-}
-
-pub fn clear_cancelled_thumbnail(token: u64) {
-    if token == 0 {
-        return;
-    }
-    if let Ok(mut guard) = CANCELLED_TOKENS.lock() {
-        if let Some(set) = guard.as_mut() {
-            set.remove(&token);
-        }
-    }
+    THUMBNAIL_CANCELS.cancel(token);
 }
 
 pub struct ThumbnailImage {
@@ -73,31 +49,6 @@ pub struct ThumbnailImage {
 // de rede (ver VideoMetadataReader/NetworkThumbnailGenerator do lado
 // Kotlin).
 const MAX_PACKETS_TRIED: u32 = 500;
-
-// T13.3: alvo primario e ~10% da duracao (doc da fase 0.2, secao 13) — melhor
-// heuristica que um instante fixo pra pular intros/fade-in em videos longos
-// (comum em VR180 8K, ver achado abaixo). Clampado em [1s, 30s]: sem isso um
-// clipe de 5s pediria seek pra 0.5s (quase nada) e um filme de 2h pediria
-// seek pra 12min (decode desnecessariamente longe do inicio so pra gerar
-// uma miniatura). Duracao desconhecida (`duration_us <= 0`, streams sem
-// duration confiavel) cai no fallback fixo de 1s de sempre.
-const MIN_SEEK_TARGET_US: i64 = 1_000_000;
-const MAX_SEEK_TARGET_US: i64 = 30_000_000;
-
-fn primary_seek_target_us(duration_us: i64) -> i64 {
-    if duration_us <= 0 {
-        return MIN_SEEK_TARGET_US;
-    }
-    (duration_us / 10).clamp(MIN_SEEK_TARGET_US, MAX_SEEK_TARGET_US)
-}
-
-// Achado real em producao (nao teorico): a maioria dos videos VR 180
-// 8K testados tem fade-in/intro preto de MAIS de 1s (comum pra nao ofuscar
-// quem esta de headset) — o seek acima nao bastava e ~73% dos thumbnails
-// de rede saiam totalmente pretos. `generate()` agora verifica o resultado
-// (ver `is_effectively_black`) e tenta estes pontos mais adiante antes de
-// aceitar — no maximo 2 tentativas extras, sem loop indefinido.
-const FALLBACK_SEEK_TARGETS_US: [i64; 2] = [5_000_000, 15_000_000];
 
 /// Detector barato de frame "inutil" (preto ou quase): amostra 1 a cada 8
 /// pixels (nao o buffer inteiro) e compara a luminancia media contra um
@@ -119,14 +70,8 @@ fn is_effectively_black(rgba: &[u8]) -> bool {
 struct ThumbnailSession {
     demuxer: Demuxer,
     path: String,
-    metadata_wire: String,
-    cancel_token: u64,
-}
-
-impl Drop for ThumbnailSession {
-    fn drop(&mut self) {
-        clear_cancelled_thumbnail(self.cancel_token);
-    }
+    metadata: media_logic::metadata_wire::MediaMetadata,
+    cancel: CancelGuard<'static>,
 }
 
 static SESSIONS: Mutex<Option<HashMap<u64, ThumbnailSession>>> = Mutex::new(None);
@@ -138,25 +83,22 @@ fn take_session(id: u64) -> Option<ThumbnailSession> {
 
 /// Opens the remote source once; metadata and frame come from the same session (release with `close_session`).
 pub fn open_session(path: &str, cancel_token: u64) -> Option<u64> {
+    let cancel = THUMBNAIL_CANCELS.register(cancel_token);
+    if cancel.is_cancelled() {
+        return None;
+    }
     ffmpeg::init().ok()?;
-    let opened = Demuxer::open_probe(path);
-    let demuxer = match opened {
-        Ok(demuxer) => demuxer,
-        Err(_) => {
-            clear_cancelled_thumbnail(cancel_token);
-            return None;
-        }
-    };
+    let demuxer = Demuxer::open_probe(path, Some(cancel.handle().clone())).ok()?;
+    if cancel.is_cancelled() {
+        return None;
+    }
     let metadata = crate::metadata::extract_from(&demuxer, path);
     let session = ThumbnailSession {
         demuxer,
         path: path.to_string(),
-        metadata_wire: media_logic::metadata_wire::encode(&metadata),
-        cancel_token,
+        metadata,
+        cancel,
     };
-    if is_thumbnail_cancelled(cancel_token) {
-        return None;
-    }
     let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
     SESSIONS
         .lock()
@@ -168,17 +110,27 @@ pub fn open_session(path: &str, cancel_token: u64) -> Option<u64> {
 
 pub fn session_metadata_wire(id: u64) -> Option<String> {
     let guard = SESSIONS.lock().ok()?;
-    Some(guard.as_ref()?.get(&id)?.metadata_wire.clone())
+    Some(media_logic::metadata_wire::encode(
+        &guard.as_ref()?.get(&id)?.metadata,
+    ))
 }
 
-/// Idempotent: `decode_session` already consumes the session.
+/// Releases the session; idempotent.
 pub fn close_session(id: u64) {
     drop(take_session(id));
 }
 
+/// Decodes the thumbnail frame. The session goes back to the map until `close_session`, so the
+/// metadata read after the decode carries the stereo layout the pixels revealed.
 pub fn decode_session(id: u64, max_width: u32, max_height: u32) -> Option<ThumbnailImage> {
     let mut session = take_session(id)?;
-    generate_from_session(&mut session, max_width, max_height)
+    let image = generate_from_session(&mut session, max_width, max_height);
+    if let Ok(mut sessions) = SESSIONS.lock() {
+        sessions
+            .get_or_insert_with(HashMap::new)
+            .insert(id, session);
+    }
+    image
 }
 
 /// Software-decodes one frame without MediaCodec from the open session; None on failure.
@@ -190,8 +142,8 @@ fn generate_from_session(
     if max_width == 0 || max_height == 0 {
         return None;
     }
-    let cancel_token = session.cancel_token;
-    if is_thumbnail_cancelled(cancel_token) {
+    let cancel = session.cancel.handle().clone();
+    if cancel.is_stopped() {
         return None;
     }
 
@@ -210,16 +162,42 @@ fn generate_from_session(
     });
     let mut decoder = codec_context.decoder().video().ok()?;
 
-    if is_thumbnail_cancelled(cancel_token) {
+    if cancel.is_stopped() {
         return None;
     }
 
     // Trabalho 4: detecção 3D gratuita antes de borrows mutáveis do demuxer
     let (mut format_3d, confidence, _) =
         crate::format3d_detect::detect(demuxer, path, decoder.width(), decoder.height());
-    let initial_format = format_3d;
 
-    let primary_target_us = primary_seek_target_us(demuxer.input_context.duration());
+    let primary_target_us =
+        thumbnail_seek::primary_seek_target_us(demuxer.input_context.duration());
+
+    // Above 4K a single-thread software decode of one frame takes seconds and a large DPB. While
+    // no playback holds a MediaCodec, the hardware decoder is free for it; if it fails, the
+    // software path below still runs.
+    if decoder.width().saturating_mul(decoder.height()) > MAX_STRIP_SOURCE_PIXELS
+        && !crate::playback::playback_active()
+    {
+        let hw_image = generate_thumbnail_hw(
+            demuxer,
+            video_stream_index,
+            decoder.width(),
+            decoder.height(),
+            primary_target_us,
+            format_3d,
+            max_width,
+            max_height,
+            &cancel,
+        );
+        if hw_image.is_some() {
+            return hw_image;
+        }
+        if cancel.is_stopped() {
+            return None;
+        }
+    }
+
     let _ = demuxer
         .input_context
         .seek(primary_target_us, ..primary_target_us);
@@ -231,11 +209,11 @@ fn generate_from_session(
         max_height,
         &mut format_3d,
         confidence,
-        cancel_token,
+        &cancel,
     );
 
-    for &fallback_us in FALLBACK_SEEK_TARGETS_US.iter() {
-        if is_thumbnail_cancelled(cancel_token) {
+    for fallback_us in thumbnail_seek::fallback_seek_targets_us(primary_target_us) {
+        if cancel.is_stopped() {
             return None;
         }
         let is_useless = image
@@ -264,37 +242,13 @@ fn generate_from_session(
             max_height,
             &mut format_3d,
             confidence,
-            cancel_token,
+            &cancel,
         );
     }
 
-    if initial_format == Format3D::Flat2D
-        && confidence == media_logic::format3d::DetectionConfidence::Default
-        && format_3d != Format3D::Flat2D
-    {
-        let mut lines: Vec<&str> = session.metadata_wire.split('\n').collect();
-        if let Some(first) = lines.first_mut() {
-            let parts: Vec<&str> = first.split('\t').collect();
-            if parts.len() >= 7 && parts[0] == "F" {
-                let updated_f = format!(
-                    "F\t{}\t{}\t{}\t{}\t{}\t{}",
-                    parts[1],
-                    parts[2],
-                    parts[3],
-                    parts[4],
-                    format_3d.to_screen_mode_index(),
-                    media_logic::format3d::DetectionConfidence::FromVisualInspection as u8
-                );
-                let rest = if lines.len() > 1 {
-                    format!("\n{}", lines[1..].join("\n"))
-                } else {
-                    String::new()
-                };
-                session.metadata_wire = format!("{}{}", updated_f, rest);
-            }
-        }
+    if image.is_some() {
+        session.metadata.apply_visual_detection(format_3d);
     }
-
     image
 }
 
@@ -309,14 +263,14 @@ fn decode_and_scale(
     max_height: u32,
     format_3d: &mut Format3D,
     confidence: media_logic::format3d::DetectionConfidence,
-    cancel_token: u64,
+    cancel: &InterruptHandle,
 ) -> Option<ThumbnailImage> {
     let mut decoded = ffmpeg::frame::Video::empty();
     let mut got_frame = false;
     let mut tried = 0u32;
 
     while tried < MAX_PACKETS_TRIED {
-        if is_thumbnail_cancelled(cancel_token) {
+        if cancel.is_stopped() {
             return None;
         }
         let (stream_index, packet) = match demuxer.read_packet() {
@@ -337,7 +291,7 @@ fn decode_and_scale(
             break;
         }
     }
-    if !got_frame || is_thumbnail_cancelled(cancel_token) {
+    if !got_frame || cancel.is_stopped() {
         return None;
     }
 
@@ -445,7 +399,9 @@ pub fn generate_strip(
     STRIP_CANCELLED.store(false, Ordering::Relaxed);
 
     ffmpeg::init().ok()?;
-    let mut demuxer = Demuxer::new(path).ok()?;
+    // Probe-sized fetches: each position reads one keyframe after a seek 15 s away, so the 4-12
+    // MiB playback read-ahead was mostly bytes nobody decoded.
+    let mut demuxer = Demuxer::open_probe(path, None).ok()?;
     let video_stream_index = demuxer.video_stream_index?;
     let stream = demuxer.input_context.stream(video_stream_index)?;
     let mut codec_context =
@@ -461,7 +417,14 @@ pub fn generate_strip(
         // constante acima) — tenta decode por HARDWARE em vez de desistir.
         // MediaCodec e um ASIC dedicado, nao compete por RAM/CPU geral do
         // jeito que o software compete com a reproducao real concorrente.
-        return generate_strip_hw(path, interval_secs, max_width, max_height);
+        drop(decoder);
+        return generate_strip_hw(
+            demuxer,
+            video_stream_index,
+            interval_secs,
+            max_width,
+            max_height,
+        );
     }
 
     let (mut format_3d, confidence, _) =
@@ -498,14 +461,10 @@ pub fn generate_strip(
             max_height,
             &mut format_3d,
             confidence,
-            0,
+            &InterruptHandle::new(),
         ) {
             chunk.copy_from_slice(&image.rgba);
         }
-
-        // Mitigacao de pico de memoria (nao tuning de performance): da espaco pra
-        // reproducao de verdade antes do proximo decode caro de software.
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
     // Cancelada antes de terminar (usuario soltou o arrasto) — nao devolve um
@@ -533,21 +492,18 @@ pub fn generate_strip(
 /// `RawFrame`/`decode_one_frame_raw`), evitando precisar de um contexto
 /// GL/Vulkan headless soo pra ler os pixels de volta.
 ///
-/// Recria o `HwDecoder` inteiro a cada posicao da trilha em vez de
-/// `flush()`: e o UNICO padrao ja validado em hardware neste projeto pra
-/// "seek durante decode MediaCodec" (`PlaybackController::seek` tambem
-/// recria a sessao inteira, ver playback.rs) — `flush()` nunca foi
-/// exercitado aqui, e o custo de recriar (dezenas de ms por posicao, mais
-/// caro que flush) e aceitavel pra uma trilha gerada em background.
+/// Recria o `HwDecoder` a cada posicao em vez de `flush()`. Medido no Quest 3: num 8K AV1, o
+/// `c2.qti.av1.decoder` sem Surface entrava em erro de driver depois do primeiro flush e so 2 das 4
+/// posicoes saiam (n = 11), contra 4 de 4 recriando. O `flush()` de `playback.rs` roda com Surface,
+/// outro caminho do driver. Recriar custa dezenas de ms por posicao, aceitavel numa trilha gerada
+/// em background.
 fn generate_strip_hw(
-    path: &str,
+    mut demuxer: Demuxer,
+    video_stream_index: usize,
     interval_secs: f64,
     max_width: u32,
     max_height: u32,
 ) -> Option<ThumbnailStrip> {
-    STRIP_CANCELLED.store(false, Ordering::Relaxed);
-    let mut demuxer = Demuxer::new(path).ok()?;
-    let video_stream_index = demuxer.video_stream_index?;
     let stream = demuxer.input_context.stream(video_stream_index)?;
     let codec_id = stream.parameters().id();
     let (mime, video_is_nal_based) = crate::decoder::mime_for_codec_id(codec_id).ok()?;
@@ -561,14 +517,7 @@ fn generate_strip_hw(
         return None;
     }
 
-    let sps_pps = demuxer.get_video_extradata().and_then(|ed| match codec_id {
-        ffmpeg::codec::Id::HEVC => crate::hevc::extract_vps_sps_pps(&ed),
-        ffmpeg::codec::Id::H264 => crate::h264::extract_sps_pps(&ed),
-        ffmpeg::codec::Id::AV1 => crate::av1::extract_config_obus(&ed),
-        // VP9 nao tem SPS/PPS/config OBU em banda (mesmo motivo de
-        // playback.rs).
-        _ => None,
-    });
+    let sps_pps = codec_config(&demuxer, codec_id);
 
     let duration_secs = demuxer.input_context.duration() as f64 / 1_000_000.0;
     let count = (duration_secs / interval_secs).floor() as usize;
@@ -580,6 +529,16 @@ fn generate_strip_hw(
     let mut rgba = vec![0u8; count * frame_len];
     let mut ok_count = 0usize;
 
+    let new_decoder = || {
+        let mut format = MediaFormat::new();
+        format.set_str("mime", mime);
+        format.set_i32("width", src_width as i32);
+        format.set_i32("height", src_height as i32);
+        HwDecoder::new_configured_and_started(mime, &format, None)
+            .inspect_err(|e| log_thumb_once(&format!("generate_strip_hw: setup falhou: {e}")))
+            .ok()
+    };
+
     for (i, chunk) in rgba.chunks_exact_mut(frame_len).enumerate() {
         if STRIP_CANCELLED.load(Ordering::Relaxed) {
             break;
@@ -589,17 +548,8 @@ fn generate_strip_hw(
         if demuxer.input_context.seek(target_us, ..target_us).is_err() {
             continue;
         }
-
-        let mut format = MediaFormat::new();
-        format.set_str("mime", mime);
-        format.set_i32("width", src_width as i32);
-        format.set_i32("height", src_height as i32);
-        let mut video_decoder = match HwDecoder::new_configured_and_started(mime, &format, None) {
-            Ok(d) => d,
-            Err(e) => {
-                log_thumb_once(&format!("generate_strip_hw: setup falhou: {e}"));
-                continue;
-            }
+        let Some(mut video_decoder) = new_decoder() else {
+            continue;
         };
         if let Some(sps) = &sps_pps {
             let _ = video_decoder.decode_packet(sps, 0, 2, |_| true, || {}, || true);
@@ -612,6 +562,8 @@ fn generate_strip_hw(
             video_is_nal_based,
             max_width,
             max_height,
+            Format3D::Flat2D,
+            || STRIP_CANCELLED.load(Ordering::Relaxed),
         ) {
             Some(image) => {
                 chunk.copy_from_slice(&image.rgba);
@@ -644,6 +596,119 @@ fn generate_strip_hw(
     })
 }
 
+fn codec_config(demuxer: &Demuxer, codec_id: ffmpeg::codec::Id) -> Option<Vec<u8>> {
+    demuxer.get_video_extradata().and_then(|ed| match codec_id {
+        ffmpeg::codec::Id::HEVC => crate::hevc::extract_vps_sps_pps(&ed),
+        ffmpeg::codec::Id::H264 => crate::h264::extract_sps_pps(&ed),
+        ffmpeg::codec::Id::AV1 => crate::av1::extract_config_obus(&ed),
+        // VP9 nao tem SPS/PPS/config OBU em banda (mesmo motivo de
+        // playback.rs).
+        _ => None,
+    })
+}
+
+// One hardware thumbnail decode at a time: the Quest's decoder has a limited number of
+// high-resolution instances, and a burst of listing thumbnails would compete for them.
+static HW_THUMBNAIL_SLOT: Mutex<()> = Mutex::new(());
+
+fn acquire_hw_thumbnail_slot(
+    cancel: &InterruptHandle,
+) -> Option<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        match HW_THUMBNAIL_SLOT.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_stopped() {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Listing thumbnail through MediaCodec: the same seek targets and black-frame fallbacks as the
+/// software path, with a fresh decoder per seek (flush without a Surface is unreliable on the
+/// Quest's decoder, see `generate_strip_hw`). The stereo
+/// crop comes from the container/filename detection; the pixel-based stereo detection needs a
+/// software frame and does not run here.
+#[allow(clippy::too_many_arguments)]
+fn generate_thumbnail_hw(
+    demuxer: &mut Demuxer,
+    video_stream_index: usize,
+    src_width: u32,
+    src_height: u32,
+    primary_target_us: i64,
+    format_3d: Format3D,
+    max_width: u32,
+    max_height: u32,
+    cancel: &InterruptHandle,
+) -> Option<ThumbnailImage> {
+    let _slot = acquire_hw_thumbnail_slot(cancel)?;
+    // Playback may have started while we waited for the hardware slot.
+    if crate::playback::playback_active() {
+        return None;
+    }
+    let codec_id = demuxer
+        .input_context
+        .stream(video_stream_index)?
+        .parameters()
+        .id();
+    let (mime, video_is_nal_based) = crate::decoder::mime_for_codec_id(codec_id).ok()?;
+    let config = codec_config(demuxer, codec_id);
+
+    let new_decoder = || {
+        let mut format = MediaFormat::new();
+        format.set_str("mime", mime);
+        format.set_i32("width", src_width as i32);
+        format.set_i32("height", src_height as i32);
+        HwDecoder::new_configured_and_started(mime, &format, None)
+            .inspect_err(|e| log_thumb_once(&format!("generate_thumbnail_hw: setup falhou: {e}")))
+            .ok()
+    };
+
+    let mut last_black: Option<ThumbnailImage> = None;
+    let targets = std::iter::once(primary_target_us)
+        .chain(thumbnail_seek::fallback_seek_targets_us(primary_target_us));
+    for target_us in targets {
+        if cancel.is_stopped() {
+            return None;
+        }
+        if crate::playback::playback_active() {
+            return last_black;
+        }
+        if demuxer.input_context.seek(target_us, ..target_us).is_err() {
+            continue;
+        }
+        let mut video_decoder = new_decoder()?;
+        if let Some(config) = &config {
+            let _ = video_decoder.decode_packet(config, 0, 2, |_| true, || {}, || true);
+        }
+        let image = decode_and_scale_hw(
+            demuxer,
+            &mut video_decoder,
+            video_stream_index,
+            video_is_nal_based,
+            max_width,
+            max_height,
+            format_3d,
+            || cancel.is_stopped(),
+        );
+        let _ = video_decoder.stop();
+        if let Some(image) = image {
+            if !is_effectively_black(&image.rgba) {
+                return Some(image);
+            }
+            last_black = Some(image);
+        }
+    }
+    // If HW decoded every target cleanly and all came out black, accept the last decoded frame
+    // instead of falling back to an expensive 8K single-threaded CPU decode of the same targets.
+    // Returns `None` (software fallback) only when HW failed to produce any frame.
+    last_black
+}
+
 fn log_thumb_once(msg: &str) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -656,6 +721,7 @@ fn log_thumb_once(msg: &str) {
 /// Equivalente hardware de `decode_and_scale`: alimenta pacotes ate um
 /// frame de saida ficar pronto (decoders com B-frames tem atraso de
 /// reordenacao — um pacote so nao basta) ou `MAX_PACKETS_TRIED` estourar.
+#[allow(clippy::too_many_arguments)]
 fn decode_and_scale_hw(
     demuxer: &mut Demuxer,
     video_decoder: &mut HwDecoder,
@@ -663,10 +729,15 @@ fn decode_and_scale_hw(
     video_is_nal_based: bool,
     max_width: u32,
     max_height: u32,
+    format_3d: Format3D,
+    is_cancelled: impl Fn() -> bool,
 ) -> Option<ThumbnailImage> {
     let mut tried = 0u32;
 
     while tried < MAX_PACKETS_TRIED {
+        if is_cancelled() {
+            return None;
+        }
         let (stream_index, packet) = match demuxer.read_packet() {
             ReadPacketOutcome::Packet(idx, packet) => (idx, packet),
             ReadPacketOutcome::Eof | ReadPacketOutcome::Error(_) | ReadPacketOutcome::Cancelled => {
@@ -687,7 +758,7 @@ fn decode_and_scale_hw(
         };
 
         match video_decoder.decode_one_frame_raw(&frame_data, pts, 0) {
-            Ok(Some(raw)) => return raw_frame_to_thumbnail(&raw, max_width, max_height),
+            Ok(Some(raw)) => return raw_frame_to_thumbnail(&raw, max_width, max_height, format_3d),
             Ok(None) => continue,
             Err(_) => break,
         }
@@ -703,6 +774,7 @@ fn raw_frame_to_thumbnail(
     raw: &RawFrame,
     max_width: u32,
     max_height: u32,
+    format_3d: Format3D,
 ) -> Option<ThumbnailImage> {
     use media_logic::yuv_convert::{yuv420_to_rgba_scaled, YuvLayout, YuvPlanes};
 
@@ -767,7 +839,17 @@ fn raw_frame_to_thumbnail(
         }
     };
 
-    let rgba = yuv420_to_rgba_scaled(&planes, layout, width, height, max_width, max_height)?;
+    // One eye of a stereo frame: the crop starts at the top-left corner, so sampling only the
+    // cropped width/height of the same planes is enough.
+    let crop = format_3d.thumbnail_dimensions(width, height);
+    let rgba = yuv420_to_rgba_scaled(
+        &planes,
+        layout,
+        crop.width.max(2),
+        crop.height.max(2),
+        max_width,
+        max_height,
+    )?;
     Some(ThumbnailImage {
         rgba,
         width: max_width,

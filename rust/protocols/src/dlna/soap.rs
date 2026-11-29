@@ -75,11 +75,7 @@ pub fn execute_browse_soap(
 ) -> Result<String, String> {
     let envelope = build_browse_envelope(object_id, start_index, max_count);
 
-    let client = crate::http::client_builder()
-        .connect_timeout(crate::connect_timeout())
-        .timeout(crate::http::request_timeout())
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::http::shared_client(crate::http::ClientRole::Dlna)?;
 
     let resp = client
         .post(control_url)
