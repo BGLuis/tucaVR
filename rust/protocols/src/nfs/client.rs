@@ -168,26 +168,32 @@ fn portmap_get_port(
     })
 }
 
-/// Conexao com o `mountd`. O NFS fica na porta 2049 (RFC 1813 §2.3), mas o `mountd` de um
-/// servidor Linux escuta numa porta propria, que so o `rpcbind` informa. Se o `rpcbind`
-/// nao responde (firewall, NAS que expoe so a 2049), tenta o `mountd` na mesma porta do
-/// NFS, que era o comportamento anterior.
-fn connect_mount(
+/// Connects to `mountd` and runs a `PROG_MOUNT` RPC. NFS listens on 2049 (RFC 1813 §2.3), while
+/// Linux `mountd` listens on its own port reported by `rpcbind`; when `rpcbind` does not answer
+/// (firewalled port 111 or a NAS exposing mountd on the NFS port), this falls back to `nfs_port`.
+/// The resolved port is cached only once the `PROG_MOUNT` RPC actually succeeds, so a transient
+/// `rpcbind` failure never pins the `nfs_port` fallback while a separate `mountd` port exists.
+fn with_mount_rpc<T>(
     host: &str,
     portmap_port: u16,
     nfs_port: u16,
     timeout: Duration,
-) -> Result<RpcClient, String> {
+    mut op: impl FnMut(&mut RpcClient) -> Result<T, String>,
+) -> Result<T, String> {
     let key = (host.to_string(), portmap_port, nfs_port);
     if let Some(port) = cached_mount_port(&key) {
-        match RpcClient::connect(host, port, timeout) {
-            Ok(rpc) => return Ok(rpc),
-            Err(_) => forget_mount_port(&key),
+        if let Ok(mut rpc) = RpcClient::connect(host, port, timeout)
+            && let Ok(res) = op(&mut rpc)
+        {
+            return Ok(res);
         }
+        forget_mount_port(&key);
     }
     let mount_port = lookup_mount_port(host, portmap_port, nfs_port, timeout);
+    let mut rpc = RpcClient::connect(host, mount_port, timeout)?;
+    let res = op(&mut rpc)?;
     remember_mount_port(key, mount_port);
-    RpcClient::connect(host, mount_port, timeout)
+    Ok(res)
 }
 
 // Where each server's mountd listens, so every listing, scan and probe does not ask the rpcbind
@@ -260,8 +266,9 @@ fn list_exports_via(
     nfs_port: u16,
     timeout: Duration,
 ) -> Result<Vec<String>, String> {
-    let mut rpc = connect_mount(host, portmap_port, nfs_port, timeout)?;
-    let resp_bytes = rpc.call(PROG_MOUNT, VERSION_3, MOUNTPROC3_EXPORT, &[])?;
+    let resp_bytes = with_mount_rpc(host, portmap_port, nfs_port, timeout, |rpc| {
+        rpc.call(PROG_MOUNT, VERSION_3, MOUNTPROC3_EXPORT, &[])
+    })?;
     let mut reader = XdrReader::new(&resp_bytes);
     let mut exports = Vec::new();
 
@@ -309,10 +316,9 @@ impl NfsClient {
         export_path: &str,
         timeout: Duration,
     ) -> Result<(Self, Vec<u8>), String> {
-        let root_handle = {
-            let mut mount_rpc = connect_mount(host, portmap_port, nfs_port, timeout)?;
-            mount_export(&mut mount_rpc, export_path)?
-        };
+        let root_handle = with_mount_rpc(host, portmap_port, nfs_port, timeout, |mount_rpc| {
+            mount_export(mount_rpc, export_path)
+        })?;
         let rpc = RpcClient::connect(host, nfs_port, timeout)?;
         Ok((Self { rpc, lookups: 0 }, root_handle))
     }
@@ -925,6 +931,47 @@ mod tests {
         }
 
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    // A transient rpcbind failure falls back to `nfs_port`; if MOUNT fails on `nfs_port` (because
+    // mountd listens on its own port), that fallback must not be cached and lock out mountd.
+    #[test]
+    fn a_failed_mount_does_not_cache_the_nfs_port_fallback() {
+        let mountd = fake_rpc_server(|_, _, _| mount_ok(&[0x22; 4]));
+        let portmap_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = portmap_up.clone();
+        let portmap = fake_rpc_server(move |_, _, _| {
+            let mut w = XdrWriter::new();
+            // 0 = not registered (simulates transient rpcbind failure -> fallback to nfs_port)
+            w.write_u32(if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                mountd as u32
+            } else {
+                0
+            });
+            w.into_bytes()
+        });
+        // nfsd returns non-zero MOUNT status (does not serve MOUNT on nfs_port)
+        let nfsd = fake_rpc_server(|_, _, _| {
+            let mut w = XdrWriter::new();
+            w.write_u32(13); // MNT3ERR_ACCES / rejected
+            w.into_bytes()
+        });
+        let key = ("127.0.0.1".to_string(), portmap, nfsd);
+        forget_mount_port(&key);
+
+        assert!(NfsClient::open_export_via("127.0.0.1", portmap, nfsd, "/export", T).is_err());
+        assert_eq!(
+            cached_mount_port(&key),
+            None,
+            "failed mount must not poison MOUNT_PORTS with nfs_port"
+        );
+
+        portmap_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_client, root) =
+            NfsClient::open_export_via("127.0.0.1", portmap, nfsd, "/export", T).unwrap();
+        assert_eq!(root, vec![0x22; 4]);
+        assert_eq!(cached_mount_port(&key), Some(mountd));
+        forget_mount_port(&key);
     }
 
     #[test]

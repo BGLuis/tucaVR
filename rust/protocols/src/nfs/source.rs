@@ -28,16 +28,11 @@ impl NfsFileSource {
     /// thumbnail probe skips the rpcbind query, the MOUNT and two TCP connects.
     pub fn open_for_probe(target: &NfsTarget) -> Result<Self, String> {
         let mut session = super::checkout_or_mount(target)?;
-        let (file_handle, file_size, is_dir) = match session
+        // Drop the session on any `resolve_path` error (matching `nfs::list_directory`): it may
+        // be a broken TCP/RPC connection rather than NFS3ERR_NOENT.
+        let (file_handle, file_size, is_dir) = session
             .client
-            .resolve_path(&session.root, &target.file_path)
-        {
-            Ok(resolved) => resolved,
-            Err(e) => {
-                super::checkin(target, session);
-                return Err(e);
-            }
-        };
+            .resolve_path(&session.root, &target.file_path)?;
         if is_dir {
             super::checkin(target, session);
             return Err(format!(

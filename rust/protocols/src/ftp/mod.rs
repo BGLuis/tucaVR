@@ -331,6 +331,8 @@ pub struct FtpFileSource {
     data_exhausted: bool,
     /// Set by `open_for_probe`: what the pooled session knew, to rebuild it on drop.
     pooled: Option<(bool, u32, u64)>,
+    /// A failed read may leave the control connection dead or desynced; it then stays out of the pool.
+    read_failed: bool,
 }
 
 impl FtpFileSource {
@@ -368,6 +370,7 @@ impl FtpFileSource {
             data_pos: 0,
             data_exhausted: false,
             pooled,
+            read_failed: false,
         })
     }
 
@@ -377,8 +380,10 @@ impl FtpFileSource {
     /// `close_data_stream`/`quit` "limpo", que exigiria a conexao ainda viva).
     fn reconnect(&mut self) -> Result<(), String> {
         log::warn!("FtpFileSource: reconectando apos falha de leitura");
+        self.pooled = None;
         self.data = None;
         self.data_exhausted = false;
+        self.control = None;
         self.control = Some(connect_and_login(&self.target)?);
         self.data_pos = 0;
         Ok(())
@@ -459,7 +464,10 @@ impl RangeSource for FtpFileSource {
         // em vez de um unico retry instantaneo como antes.
         let mut last_err = match self.try_read_range(offset, buf) {
             Ok(n) => return Ok(n),
-            Err(e) => e,
+            Err(e) => {
+                self.read_failed = true;
+                e
+            }
         };
         for attempt in 1..=FTP_CHUNK_RETRY_ATTEMPTS {
             log::warn!(
@@ -491,8 +499,9 @@ impl RangeSource for FtpFileSource {
 impl Drop for FtpFileSource {
     fn drop(&mut self) {
         // A transfer read to the end leaves only its 226 on the control connection, which
-        // closing the data stream consumes; one abandoned half-way leaves replies behind.
-        let reusable = self.data.is_none() || self.data_exhausted || self.data_pos >= self.size;
+        // closing the data stream consumes; one abandoned half-way or errored stays out of the pool.
+        let reusable = !self.read_failed
+            && (self.data.is_none() || self.data_exhausted || self.data_pos >= self.size);
         // Fecha o RETR em andamento (se houver) de forma limpa antes de
         // derrubar a conexao de controle, pelo mesmo motivo do Drop de
         // `SmbFileSource`: nao deixar o servidor so descobrir via timeout.
@@ -537,5 +546,70 @@ mod tests {
         assert!(!is_unsupported_command(&FtpError::ConnectionError(
             io::Error::other("reset")
         )));
+    }
+
+    // A pooled FtpFileSource whose read fails and whose reconnect fails (leaving `data == None`
+    // before drop) must never put the broken control connection back into `FTP_POOL`.
+    #[test]
+    fn failed_read_and_reconnect_never_returns_the_control_stream_to_the_pool() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_once = Arc::new(AtomicBool::new(true));
+        let flag = accept_once.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if !flag.swap(false, Ordering::SeqCst) {
+                    drop(stream);
+                    continue;
+                }
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                let _ = writer.write_all(b"220 fake\r\n");
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let cmd = line.trim().to_string();
+                    line.clear();
+                    if cmd.starts_with("USER") {
+                        let _ = writer.write_all(b"331 ok\r\n");
+                    } else if cmd.starts_with("PASS") {
+                        let _ = writer.write_all(b"230 ok\r\n");
+                    } else if cmd.starts_with("TYPE") {
+                        let _ = writer.write_all(b"200 ok\r\n");
+                    } else if cmd.starts_with("SIZE") {
+                        let _ = writer.write_all(b"213 1024\r\n");
+                    } else if cmd.starts_with("PASV") {
+                        let _ = writer.write_all(b"421 service closing\r\n");
+                        break;
+                    } else {
+                        let _ = writer.write_all(b"200 ok\r\n");
+                    }
+                }
+            }
+        });
+
+        let target = FtpTarget {
+            host: "127.0.0.1".into(),
+            port,
+            username: "u".into(),
+            password: "p".into(),
+            path: "movie.mp4".into(),
+        };
+        let key = pool_key(&target);
+        {
+            let mut src = FtpFileSource::open_for_probe(&target).unwrap();
+            let mut buf = [0u8; 64];
+            assert!(src.read_range(0, &mut buf).is_err());
+        }
+        let (rechecked_out, _) = FTP_POOL.checkout(&key);
+        assert!(
+            rechecked_out.is_none(),
+            "a broken control stream must never go back into FTP_POOL"
+        );
+        close_pooled_sessions("127.0.0.1", port);
     }
 }

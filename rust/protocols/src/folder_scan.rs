@@ -223,14 +223,18 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Runs `fut` until it completes or `cancel` stops, whichever comes first (`None` when cancelled).
 /// `InterruptHandle` is a plain flag with no waker, so it is polled every `CANCEL_POLL_INTERVAL`.
 pub async fn until_cancelled<F: Future>(fut: F, cancel: &InterruptHandle) -> Option<F::Output> {
+    if cancel.is_stopped() {
+        return None;
+    }
     let watch = async {
         while !cancel.is_stopped() {
             tokio::time::sleep(CANCEL_POLL_INTERVAL).await;
         }
     };
     tokio::select! {
-        output = fut => Some(output),
+        biased;
         () = watch => None,
+        output = fut => Some(output),
     }
 }
 
@@ -468,6 +472,32 @@ mod tests {
 
         let ready = runtime.block_on(until_cancelled(async { 42 }, &InterruptHandle::new()));
         assert_eq!(ready, Some(42));
+    }
+
+    #[test]
+    fn until_cancelled_never_polls_fut_when_already_stopped() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        for _ in 0..50 {
+            let cancel = InterruptHandle::new();
+            cancel.trigger_stop();
+            let polled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let polled_c = polled.clone();
+            let out = runtime.block_on(until_cancelled(
+                async move {
+                    polled_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    std::future::pending::<()>().await
+                },
+                &cancel,
+            ));
+            assert!(out.is_none());
+            assert!(
+                !polled.load(std::sync::atomic::Ordering::SeqCst),
+                "an already-stopped token must not poll the listing future"
+            );
+        }
     }
 
     #[test]

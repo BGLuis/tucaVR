@@ -1,13 +1,10 @@
 //! Where the listing thumbnail is decoded from (`core::thumbnail`): a primary seek target, then
 //! later fallbacks when that frame comes out black.
 
-// T13.3: alvo primario e ~10% da duracao (doc da fase 0.2, secao 13) — melhor
-// heuristica que um instante fixo pra pular intros/fade-in em videos longos
-// (comum em VR180 8K, ver achado abaixo). Clampado em [1s, 30s]: sem isso um
-// clipe de 5s pediria seek pra 0.5s (quase nada) e um filme de 2h pediria
-// seek pra 12min (decode desnecessariamente longe do inicio so pra gerar
-// uma miniatura). Duracao desconhecida (`duration_us <= 0`, streams sem
-// duration confiavel) cai no fallback fixo de 1s de sempre.
+// T13.3: primary target is ~10% of duration (Phase 0.2 §13) — a better heuristic than a fixed
+// timestamp to skip intros/fade-ins in long videos (common in VR180 8K, see below). Clamped to
+// [1 s, 30 s]: without clamping, a 5 s clip would seek to 0.5 s and a 2 h movie would seek to
+// 12 min. Unknown duration (`duration_us <= 0`) falls back to 1 s.
 pub const MIN_SEEK_TARGET_US: i64 = 1_000_000;
 pub const MAX_SEEK_TARGET_US: i64 = 30_000_000;
 
@@ -18,12 +15,10 @@ pub fn primary_seek_target_us(duration_us: i64) -> i64 {
     (duration_us / 10).clamp(MIN_SEEK_TARGET_US, MAX_SEEK_TARGET_US)
 }
 
-// Achado real em producao (nao teorico): a maioria dos videos VR 180
-// 8K testados tem fade-in/intro preto de MAIS de 1s (comum pra nao ofuscar
-// quem esta de headset) — o seek acima nao bastava e ~73% dos thumbnails
-// de rede saiam totalmente pretos. `core::thumbnail` agora verifica o resultado
-// (ver `is_effectively_black`) e tenta estes pontos mais adiante antes de
-// aceitar — no maximo 2 tentativas extras, sem loop indefinido.
+// Observed on real VR180 8K files: most tested videos have a black fade-in/intro longer than 1 s,
+// so the primary seek alone produced ~73% black network thumbnails. `core::thumbnail` checks the
+// decoded frame (`is_effectively_black`) and tries at most these two later targets before
+// accepting the result.
 pub const FALLBACK_SEEK_TARGETS_US: [i64; 2] = [5_000_000, 15_000_000];
 
 /// The fallbacks to try after `primary_us`, without the one the primary seek already decoded: a

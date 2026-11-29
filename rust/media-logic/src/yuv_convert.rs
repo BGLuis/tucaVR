@@ -173,12 +173,12 @@ mod tests {
         let left_eye =
             yuv420_to_rgba_scaled(&planes, YuvLayout::Planar, width / 2, height, 4, 2).unwrap();
         assert!(
-            left_eye.chunks_exact(4).all(|px| px[0] < 40),
+            left_eye.as_chunks::<4>().0.iter().all(|px| px[0] < 40),
             "{left_eye:?}"
         );
 
         let full = yuv420_to_rgba_scaled(&planes, YuvLayout::Planar, width, height, 4, 2).unwrap();
-        assert!(full.chunks_exact(4).any(|px| px[0] > 200));
+        assert!(full.as_chunks::<4>().0.iter().any(|px| px[0] > 200));
     }
 
     #[test]

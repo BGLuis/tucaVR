@@ -1,11 +1,14 @@
 package com.tucavr.filebrowser
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
@@ -54,9 +57,31 @@ class NativeCancellationTest {
                 withContext(Dispatchers.IO) {
                     NativeCancellation.run(cancel = { cancelledTokens += it }) { token -> token * 2 }
                 }
-            Thread.sleep(100)
             assertTrue(result > 0)
             assertTrue(cancelledTokens.isEmpty())
+        }
+
+    @Test
+    fun anAlreadyCancelledCallerSkipsBlockAndCancel() =
+        runBlocking {
+            val blockRan = AtomicBoolean(false)
+            val cancelRan = AtomicBoolean(false)
+            val caughtCancellation = AtomicBoolean(false)
+            val job =
+                launch(Dispatchers.IO) {
+                    cancel()
+                    try {
+                        NativeCancellation.run(cancel = { cancelRan.set(true) }) {
+                            blockRan.set(true)
+                        }
+                    } catch (_: CancellationException) {
+                        caughtCancellation.set(true)
+                    }
+                }
+            job.join()
+            assertTrue(caughtCancellation.get())
+            assertFalse("block must not run when caller is already cancelled", blockRan.get())
+            assertFalse("cancel must not be called when no JNI call started", cancelRan.get())
         }
 
     @Test

@@ -563,6 +563,7 @@ fn generate_strip_hw(
             max_width,
             max_height,
             Format3D::Flat2D,
+            || STRIP_CANCELLED.load(Ordering::Relaxed),
         ) {
             Some(image) => {
                 chunk.copy_from_slice(&image.rgba);
@@ -645,6 +646,10 @@ fn generate_thumbnail_hw(
     cancel: &InterruptHandle,
 ) -> Option<ThumbnailImage> {
     let _slot = acquire_hw_thumbnail_slot(cancel)?;
+    // Playback may have started while we waited for the hardware slot.
+    if crate::playback::playback_active() {
+        return None;
+    }
     let codec_id = demuxer
         .input_context
         .stream(video_stream_index)?
@@ -663,11 +668,15 @@ fn generate_thumbnail_hw(
             .ok()
     };
 
+    let mut last_black: Option<ThumbnailImage> = None;
     let targets = std::iter::once(primary_target_us)
         .chain(thumbnail_seek::fallback_seek_targets_us(primary_target_us));
     for target_us in targets {
         if cancel.is_stopped() {
             return None;
+        }
+        if crate::playback::playback_active() {
+            return last_black;
         }
         if demuxer.input_context.seek(target_us, ..target_us).is_err() {
             continue;
@@ -684,15 +693,20 @@ fn generate_thumbnail_hw(
             max_width,
             max_height,
             format_3d,
+            || cancel.is_stopped(),
         );
         let _ = video_decoder.stop();
-        if let Some(image) = image.filter(|img| !is_effectively_black(&img.rgba)) {
-            return Some(image);
+        if let Some(image) = image {
+            if !is_effectively_black(&image.rgba) {
+                return Some(image);
+            }
+            last_black = Some(image);
         }
     }
-    // Every target came out black or failed: the software path tries the same targets and
-    // accepts its last frame, as it always did.
-    None
+    // If HW decoded every target cleanly and all came out black, accept the last decoded frame
+    // instead of falling back to an expensive 8K single-threaded CPU decode of the same targets.
+    // Returns `None` (software fallback) only when HW failed to produce any frame.
+    last_black
 }
 
 fn log_thumb_once(msg: &str) {
@@ -707,6 +721,7 @@ fn log_thumb_once(msg: &str) {
 /// Equivalente hardware de `decode_and_scale`: alimenta pacotes ate um
 /// frame de saida ficar pronto (decoders com B-frames tem atraso de
 /// reordenacao — um pacote so nao basta) ou `MAX_PACKETS_TRIED` estourar.
+#[allow(clippy::too_many_arguments)]
 fn decode_and_scale_hw(
     demuxer: &mut Demuxer,
     video_decoder: &mut HwDecoder,
@@ -715,10 +730,14 @@ fn decode_and_scale_hw(
     max_width: u32,
     max_height: u32,
     format_3d: Format3D,
+    is_cancelled: impl Fn() -> bool,
 ) -> Option<ThumbnailImage> {
     let mut tried = 0u32;
 
     while tried < MAX_PACKETS_TRIED {
+        if is_cancelled() {
+            return None;
+        }
         let (stream_index, packet) = match demuxer.read_packet() {
             ReadPacketOutcome::Packet(idx, packet) => (idx, packet),
             ReadPacketOutcome::Eof | ReadPacketOutcome::Error(_) | ReadPacketOutcome::Cancelled => {

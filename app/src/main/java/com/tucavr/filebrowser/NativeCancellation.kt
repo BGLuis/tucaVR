@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
@@ -24,8 +25,9 @@ object NativeCancellation {
         block: suspend (cancelToken: Long) -> T,
     ): T =
         coroutineScope {
-            val token = nextToken.incrementAndGet()
             val scope = coroutineContext[Job]!!
+            scope.ensureActive()
+            val token = nextToken.incrementAndGet()
             val watcher =
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
