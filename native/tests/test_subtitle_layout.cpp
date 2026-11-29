@@ -178,6 +178,46 @@ static void TestFindSpanForByteOffset() {
     std::cout << "[PASS] TestFindSpanForByteOffset\n";
 }
 
+static void TestTextSubtitleQuadBounds() {
+    AssSubtitleInfo bottomCenter{};
+    bottomCenter.alignment = 2;
+    bottomCenter.has_pos = 0;
+
+    float offX = 0.0f, offY = 0.0f, scaleX = 0.0f, scaleY = 0.0f;
+    // 16:9 planar screen (3.2m x 1.8m), 960x120px raster bitmap -> square pixels
+    bool ok =
+        ComputeTextSubtitleQuadBounds(960, 120, bottomCenter, 3.2f, 1.8f, 1.0f, false, offX, offY, scaleX, scaleY);
+    assert(ok);
+    assert(FloatNear(scaleX, 1.6f));
+    assert(FloatNear(scaleY, 0.2f));
+    // Square pixel ratio preserved (scaleX / scaleY == 960 / 120 == 8.0)
+    assert(FloatNear(scaleX / scaleY, 8.0f));
+    // Bottom-aligned cue shifts upward by half its height so multi-line cues grow inward
+    assert(FloatNear(offX, 0.0f));
+    assert(FloatNear(offY, -1.8f * 0.42f + 0.1f));
+
+    // Ultrawide 2.39:1 screen (4.3m x 1.8m): scale must still stay proportional to 16:9 height (3.2m)
+    float uwOffX = 0.0f, uwOffY = 0.0f, uwScaleX = 0.0f, uwScaleY = 0.0f;
+    assert(ComputeTextSubtitleQuadBounds(960, 120, bottomCenter, 4.3f, 1.8f, 1.0f, false, uwOffX, uwOffY, uwScaleX,
+                                         uwScaleY));
+    assert(FloatNear(uwScaleX, 1.6f));
+    assert(FloatNear(uwScaleY, 0.2f));
+
+    // Top-right alignment grows downward and left from top-right margin
+    AssSubtitleInfo topRight{};
+    topRight.alignment = 9;
+    topRight.has_pos = 0;
+    assert(ComputeTextSubtitleQuadBounds(480, 120, topRight, 3.2f, 1.8f, 1.0f, false, offX, offY, scaleX, scaleY));
+    assert(FloatNear(offX, 3.2f * 0.35f - scaleX * 0.5f));
+    assert(FloatNear(offY, 1.8f * 0.42f - scaleY * 0.5f));
+
+    // Zero dimensions or non-positive scale rejected
+    assert(!ComputeTextSubtitleQuadBounds(0, 120, bottomCenter, 3.2f, 1.8f, 1.0f, false, offX, offY, scaleX, scaleY));
+    assert(!ComputeTextSubtitleQuadBounds(960, 120, bottomCenter, 3.2f, 1.8f, 0.0f, false, offX, offY, scaleX, scaleY));
+
+    std::cout << "[PASS] TestTextSubtitleQuadBounds\n";
+}
+
 int main() {
     std::cout << "--- Executando testes unitarios de subtitle_layout.h ---\n";
     TestPgsQuadBoundsFlat();
@@ -186,6 +226,7 @@ int main() {
     TestAssOffsetsPos();
     TestAssLineCursorX();
     TestFindSpanForByteOffset();
+    TestTextSubtitleQuadBounds();
     std::cout << "--- Todos os testes de subtitle_layout.h passaram com sucesso! ---\n";
     return 0;
 }

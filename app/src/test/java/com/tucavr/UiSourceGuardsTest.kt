@@ -307,6 +307,10 @@ class UiSourceGuardsTest {
             Regex("""CreateUiImage\([^;]*state\.pgsSubtitleImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
         )
         assertTrue(
+            "The Canvas text subtitle image must use an sRGB format so sampling decodes its gamma-coded RGB",
+            Regex("""CreateUiImage\([^;]*state\.textSubtitleImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
+        )
+        assertTrue(
             "The scrub overlay image must use an sRGB format so sampling decodes its gamma-coded RGB",
             Regex("""CreateUiImage\([^;]*state\.scrubOverlayImage\b[^;]*VK_FORMAT_R8G8B8A8_SRGB""").containsMatchIn(renderer),
         )

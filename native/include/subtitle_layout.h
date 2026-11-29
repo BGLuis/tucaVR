@@ -117,6 +117,48 @@ inline void ComputeAssOffsets(const AssSubtitleInfo &info, float screenScaleX, f
     }
 }
 
+constexpr float kTextSubtitleReferenceWidthPx = 1920.0f;
+
+// Computes 3D quad scale (in meters) and anchor-adjusted position offset for a
+// rasterized text/ASS subtitle bitmap so pixels remain 1:1 square regardless of
+// video aspect ratio and multi-line cues grow inward from screen margins.
+inline bool ComputeTextSubtitleQuadBounds(uint32_t texWidth, uint32_t texHeight, const AssSubtitleInfo &info,
+                                          float screenScaleX, float screenScaleY, float subtitleScale, bool sphereMode,
+                                          float &outOffsetX, float &outOffsetY, float &outScaleX, float &outScaleY) {
+    if (texWidth == 0 || texHeight == 0 || subtitleScale <= 0.0f) {
+        return false;
+    }
+
+    float refWidthMeters = sphereMode ? 2.0f : std::min(screenScaleX, screenScaleY * (16.0f / 9.0f));
+    if (refWidthMeters <= 0.0f) {
+        return false;
+    }
+
+    float metersPerPixel = (refWidthMeters / kTextSubtitleReferenceWidthPx) * subtitleScale;
+    outScaleX = static_cast<float>(texWidth) * metersPerPixel;
+    outScaleY = static_cast<float>(texHeight) * metersPerPixel;
+
+    ComputeAssOffsets(info, screenScaleX, screenScaleY, sphereMode, outOffsetX, outOffsetY);
+
+    if (info.has_pos == 0) {
+        uint32_t align = (info.alignment >= 1 && info.alignment <= 9) ? info.alignment : 2;
+        // Anchor horizontal edges inward for left/right alignments.
+        if (align == 1 || align == 4 || align == 7) {
+            outOffsetX += outScaleX * 0.5f;
+        } else if (align == 3 || align == 6 || align == 9) {
+            outOffsetX -= outScaleX * 0.5f;
+        }
+        // Anchor bottom/top alignments inward so multi-line cues never clip off screen edges.
+        if (align >= 1 && align <= 3) {
+            outOffsetY += outScaleY * 0.5f;
+        } else if (align >= 7 && align <= 9) {
+            outOffsetY -= outScaleY * 0.5f;
+        }
+    }
+
+    return true;
+}
+
 // Calcula o alinhamento horizontal inicial de cada linha de texto
 inline float ComputeAssLineCursorX(uint32_t alignment, float lineWidth, float maxLineWidth) {
     uint32_t align = (alignment >= 1 && alignment <= 9) ? alignment : 2;

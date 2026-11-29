@@ -278,6 +278,11 @@ class VRActivity : NativeActivity() {
         }
     }
 
+    private val subtitleRasterizer =
+        com.tucavr.subtitles.SubtitleCanvasRasterizer { seq, rgba, width, height ->
+            nativeUpdateTextSubtitleBitmap(seq, rgba, width, height)
+        }
+
     // #171: Notifica o motor nativo quando novos dispositivos de saída de áudio
     // (fones Bluetooth, etc.) são conectados no meio da reprodução.
     // Debounce de 500ms para evitar disparos repetidos quando o Android reporta
@@ -748,6 +753,7 @@ class VRActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        subtitleRasterizer.shutdown()
         (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
             ?.unregisterAudioDeviceCallback(audioDeviceCallback)
 
@@ -1459,6 +1465,18 @@ class VRActivity : NativeActivity() {
          * (~10x/s). Alimenta a barra cinza (secondaryProgress) do SeekBar em
          * VRControlsPresentation — mesmo indicador que o YouTube usa.
          */
+        @JvmStatic
+        fun requestSubtitleRasterize(
+            activity: VRActivity,
+            seq: Long,
+            utf8Text: ByteArray,
+            alignment: Int,
+            packedSpans: IntArray?,
+        ) {
+            val text = String(utf8Text, Charsets.UTF_8)
+            activity.subtitleRasterizer.requestRasterize(seq, text, alignment, packedSpans)
+        }
+
         @JvmStatic
         fun updateBufferedProgress(
             activity: VRActivity,
@@ -2968,6 +2986,13 @@ class VRActivity : NativeActivity() {
 
     // Legendas (SRT / WebVTT — Fase 0.2 T9.1-T9.6)
     external fun nativeSetSubtitleTrack(trackIndex: Int)
+
+    external fun nativeUpdateTextSubtitleBitmap(
+        seq: Long,
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+    )
 
     external fun nativeGetSubtitleTrack(): Int
 
