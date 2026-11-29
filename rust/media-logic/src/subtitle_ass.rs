@@ -396,6 +396,83 @@ pub struct MkvAssPacket {
     pub body: String,
 }
 
+fn format_mkv_ass_dialogue_fields(p: &MkvAssPacket) -> String {
+    // splitn(9) preserves commas inside the trailing Text field.
+    let mut it = p.body.splitn(9, ',');
+    let mut f = [""; 9];
+    for slot in f.iter_mut() {
+        if let Some(v) = it.next() {
+            *slot = v;
+        }
+    }
+    // f = [ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text]
+    let layer = if f[1].trim().is_empty() {
+        "0"
+    } else {
+        f[1].trim()
+    };
+    let mut line = String::with_capacity(p.body.len() + 32);
+    line.push_str(layer);
+    line.push(',');
+    line.push_str(&format_ass_timestamp(p.start_ms));
+    line.push(',');
+    line.push_str(&format_ass_timestamp(p.end_ms));
+    line.push(',');
+    line.push_str(f[2].trim());
+    line.push(',');
+    line.push_str(f[3].trim());
+    line.push(',');
+    line.push_str(f[4].trim());
+    line.push(',');
+    line.push_str(f[5].trim());
+    line.push(',');
+    line.push_str(f[6].trim());
+    line.push(',');
+    line.push_str(f[7].trim());
+    line.push(',');
+    line.push_str(f[8]);
+    line
+}
+
+/// Incremental parser for Matroska ASS/SSA packets (`MkvAssPacket`) sharing a
+/// stream `extradata` header, so embedded tracks can publish cues progressively
+/// without re-parsing earlier packets.
+pub struct AssStreamParser {
+    script_info: AssScriptInfo,
+    styles: Vec<AssStyle>,
+    event_format: Vec<String>,
+    initial_events: Vec<AssEvent>,
+}
+
+impl AssStreamParser {
+    pub fn from_header(header: &str) -> Self {
+        let parsed = parse_ass(header);
+        Self {
+            script_info: parsed.script_info,
+            styles: parsed.styles,
+            event_format: default_event_format(),
+            initial_events: parsed.events,
+        }
+    }
+
+    pub fn script_info(&self) -> &AssScriptInfo {
+        &self.script_info
+    }
+
+    pub fn styles(&self) -> &[AssStyle] {
+        &self.styles
+    }
+
+    pub fn take_initial_events(&mut self) -> Vec<AssEvent> {
+        std::mem::take(&mut self.initial_events)
+    }
+
+    pub fn parse_packet(&self, packet: &MkvAssPacket) -> Option<AssEvent> {
+        let fields = format_mkv_ass_dialogue_fields(packet);
+        parse_dialogue_line(&fields, &self.event_format, &self.styles)
+    }
+}
+
 /// Reconstrói um documento ASS textual a partir do cabeçalho do stream
 /// (`extradata`, que traz `[Script Info]` + `[V4+ Styles]` + a linha `Format:`
 /// de `[Events]`) e da lista de pacotes de diálogo. O resultado pode ser passado
@@ -418,40 +495,8 @@ pub fn ass_document_from_mkv_packets(header: &str, packets: &[MkvAssPacket]) -> 
     }
 
     for p in packets {
-        // splitn(9) preserva vírgulas dentro do campo Text (o último).
-        let mut it = p.body.splitn(9, ',');
-        let mut f = [""; 9];
-        for slot in f.iter_mut() {
-            if let Some(v) = it.next() {
-                *slot = v;
-            }
-        }
-        // f = [ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text]
-        let layer = if f[1].trim().is_empty() {
-            "0"
-        } else {
-            f[1].trim()
-        };
         doc.push_str("Dialogue: ");
-        doc.push_str(layer);
-        doc.push(',');
-        doc.push_str(&format_ass_timestamp(p.start_ms));
-        doc.push(',');
-        doc.push_str(&format_ass_timestamp(p.end_ms));
-        doc.push(',');
-        doc.push_str(f[2].trim());
-        doc.push(',');
-        doc.push_str(f[3].trim());
-        doc.push(',');
-        doc.push_str(f[4].trim());
-        doc.push(',');
-        doc.push_str(f[5].trim());
-        doc.push(',');
-        doc.push_str(f[6].trim());
-        doc.push(',');
-        doc.push_str(f[7].trim());
-        doc.push(',');
-        doc.push_str(f[8]);
+        doc.push_str(&format_mkv_ass_dialogue_fields(p));
         doc.push('\n');
     }
 

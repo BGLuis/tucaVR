@@ -353,10 +353,8 @@ pub struct PlaybackController {
     // output buffers do hardware de forma sustentada = apresentacao nao
     // esta acompanhando o decode.
     video_present_pending: Arc<AtomicU32>,
-    // Legendas (SRT / WebVTT / ASS / PGS — Fase 0.2/0.3)
-    subtitle_entries: Option<Vec<media_logic::subtitle::SubtitleEntry>>,
-    ass_subtitle: Option<media_logic::subtitle_ass::AssSubtitle>,
-    pgs_subtitles: Option<Vec<media_logic::subtitle_pgs::PgsSubtitle>>,
+    // Legendas (SRT / WebVTT / ASS / PGS — Fase 0.2/0.3, #306)
+    subtitles: media_logic::subtitle_store::SubtitleStore,
     selected_subtitle_track: i32,
     subtitle_offset_ms: i64,
     available_subtitle_tracks: Vec<crate::subtitle_loader::SubtitleTrackInfo>,
@@ -404,9 +402,7 @@ impl PlaybackController {
             video_bytes_queued: Arc::new(AtomicU64::new(0)),
             audio_bytes_queued: Arc::new(AtomicU64::new(0)),
             video_present_pending: Arc::new(AtomicU32::new(0)),
-            subtitle_entries: None,
-            ass_subtitle: None,
-            pgs_subtitles: None,
+            subtitles: media_logic::subtitle_store::SubtitleStore::new(),
             selected_subtitle_track: -1,
             subtitle_offset_ms: 0,
             available_subtitle_tracks: Vec::new(),
@@ -467,6 +463,8 @@ impl PlaybackController {
             }
         }
 
+        // Reset subtitle buffers for the new session before stopping the old session (#306).
+        let subtitle_session_gen = self.subtitles.begin_session();
         // Garante que a geracao anterior (se houver) esta totalmente
         // parada antes de tocar em qualquer estado compartilhado.
         if let Some(session) = self.session.take() {
@@ -616,13 +614,12 @@ impl PlaybackController {
                     stream_index: Some(stream_idx),
                 });
         }
-        if self.selected_subtitle_track >= 0
+        let subtitle_track_to_load = if self.selected_subtitle_track >= 0
             && (self.selected_subtitle_track as usize) < self.available_subtitle_tracks.len()
         {
-            self.load_subtitle_track(self.selected_subtitle_track as usize);
+            Some(self.selected_subtitle_track as usize)
         } else if self.selected_subtitle_track < 0 && !self.available_subtitle_tracks.is_empty() {
-            // T7.6 — nenhuma faixa escolhida pelo usuário: auto-selecionar pela
-            // correspondência com o idioma do sistema, se houver.
+            // T7.6 — no user selection: auto-select the track matching the system language.
             if let Some(lang) = &self.preferred_subtitle_language {
                 let langs: Vec<String> = self
                     .available_subtitle_tracks
@@ -633,10 +630,16 @@ impl PlaybackController {
                     media_logic::subtitle::match_subtitle_language(&langs, lang.as_str())
                 {
                     self.selected_subtitle_track = idx as i32;
-                    self.load_subtitle_track(idx);
+                    Some(idx)
+                } else {
+                    None
                 }
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
 
         // O Quest 3 (MediaCodec) exige o mime correto do decoder de hardware;
         // usar "video/avc" para um stream HEVC falha ou decodifica lixo.
@@ -853,6 +856,32 @@ impl PlaybackController {
         let is_running_a = is_running.clone();
         let is_running_d = is_running.clone();
 
+        // Build inline subtitle decoders from the already-open playback Demuxer so
+        // embedded tracks decode packets as playback reads them — zero extra connections
+        // and zero full-file linear scans (#306).
+        let mut inline_subtitles = crate::subtitle_loader::InlineSubtitleDecoder::from_demuxer(
+            &demuxer,
+            &self.subtitles,
+            subtitle_session_gen,
+        );
+        // Activate an embedded selection before demux_thread starts so PGS sees the
+        // selected stream from packet #1; external sidecars load right after session setup.
+        let external_subtitle_to_load = if let Some(idx) = subtitle_track_to_load {
+            match self.available_subtitle_tracks.get(idx) {
+                Some(t) if t.is_external => Some(idx),
+                Some(t) => {
+                    if let Some(stream_index) = t.stream_index {
+                        self.subtitles.select_embedded_stream(stream_index);
+                    }
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let subtitles_d = self.subtitles.clone();
+
         // Thread 1: Demuxer
         let sync_d = sync_manager.clone();
         let demux_thread = thread::spawn(move || {
@@ -886,6 +915,10 @@ impl PlaybackController {
                         );
                         let _ = demuxer.input_context.seek(target_ts, ..);
                     }
+                    for sub in &mut inline_subtitles {
+                        sub.on_seek();
+                    }
+                    subtitles_d.drop_unclosed_pgs_on_seek(subtitle_session_gen);
                     epoch_d.fetch_add(1, Ordering::SeqCst);
                     // Placeholder ate a thread de video/audio "pousar" e corrigir o
                     // clock pra posicao real (ver PrerollState::take_landing) — so
@@ -929,6 +962,9 @@ impl PlaybackController {
                     is_network_source,
                 );
                 if buffer_gate_state == media_logic::buffer_gate::GateState::Wait {
+                    for sub in &mut inline_subtitles {
+                        sub.flush_pending_pgs_if_selected(&subtitles_d, subtitle_session_gen);
+                    }
                     // Nao consome CPU/rede à toa: o PrefetchReader por tras do
                     // demuxer.read_packet() so avanca quando este chega a ser
                     // chamado, entao esperar aqui tambem pausa o read-ahead de
@@ -992,6 +1028,11 @@ impl PlaybackController {
                             ) {
                                 break;
                             }
+                        } else if let Some(sub) = inline_subtitles
+                            .iter_mut()
+                            .find(|s| s.stream_index() == idx)
+                        {
+                            sub.decode_packet(&packet, &subtitles_d, subtitle_session_gen);
                         }
                     }
                     crate::demuxer::ReadPacketOutcome::Cancelled => {
@@ -1013,6 +1054,10 @@ impl PlaybackController {
                     }
                     crate::demuxer::ReadPacketOutcome::Eof => {
                         let _ = demuxer.input_context.seek(0, 0..1);
+                        for sub in &mut inline_subtitles {
+                            sub.on_seek();
+                        }
+                        subtitles_d.drop_unclosed_pgs_on_seek(subtitle_session_gen);
                         sync_d.reset();
                         last_good_pos_sec = 0.0;
                         consecutive_read_errors = 0;
@@ -1057,6 +1102,10 @@ impl PlaybackController {
                                 "Demuxer: erro de leitura persistente apos {consecutive_read_errors} tentativas ({e}), reiniciando do inicio"
                             );
                             let _ = demuxer.input_context.seek(0, 0..1);
+                            for sub in &mut inline_subtitles {
+                                sub.on_seek();
+                            }
+                            subtitles_d.drop_unclosed_pgs_on_seek(subtitle_session_gen);
                             epoch_d.fetch_add(1, Ordering::SeqCst);
                             sync_d.reset();
                             last_good_pos_sec = 0.0;
@@ -1067,6 +1116,9 @@ impl PlaybackController {
                         }
                     }
                 }
+            }
+            for sub in &inline_subtitles {
+                sub.log_summary();
             }
         });
 
@@ -1540,6 +1592,12 @@ impl PlaybackController {
             _live: LivePlaybackSession::new(),
         });
 
+        // External sidecar files are small and stay synchronous; embedded tracks are
+        // already selected above and decoded inline by demux_thread (#306).
+        if let Some(idx) = external_subtitle_to_load {
+            self.load_subtitle_track(idx);
+        }
+
         Ok(())
     }
 
@@ -1944,6 +2002,7 @@ impl PlaybackController {
     /// load_at() subsequente (ex: seek()) nunca rode concorrentemente
     /// com threads de uma geracao anterior.
     pub fn stop(&mut self) {
+        self.subtitles.clear_session();
         if let Some(session) = self.session.take() {
             session.stop_and_join();
         }
@@ -1964,9 +2023,6 @@ impl PlaybackController {
         self.audio_track_count = 0;
         self.available_subtitle_tracks.clear();
         self.selected_subtitle_track = -1;
-        self.subtitle_entries = None;
-        self.ass_subtitle = None;
-        self.pgs_subtitles = None;
     }
 
     pub fn get_progress(&self) -> (f64, f64) {
@@ -2002,9 +2058,7 @@ impl PlaybackController {
     pub fn set_subtitle_track(&mut self, track: i32) {
         self.selected_subtitle_track = track;
         if track < 0 || (track as usize) >= self.available_subtitle_tracks.len() {
-            self.subtitle_entries = None;
-            self.ass_subtitle = None;
-            self.pgs_subtitles = None;
+            self.subtitles.clear_selection();
         } else {
             self.load_subtitle_track(track as usize);
         }
@@ -2035,12 +2089,8 @@ impl PlaybackController {
 
     pub fn load_external_subtitle(&mut self, path: &str) -> Result<u32, String> {
         let loaded = crate::subtitle_loader::load_subtitle_from_path(path)?;
-        let count = match &loaded {
-            crate::subtitle_loader::LoadedSubtitle::Text(entries) => entries.len() as u32,
-            crate::subtitle_loader::LoadedSubtitle::Ass(ass) => ass.events.len() as u32,
-            crate::subtitle_loader::LoadedSubtitle::Pgs(pgs) => pgs.len() as u32,
-        };
-        self.apply_loaded_subtitle(loaded);
+        let count = loaded.cue_count() as u32;
+        self.subtitles.set_external(loaded);
         let idx = self.available_subtitle_tracks.len();
         let file_name = std::path::Path::new(path)
             .file_name()
@@ -2070,26 +2120,6 @@ impl PlaybackController {
         };
     }
 
-    fn apply_loaded_subtitle(&mut self, loaded: crate::subtitle_loader::LoadedSubtitle) {
-        match loaded {
-            crate::subtitle_loader::LoadedSubtitle::Text(entries) => {
-                self.subtitle_entries = Some(entries);
-                self.ass_subtitle = None;
-                self.pgs_subtitles = None;
-            }
-            crate::subtitle_loader::LoadedSubtitle::Ass(ass) => {
-                self.subtitle_entries = Some(ass.to_subtitle_entries());
-                self.ass_subtitle = Some(ass);
-                self.pgs_subtitles = None;
-            }
-            crate::subtitle_loader::LoadedSubtitle::Pgs(pgs) => {
-                self.subtitle_entries = None;
-                self.ass_subtitle = None;
-                self.pgs_subtitles = Some(pgs);
-            }
-        }
-    }
-
     fn load_subtitle_track(&mut self, idx: usize) {
         let (is_external, source_path, stream_index) = match self.available_subtitle_tracks.get(idx)
         {
@@ -2100,56 +2130,46 @@ impl PlaybackController {
         if is_external {
             let Some(path) = source_path else { return };
             match crate::subtitle_loader::load_subtitle_from_path(&path) {
-                Ok(loaded) => self.apply_loaded_subtitle(loaded),
+                Ok(loaded) => self.subtitles.set_external(loaded),
                 Err(e) => {
-                    crate::log_info!("load_subtitle_track: faixa externa falhou: {e}");
-                    self.subtitle_entries = None;
-                    self.ass_subtitle = None;
-                    self.pgs_subtitles = None;
+                    crate::log_info!("load_subtitle_track: external track failed: {e}");
+                    self.subtitles.clear_selection();
                 }
             }
-        } else if let (Some(stream_index), Some(path)) = (stream_index, self.current_path.clone()) {
-            match crate::subtitle_loader::load_embedded_subtitle(&path, stream_index) {
-                Ok(loaded) => self.apply_loaded_subtitle(loaded),
-                Err(e) => {
-                    crate::log_info!("load_subtitle_track: faixa embutida falhou: {e}");
-                    self.subtitle_entries = None;
-                    self.ass_subtitle = None;
-                    self.pgs_subtitles = None;
-                }
-            }
+        } else if let Some(stream_index) = stream_index {
+            // Embedded tracks are decoded inline by demux_thread; switching simply points
+            // the store at that stream's cached buffer with zero extra network I/O (#306).
+            self.subtitles.select_embedded_stream(stream_index);
         }
     }
 
     pub fn get_active_subtitle_text(&self) -> Option<String> {
-        let entries = self.subtitle_entries.as_ref()?;
         let current_pts_sec = self.sync_manager.get_master_clock();
         let current_pts_ms = (current_pts_sec * 1000.0) as i64;
-        media_logic::subtitle::find_active_cue(entries, current_pts_ms, self.subtitle_offset_ms)
-            .map(|c| c.text.clone())
+        self.subtitles
+            .active_text(current_pts_ms, self.subtitle_offset_ms)
     }
 
-    pub fn get_active_pgs(&self) -> Option<&media_logic::subtitle_pgs::PgsSubtitle> {
-        let pgs = self.pgs_subtitles.as_ref()?;
-        let current_pts_sec = self.sync_manager.get_master_clock();
-        let current_pts_ms = (current_pts_sec * 1000.0) as i64;
-        media_logic::subtitle_pgs::find_active_pgs(pgs, current_pts_ms, self.subtitle_offset_ms)
-    }
-
-    pub fn get_active_ass_event(
+    pub fn with_active_pgs<R>(
         &self,
-    ) -> Option<(
-        &media_logic::subtitle_ass::AssEvent,
-        &media_logic::subtitle_ass::AssScriptInfo,
-    )> {
-        let ass = self.ass_subtitle.as_ref()?;
+        f: impl FnOnce(&media_logic::subtitle_pgs::PgsSubtitle) -> R,
+    ) -> Option<R> {
         let current_pts_sec = self.sync_manager.get_master_clock();
         let current_pts_ms = (current_pts_sec * 1000.0) as i64;
-        let event = media_logic::subtitle_ass::find_active_ass_event(
-            ass,
-            current_pts_ms,
-            self.subtitle_offset_ms,
-        )?;
-        Some((event, &ass.script_info))
+        self.subtitles
+            .with_active_pgs(current_pts_ms, self.subtitle_offset_ms, f)
+    }
+
+    pub fn with_active_ass_event<R>(
+        &self,
+        f: impl FnOnce(
+            &media_logic::subtitle_ass::AssEvent,
+            &media_logic::subtitle_ass::AssScriptInfo,
+        ) -> R,
+    ) -> Option<R> {
+        let current_pts_sec = self.sync_manager.get_master_clock();
+        let current_pts_ms = (current_pts_sec * 1000.0) as i64;
+        self.subtitles
+            .with_active_ass_event(current_pts_ms, self.subtitle_offset_ms, f)
     }
 }

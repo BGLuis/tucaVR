@@ -324,61 +324,118 @@ struct PendingPcs {
     objects: Vec<CompObject>,
 }
 
-fn compose(segments: &[PgsSegment]) -> Vec<PgsSubtitle> {
-    let mut palettes: HashMap<u8, Vec<[u8; 4]>> = HashMap::new();
-    let mut objects: HashMap<u16, DecodedObject> = HashMap::new();
-    let mut accum: HashMap<u16, ObjAccum> = HashMap::new();
-    let mut pending: Option<PendingPcs> = None;
-    let mut open_idx: Option<usize> = None;
-    let mut out: Vec<PgsSubtitle> = Vec::new();
+/// Incremental event emitted by [`PgsStreamDecoder`] as display sets finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PgsStreamEvent {
+    /// Closes any currently open cue at `pts_ms` (from an empty clear display set
+    /// or the start of a replacement display set).
+    CloseAt(u64),
+    /// Opens a new cue (with `end_ms == u64::MAX` until a subsequent `CloseAt`).
+    Open(PgsSubtitle),
+}
 
-    for seg in segments {
+/// Incremental PGS stream decoder that composes display sets one packet at a time.
+///
+/// Emits [`PgsStreamEvent::Open`] as soon as a display set's `END` arrives so
+/// inline playback demuxing displays bitmap cues without waiting for the closing
+/// display set, and emits [`PgsStreamEvent::CloseAt`] when the closing display
+/// set arrives.
+#[derive(Default)]
+pub struct PgsStreamDecoder {
+    palettes: HashMap<u8, Vec<[u8; 4]>>,
+    objects: HashMap<u16, DecodedObject>,
+    accum: HashMap<u16, ObjAccum>,
+    pending: Option<PendingPcs>,
+    has_open: bool,
+}
+
+impl PgsStreamDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clears partial display-set state on seek so pre-seek palettes/objects
+    /// never bleed into the new playback position.
+    pub fn reset(&mut self) {
+        self.palettes.clear();
+        self.objects.clear();
+        self.accum.clear();
+        self.pending = None;
+        self.has_open = false;
+    }
+
+    /// Feeds one container PGS packet and appends emitted events to `out`.
+    pub fn push_packet_events(&mut self, packet: &PgsPacket, out: &mut Vec<PgsStreamEvent>) {
+        let mut segments = Vec::new();
+        split_raw_segments(&packet.data, packet.pts_ms, &mut segments);
+        for seg in &segments {
+            self.push_segment_events(seg, out);
+        }
+    }
+
+    /// Feeds one framed PGS segment and appends emitted events to `out`.
+    pub fn push_segment_events(&mut self, seg: &PgsSegment, out: &mut Vec<PgsStreamEvent>) {
         match seg.kind {
             PgsSegmentKind::Presentation => {
-                pending = parse_pcs(&seg.payload, seg.pts_ms);
+                self.pending = parse_pcs(&seg.payload, seg.pts_ms);
             }
             PgsSegmentKind::Palette => {
                 if let Some((id, table)) = parse_pds(&seg.payload) {
-                    palettes.insert(id, table);
+                    self.palettes.insert(id, table);
                 }
             }
-            PgsSegmentKind::Window => { /* geometria de janela: não usada para o recorte final */ }
+            PgsSegmentKind::Window => {
+                // Window geometry is not needed for the cropped bounding box.
+            }
             PgsSegmentKind::Object => {
-                parse_ods(&seg.payload, &mut accum, &mut objects);
+                parse_ods(&seg.payload, &mut self.accum, &mut self.objects);
             }
             PgsSegmentKind::End => {
-                let Some(pcs) = pending.take() else { continue };
+                let Some(pcs) = self.pending.take() else {
+                    return;
+                };
 
-                // Qualquer legenda ainda aberta termina aqui.
-                if let Some(idx) = open_idx.take() {
-                    if out[idx].end_ms == u64::MAX {
-                        out[idx].end_ms = pcs.pts_ms.max(out[idx].start_ms);
-                    }
+                if self.has_open {
+                    out.push(PgsStreamEvent::CloseAt(pcs.pts_ms));
+                    self.has_open = false;
                 }
 
                 if pcs.objects.is_empty() {
-                    continue; // display set vazio: só fecha o anterior
+                    return;
                 }
 
-                let palette = palettes.get(&pcs.palette_id);
-                if let Some(sub) = composite(&pcs, &objects, palette) {
-                    out.push(sub);
-                    open_idx = Some(out.len() - 1);
+                let palette = self.palettes.get(&pcs.palette_id);
+                if let Some(sub) = composite(&pcs, &self.objects, palette) {
+                    out.push(PgsStreamEvent::Open(sub));
+                    self.has_open = true;
                 }
             }
         }
     }
+}
 
-    // Fecha legendas que ficaram abertas: fim = início da próxima.
-    let starts: Vec<u64> = out.iter().map(|s| s.start_ms).collect();
-    for (i, s) in out.iter_mut().enumerate() {
-        if s.end_ms == u64::MAX {
-            if let Some(&next) = starts.get(i + 1) {
-                s.end_ms = next.max(s.start_ms);
+fn compose(segments: &[PgsSegment]) -> Vec<PgsSubtitle> {
+    let mut decoder = PgsStreamDecoder::new();
+    let mut events = Vec::new();
+    for seg in segments {
+        decoder.push_segment_events(seg, &mut events);
+    }
+
+    let mut out: Vec<PgsSubtitle> = Vec::new();
+    for ev in events {
+        match ev {
+            PgsStreamEvent::CloseAt(pts_ms) => {
+                if let Some(last) = out.last_mut() {
+                    if last.end_ms == u64::MAX {
+                        last.end_ms = pts_ms.max(last.start_ms);
+                    }
+                }
+            }
+            PgsStreamEvent::Open(sub) => {
+                out.push(sub);
             }
         }
     }
-
     out
 }
 

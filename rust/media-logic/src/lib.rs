@@ -41,6 +41,7 @@ pub mod spatial_audio;
 pub mod subtitle;
 pub mod subtitle_ass;
 pub mod subtitle_pgs;
+pub mod subtitle_store;
 pub mod sync;
 pub mod thumbnail_seek;
 pub mod track_info;

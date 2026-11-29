@@ -56,6 +56,7 @@ import com.tucavr.playlist.Playlist
 import com.tucavr.playlist.PlaylistItem
 import com.tucavr.playlist.PlaylistQueueManager
 import com.tucavr.playlist.toPlaybackSource
+import com.tucavr.subtitles.SubtitleCanvasRasterizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -277,6 +278,11 @@ class VRActivity : NativeActivity() {
             presentation?.updateMediaState(false, source != null)
         }
     }
+
+    private val subtitleRasterizer =
+        SubtitleCanvasRasterizer { seq, rgba, width, height ->
+            nativeUpdateTextSubtitleBitmap(seq, rgba, width, height)
+        }
 
     // #171: Notifica o motor nativo quando novos dispositivos de saída de áudio
     // (fones Bluetooth, etc.) são conectados no meio da reprodução.
@@ -748,6 +754,7 @@ class VRActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        subtitleRasterizer.shutdown()
         (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
             ?.unregisterAudioDeviceCallback(audioDeviceCallback)
 
@@ -1450,6 +1457,19 @@ class VRActivity : NativeActivity() {
                 activity.historyTracker.onProgress(currentSec, totalSec)
                 activity.playlistQueueManager.onPlaybackProgress(currentSec, totalSec)
             }
+        }
+
+        @JvmStatic
+        fun requestSubtitleRasterize(
+            activity: VRActivity,
+            seq: Long,
+            utf8Text: ByteArray,
+            alignment: Int,
+            playResY: Float,
+            packedSpans: IntArray?,
+        ) {
+            val text = String(utf8Text, Charsets.UTF_8)
+            activity.subtitleRasterizer.requestRasterize(seq, text, alignment, playResY, packedSpans)
         }
 
         /**
@@ -2968,6 +2988,13 @@ class VRActivity : NativeActivity() {
 
     // Legendas (SRT / WebVTT — Fase 0.2 T9.1-T9.6)
     external fun nativeSetSubtitleTrack(trackIndex: Int)
+
+    external fun nativeUpdateTextSubtitleBitmap(
+        seq: Long,
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+    )
 
     external fun nativeGetSubtitleTrack(): Int
 
