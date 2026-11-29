@@ -2641,8 +2641,16 @@ pub extern "C" fn cycle_audio_track() {
 
 #[no_mangle]
 pub extern "C" fn request_audio_reopen() {
-    if let Ok(controller) = CONTROLLER.lock() {
+    // Called from Android's AudioDeviceCallback on the main thread during VRActivity.onCreate()
+    // (#306): never block on CONTROLLER.lock() if a background load/seek currently holds it.
+    if let Ok(controller) = CONTROLLER.try_lock() {
         controller.request_audio_reopen();
+    } else {
+        std::thread::spawn(|| {
+            if let Ok(controller) = CONTROLLER.lock() {
+                controller.request_audio_reopen();
+            }
+        });
     }
 }
 
@@ -3613,7 +3621,7 @@ pub struct AssSubtitleInfo {
 #[no_mangle]
 pub extern "C" fn has_active_pgs() -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        controller.get_active_pgs().is_some()
+        controller.with_active_pgs(|_| ()).is_some()
     } else {
         false
     }
@@ -3629,8 +3637,8 @@ pub extern "C" fn get_active_pgs_info(
     out_screen_h: *mut u16,
 ) -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some(pgs) = controller.get_active_pgs() {
-            unsafe {
+        return controller
+            .with_active_pgs(|pgs| unsafe {
                 if !out_x.is_null() {
                     *out_x = pgs.x;
                 }
@@ -3649,9 +3657,8 @@ pub extern "C" fn get_active_pgs_info(
                 if !out_screen_h.is_null() {
                     *out_screen_h = pgs.screen_height;
                 }
-            }
-            return true;
-        }
+            })
+            .is_some();
     }
     false
 }
@@ -3659,8 +3666,8 @@ pub extern "C" fn get_active_pgs_info(
 #[no_mangle]
 pub extern "C" fn get_active_pgs_id() -> u64 {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some(pgs) = controller.get_active_pgs() {
-            return pgs.start_ms;
+        if let Some(id) = controller.with_active_pgs(|pgs| pgs.start_ms) {
+            return id;
         }
     }
     0
@@ -3672,12 +3679,14 @@ pub extern "C" fn copy_active_pgs_rgba(out_buf: *mut u8, max_len: usize) -> u32 
         return 0;
     }
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some(pgs) = controller.get_active_pgs() {
+        if let Some(copy_len) = controller.with_active_pgs(|pgs| {
             let copy_len = pgs.rgba.len().min(max_len);
             unsafe {
                 std::ptr::copy_nonoverlapping(pgs.rgba.as_ptr(), out_buf, copy_len);
             }
-            return copy_len as u32;
+            copy_len as u32
+        }) {
+            return copy_len;
         }
     }
     0
@@ -3686,7 +3695,7 @@ pub extern "C" fn copy_active_pgs_rgba(out_buf: *mut u8, max_len: usize) -> u32 
 #[no_mangle]
 pub extern "C" fn has_active_ass() -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        controller.get_active_ass_event().is_some()
+        controller.with_active_ass_event(|_, _| ()).is_some()
     } else {
         false
     }
@@ -3701,60 +3710,64 @@ pub extern "C" fn get_active_ass_info(
     max_spans: usize,
 ) -> bool {
     if let Ok(controller) = CONTROLLER.try_lock() {
-        if let Some((event, script_info)) = controller.get_active_ass_event() {
-            if !out_info.is_null() {
-                let info = AssSubtitleInfo {
-                    alignment: event.alignment as u32,
-                    has_pos: if event.pos.is_some() { 1 } else { 0 },
-                    pos_x: event.pos.map(|p| p.0).unwrap_or(0.0),
-                    pos_y: event.pos.map(|p| p.1).unwrap_or(0.0),
-                    play_res_x: script_info.play_res_x as f32,
-                    play_res_y: script_info.play_res_y as f32,
-                    start_ms: event.start_ms,
-                    end_ms: event.end_ms,
-                    span_count: event.spans.len().min(max_spans) as u32,
-                };
-                unsafe {
-                    *out_info = info;
-                }
-            }
-
-            if !out_text.is_null() && max_text_len > 0 {
-                let bytes = event.text.as_bytes();
-                let copy_len = bytes.len().min(max_text_len - 1);
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_text as *mut u8, copy_len);
-                    *out_text.add(copy_len) = 0;
-                }
-            }
-
-            if !out_spans.is_null() && max_spans > 0 {
-                let count = event.spans.len().min(max_spans);
-                let mut current_offset: u32 = 0;
-                for i in 0..count {
-                    let span = &event.spans[i];
-                    let span_len = span.text.len() as u32;
-                    let ffi_span = AssSpanFfi {
-                        char_offset: current_offset,
-                        char_length: span_len,
-                        r: span.colour.r,
-                        g: span.colour.g,
-                        b: span.colour.b,
-                        a: span.colour.a,
-                        bold: if span.bold { 1 } else { 0 },
-                        italic: if span.italic { 1 } else { 0 },
-                        _reserved: 0,
-                        font_size: span.font_size,
+        return controller
+            .with_active_ass_event(|event, script_info| {
+                if !out_info.is_null() {
+                    let info = AssSubtitleInfo {
+                        alignment: event.alignment as u32,
+                        has_pos: if event.pos.is_some() { 1 } else { 0 },
+                        pos_x: event.pos.map(|p| p.0).unwrap_or(0.0),
+                        pos_y: event.pos.map(|p| p.1).unwrap_or(0.0),
+                        play_res_x: script_info.play_res_x as f32,
+                        play_res_y: script_info.play_res_y as f32,
+                        start_ms: event.start_ms,
+                        end_ms: event.end_ms,
+                        span_count: event.spans.len().min(max_spans) as u32,
                     };
                     unsafe {
-                        *out_spans.add(i) = ffi_span;
+                        *out_info = info;
                     }
-                    current_offset += span_len;
                 }
-            }
 
-            return true;
-        }
+                if !out_text.is_null() && max_text_len > 0 {
+                    let bytes = event.text.as_bytes();
+                    let copy_len = bytes.len().min(max_text_len - 1);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            out_text as *mut u8,
+                            copy_len,
+                        );
+                        *out_text.add(copy_len) = 0;
+                    }
+                }
+
+                if !out_spans.is_null() && max_spans > 0 {
+                    let count = event.spans.len().min(max_spans);
+                    let mut current_offset: u32 = 0;
+                    for i in 0..count {
+                        let span = &event.spans[i];
+                        let span_len = span.text.len() as u32;
+                        let ffi_span = AssSpanFfi {
+                            char_offset: current_offset,
+                            char_length: span_len,
+                            r: span.colour.r,
+                            g: span.colour.g,
+                            b: span.colour.b,
+                            a: span.colour.a,
+                            bold: if span.bold { 1 } else { 0 },
+                            italic: if span.italic { 1 } else { 0 },
+                            _reserved: 0,
+                            font_size: span.font_size,
+                        };
+                        unsafe {
+                            *out_spans.add(i) = ffi_span;
+                        }
+                        current_offset += span_len;
+                    }
+                }
+            })
+            .is_some();
     }
     false
 }
