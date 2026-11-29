@@ -56,6 +56,7 @@ import com.tucavr.playlist.Playlist
 import com.tucavr.playlist.PlaylistItem
 import com.tucavr.playlist.PlaylistQueueManager
 import com.tucavr.playlist.toPlaybackSource
+import com.tucavr.subtitles.SubtitleCanvasRasterizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -279,7 +280,7 @@ class VRActivity : NativeActivity() {
     }
 
     private val subtitleRasterizer =
-        com.tucavr.subtitles.SubtitleCanvasRasterizer { seq, rgba, width, height ->
+        SubtitleCanvasRasterizer { seq, rgba, width, height ->
             nativeUpdateTextSubtitleBitmap(seq, rgba, width, height)
         }
 
@@ -1458,6 +1459,19 @@ class VRActivity : NativeActivity() {
             }
         }
 
+        @JvmStatic
+        fun requestSubtitleRasterize(
+            activity: VRActivity,
+            seq: Long,
+            utf8Text: ByteArray,
+            alignment: Int,
+            playResY: Float,
+            packedSpans: IntArray?,
+        ) {
+            val text = String(utf8Text, Charsets.UTF_8)
+            activity.subtitleRasterizer.requestRasterize(seq, text, alignment, playResY, packedSpans)
+        }
+
         /**
          * "Buffer estilo YouTube" (ver media_logic::buffer_gate no lado
          * Rust): segundos de video ja bufferizados a frente do ponteiro de
@@ -1465,18 +1479,6 @@ class VRActivity : NativeActivity() {
          * (~10x/s). Alimenta a barra cinza (secondaryProgress) do SeekBar em
          * VRControlsPresentation — mesmo indicador que o YouTube usa.
          */
-        @JvmStatic
-        fun requestSubtitleRasterize(
-            activity: VRActivity,
-            seq: Long,
-            utf8Text: ByteArray,
-            alignment: Int,
-            packedSpans: IntArray?,
-        ) {
-            val text = String(utf8Text, Charsets.UTF_8)
-            activity.subtitleRasterizer.requestRasterize(seq, text, alignment, packedSpans)
-        }
-
         @JvmStatic
         fun updateBufferedProgress(
             activity: VRActivity,

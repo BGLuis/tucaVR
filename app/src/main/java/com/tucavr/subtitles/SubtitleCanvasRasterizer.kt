@@ -41,6 +41,7 @@ class SubtitleCanvasRasterizer(
         seq: Long,
         text: String,
         alignment: Int,
+        playResY: Float,
         packedSpans: IntArray?,
     ) {
         latestSeq.set(seq)
@@ -48,7 +49,7 @@ class SubtitleCanvasRasterizer(
         val spansCopy = packedSpans?.copyOf()
         executor.execute {
             if (latestSeq.get() != seq) return@execute
-            val rendered = rasterize(text, alignment, parsePackedAssSpans(spansCopy)) ?: return@execute
+            val rendered = rasterize(text, alignment, playResY, parsePackedAssSpans(spansCopy)) ?: return@execute
             if (latestSeq.get() != seq) return@execute
             onBitmapReady(seq, rendered.rgba, rendered.width, rendered.height)
         }
@@ -68,6 +69,7 @@ class SubtitleCanvasRasterizer(
     private fun rasterize(
         text: String,
         alignment: Int,
+        playResY: Float,
         spans: List<SubtitleSpanStyle>,
     ): RasterResult? {
         val align =
@@ -77,8 +79,8 @@ class SubtitleCanvasRasterizer(
                 SubtitleHorizontalAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
             }
 
-        val fillText = buildSpannable(text, spans, includeColor = true)
-        val strokeText = buildSpannable(text, spans, includeColor = false)
+        val fillText = buildSpannable(text, spans, playResY, includeColor = true)
+        val strokeText = buildSpannable(text, spans, playResY, includeColor = false)
 
         val strokePaint =
             TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
@@ -155,6 +157,7 @@ class SubtitleCanvasRasterizer(
     private fun buildSpannable(
         text: String,
         spans: List<SubtitleSpanStyle>,
+        playResY: Float,
         includeColor: Boolean,
     ): CharSequence {
         if (spans.isEmpty()) return text
@@ -187,7 +190,7 @@ class SubtitleCanvasRasterizer(
                 )
             }
             if (span.fontSize > 0f) {
-                val ratio = (span.fontSize / ASS_REFERENCE_FONT_SIZE).coerceIn(0.6f, 1.8f)
+                val ratio = assFontSizeRatio(span.fontSize, playResY, BASE_FONT_SIZE_PX).coerceIn(0.6f, 1.8f)
                 if (kotlin.math.abs(ratio - 1f) > 0.05f) {
                     builder.setSpan(
                         RelativeSizeSpan(ratio),
@@ -204,7 +207,6 @@ class SubtitleCanvasRasterizer(
     companion object {
         private val SUBTITLE_TYPEFACE: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         private const val BASE_FONT_SIZE_PX = 58f
-        private const val ASS_REFERENCE_FONT_SIZE = 48f
         private const val OUTLINE_STROKE_WIDTH_PX = 7.5f
         private const val SHADOW_RADIUS_PX = 5f
         private const val SHADOW_OFFSET_Y_PX = 3f

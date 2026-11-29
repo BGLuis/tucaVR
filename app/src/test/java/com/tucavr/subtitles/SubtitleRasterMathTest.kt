@@ -64,6 +64,19 @@ class SubtitleRasterMathTest {
     }
 
     @Test
+    fun `assFontSizeRatio scales ASS Fontsize from the script resolution`() {
+        // The same on-screen height authored at two script resolutions renders at the same size.
+        assertEquals(assFontSizeRatio(36f, 540f, 58f), assFontSizeRatio(72f, 1080f, 58f), 1e-4f)
+        // 72 units on a 1080-line script are 72 px on the 1080 px reference frame.
+        assertEquals(72f / 58f, assFontSizeRatio(72f, 1080f, 58f), 1e-4f)
+        // Parser defaults (PlayResY 288, Fontsize 20) map to 75 px, as libass draws them on a 1080p frame.
+        assertEquals(75f / 58f, assFontSizeRatio(20f, 288f, 58f), 1e-4f)
+        // A missing or invalid PlayResY falls back to the ASS default of 288.
+        assertEquals(assFontSizeRatio(20f, 288f, 58f), assFontSizeRatio(20f, 0f, 58f), 1e-4f)
+        assertEquals(assFontSizeRatio(20f, 288f, 58f), assFontSizeRatio(20f, Float.NaN, 58f), 1e-4f)
+    }
+
+    @Test
     fun `unpremultiplyRgbaInPlace restores straight alpha without altering opaque or transparent pixels`() {
         // Pixel 0: transparent (0,0,0,0) -> unchanged
         // Pixel 1: opaque white (255,255,255,255) -> unchanged

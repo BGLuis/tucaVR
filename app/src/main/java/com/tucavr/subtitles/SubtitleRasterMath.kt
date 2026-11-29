@@ -113,6 +113,30 @@ fun utf8ByteRangeToUtf16(
     return utf16Start until utf16End.coerceAtMost(text.length)
 }
 
+/** `PlayResY` that ASS renderers assume when a script does not declare one. */
+const val ASS_DEFAULT_PLAY_RES_Y: Float = 288f
+
+/**
+ * Height, in raster pixels, of the frame the subtitle canvas is laid out against. The native side
+ * maps 1920 canvas pixels to the width of a 16:9 screen (`kTextSubtitleReferenceWidthPx` in
+ * `native/include/subtitle_layout.h`), so 1080 pixels span its height.
+ */
+const val SUBTITLE_REFERENCE_FRAME_HEIGHT_PX: Float = 1080f
+
+/**
+ * Size of an ASS span relative to [baseFontSizePx]. ASS `Fontsize` is expressed in script
+ * resolution units, so it is scaled from the script's `PlayResY` to the reference frame height
+ * first; otherwise the same on-screen size would differ between scripts authored at 288 and 1080.
+ */
+fun assFontSizeRatio(
+    fontSize: Float,
+    playResY: Float,
+    baseFontSizePx: Float,
+): Float {
+    val scriptHeight = if (playResY.isFinite() && playResY > 0f) playResY else ASS_DEFAULT_PLAY_RES_Y
+    return fontSize * (SUBTITLE_REFERENCE_FRAME_HEIGHT_PX / scriptHeight) / baseFontSizePx
+}
+
 /**
  * Converts ASS numpad alignment (1..9) into horizontal text alignment.
  */

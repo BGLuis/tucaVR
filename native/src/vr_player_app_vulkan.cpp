@@ -6321,6 +6321,7 @@ static void RequestKotlinSubtitleRasterize(
     const char* utf8Text,
     size_t textLen,
     uint32_t alignment,
+    float playResY,
     const vrplayer::AssSpanFfi* spans,
     uint32_t spanCount) {
     android_app* app = state.app;
@@ -6336,7 +6337,7 @@ static void RequestKotlinSubtitleRasterize(
         jobject activityObj = app->activity->clazz;
         jclass vrActivityClass = env->GetObjectClass(activityObj);
         jmethodID method = env->GetStaticMethodID(
-            vrActivityClass, "requestSubtitleRasterize", "(Lcom/tucavr/VRActivity;J[BI[I)V");
+            vrActivityClass, "requestSubtitleRasterize", "(Lcom/tucavr/VRActivity;J[BIF[I)V");
         if (method) {
             // Pass raw UTF-8 bytes via jbyteArray rather than NewStringUTF so 4-byte Unicode
             // codepoints (emojis) never violate ART's Modified UTF-8 check.
@@ -6372,7 +6373,7 @@ static void RequestKotlinSubtitleRasterize(
 
                 env->CallStaticVoidMethod(
                     vrActivityClass, method, activityObj, static_cast<jlong>(seq), jTextBytes,
-                    static_cast<jint>(alignment), jSpans);
+                    static_cast<jint>(alignment), static_cast<jfloat>(playResY), jSpans);
                 if (env->ExceptionCheck()) {
                     env->ExceptionClear();
                     LOGE("requestSubtitleRasterize threw a Java exception");
@@ -6481,8 +6482,9 @@ static void UpdateSubtitlesForFrame(AppState& state) {
         state.textSubtitleVisible = false;
 
         const uint64_t seq = g_textSubtitleSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
-        RequestKotlinSubtitleRasterize(
-            state, seq, subTextBuf, textLen, alignment, hasAss ? assSpans : nullptr, spanCount);
+        RequestKotlinSubtitleRasterize(state, seq, subTextBuf, textLen, alignment,
+                                       hasAss ? assInfo.play_res_y : 0.0f, hasAss ? assSpans : nullptr,
+                                       spanCount);
     }
 
     // 3. Upload completed raster bitmap if it matches the latest requested cue.
