@@ -49,6 +49,9 @@ struct EmbeddedStreamBuffer {
     entries: Vec<SubtitleEntry>,
     ass: Option<AssSubtitle>,
     pgs: Vec<PgsSubtitle>,
+    // `pgs` is in insertion order, not playback order: a cue re-decoded after a backward seek
+    // replaces its cached copy in place, so `CloseAt` must find the open cue by its start.
+    open_pgs_start_ms: Option<u64>,
 }
 
 impl EmbeddedStreamBuffer {
@@ -93,13 +96,19 @@ impl EmbeddedStreamBuffer {
     fn apply_pgs_event(&mut self, event: PgsStreamEvent) {
         match event {
             PgsStreamEvent::CloseAt(pts_ms) => {
-                if let Some(last) = self.pgs.last_mut() {
-                    if last.end_ms == u64::MAX {
-                        last.end_ms = pts_ms.max(last.start_ms);
-                    }
+                let Some(open_start) = self.open_pgs_start_ms.take() else {
+                    return;
+                };
+                if let Some(open) = self
+                    .pgs
+                    .iter_mut()
+                    .find(|p| p.start_ms == open_start && p.end_ms == u64::MAX)
+                {
+                    open.end_ms = pts_ms.max(open.start_ms);
                 }
             }
             PgsStreamEvent::Open(sub) => {
+                self.open_pgs_start_ms = Some(sub.start_ms);
                 if let Some(existing) = self.pgs.iter_mut().find(|p| p.start_ms == sub.start_ms) {
                     *existing = sub;
                     return;
@@ -114,6 +123,7 @@ impl EmbeddedStreamBuffer {
 
     fn drop_unclosed_pgs(&mut self) {
         self.pgs.retain(|p| p.end_ms != u64::MAX);
+        self.open_pgs_start_ms = None;
     }
 }
 
@@ -663,6 +673,36 @@ Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,
             );
         }
         assert!(store.lock().embedded.get(&5).unwrap().pgs.len() <= MAX_CACHED_PGS_CUES);
+    }
+
+    #[test]
+    fn backward_seek_redecoding_a_cached_pgs_cue_closes_it_again() {
+        let store = SubtitleStore::new();
+        let session = store.begin_session();
+        store.select_embedded_stream(5);
+        for (start, end) in [(1_000, 2_000), (5_000, 6_000)] {
+            store.apply_embedded_pgs_events(
+                session,
+                5,
+                vec![
+                    PgsStreamEvent::Open(pgs_cue(start, u64::MAX, 255)),
+                    PgsStreamEvent::CloseAt(end),
+                ],
+            );
+        }
+
+        // Seeking back re-demuxes the first cue's opening and clearing display sets.
+        store.drop_unclosed_pgs_on_seek(session);
+        store.apply_embedded_pgs_events(
+            session,
+            5,
+            vec![PgsStreamEvent::Open(pgs_cue(1_000, u64::MAX, 255))],
+        );
+        store.apply_embedded_pgs_events(session, 5, vec![PgsStreamEvent::CloseAt(2_000)]);
+
+        assert_eq!(store.with_active_pgs(1_500, 0, |p| p.end_ms), Some(2_000));
+        assert_eq!(store.with_active_pgs(3_000, 0, |_| ()), None);
+        assert_eq!(store.with_active_pgs(5_500, 0, |p| p.end_ms), Some(6_000));
     }
 
     #[test]
