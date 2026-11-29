@@ -482,7 +482,7 @@ Adreno 740 tile-based GMEM:
   `state.renderPass` (`pipeline`, `videoPipeline`, `uiPipeline`,
   `stereoPipeline`/`stereoFlatPipeline`/`stereoCubemapPipeline`,
   `photoStereoPipeline`/`photoStereoFlatPipeline`, `beamPipeline`,
-  `feedbackPipeline`, `subtitlePipeline`, `envPipeline`, `skyboxPipeline`,
+  `feedbackPipeline`, `envPipeline`, `skyboxPipeline`,
   `particlesPipeline`, `envFadePipeline`, and `ambientHaloPipeline`) set
   `rasterizationSamples = state.msaaSamples`. The offscreen 16×16 ambient
   downsample pass (`state.ambientRenderPass` / `ambientDownsamplePipeline`) and

@@ -351,6 +351,13 @@ extern std::vector<uint8_t> g_scrubOverlayRgba;
 extern uint32_t g_scrubOverlayWidth;
 extern uint32_t g_scrubOverlayHeight;
 extern std::mutex g_scrubOverlayMutex;
+extern std::atomic<uint64_t> g_textSubtitleSeq;
+extern std::atomic<bool> g_textSubtitleDirty;
+extern std::vector<uint8_t> g_textSubtitleRgba;
+extern uint32_t g_textSubtitleWidth;
+extern uint32_t g_textSubtitleHeight;
+extern uint64_t g_textSubtitleReadySeq;
+extern std::mutex g_textSubtitleMutex;
 extern std::atomic<bool> g_requestUiPanelVisible;
 extern std::atomic<bool> g_requestUiPanelHidden;
 extern std::atomic<bool> g_requestControlsPanelVisible;
@@ -1771,6 +1778,29 @@ Java_com_tucavr_VRActivity_nativeSetAudioScreenLocked(JNIEnv* env, jobject, jboo
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeSetSubtitleTrack(JNIEnv* env, jobject, jint trackIndex) {
     set_subtitle_track((int32_t)trackIndex);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeUpdateTextSubtitleBitmap(
+    JNIEnv* env, jobject, jlong seq, jbyteArray rgba, jint width, jint height) {
+    if (!rgba || width <= 0 || height <= 0) return;
+    const uint64_t seqU64 = static_cast<uint64_t>(seq);
+    if (seqU64 != g_textSubtitleSeq.load(std::memory_order_acquire)) {
+        return;
+    }
+    const jsize len = env->GetArrayLength(rgba);
+    const size_t expected = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    if (len < 0 || static_cast<size_t>(len) < expected) return;
+    std::vector<uint8_t> buf(static_cast<size_t>(len));
+    env->GetByteArrayRegion(rgba, 0, len, reinterpret_cast<jbyte*>(buf.data()));
+    {
+        std::lock_guard<std::mutex> lock(g_textSubtitleMutex);
+        g_textSubtitleRgba = std::move(buf);
+        g_textSubtitleWidth = static_cast<uint32_t>(width);
+        g_textSubtitleHeight = static_cast<uint32_t>(height);
+        g_textSubtitleReadySeq = seqU64;
+    }
+    g_textSubtitleDirty.store(true, std::memory_order_release);
 }
 
 extern "C" JNIEXPORT jint JNICALL

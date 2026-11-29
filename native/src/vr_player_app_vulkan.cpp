@@ -88,9 +88,6 @@ static_assert(VK_SAMPLE_COUNT_1_BIT == vrplayer::kMsaaSampleCount1 &&
 #include "stereo.frag.h"
 #include "stereo_cubemap.vert.h"
 #include "stereo_cubemap.frag.h"
-#include "font_atlas_roboto.h"
-#include "subtitle.vert.h"
-#include "subtitle.frag.h"
 #include "subtitle_layout.h"
 #include "environment.vert.h"
 #include "environment.frag.h"
@@ -452,6 +449,15 @@ std::atomic<float> g_photoPanX{0.0f};
 std::atomic<float> g_photoPanY{0.0f};
 std::mutex g_photoMutex;
 
+// Rasterized text/ASS subtitle bitmap uploaded from Kotlin Canvas (SubtitleCanvasRasterizer)
+std::atomic<uint64_t> g_textSubtitleSeq{0};
+std::atomic<bool> g_textSubtitleDirty{false};
+std::vector<uint8_t> g_textSubtitleRgba;
+uint32_t g_textSubtitleWidth = 0;
+uint32_t g_textSubtitleHeight = 0;
+uint64_t g_textSubtitleReadySeq = 0;
+std::mutex g_textSubtitleMutex;
+
 void ResetGlobalState() {
     g_scrubOverlayDirty.store(false);
     g_scrubOverlayVisible.store(false);
@@ -460,6 +466,15 @@ void ResetGlobalState() {
         g_scrubOverlayRgba.clear();
         g_scrubOverlayWidth = 0;
         g_scrubOverlayHeight = 0;
+    }
+    g_textSubtitleSeq.fetch_add(1);
+    g_textSubtitleDirty.store(false);
+    {
+        std::lock_guard<std::mutex> lock(g_textSubtitleMutex);
+        g_textSubtitleRgba.clear();
+        g_textSubtitleWidth = 0;
+        g_textSubtitleHeight = 0;
+        g_textSubtitleReadySeq = 0;
     }
     g_requestUiPanelVisible.store(false);
     g_requestUiPanelHidden.store(false);
@@ -1389,22 +1404,18 @@ struct AppState {
     float beamStart[3] = {0, 0, 0};
     float beamEnd[3]   = {0, 0, -2};
 
-    // Estagio 6 — pipeline de legendas MSDF (T9.3)
-    VkPipelineLayout subtitlePipelineLayout = VK_NULL_HANDLE;
-    VkPipeline subtitlePipeline = VK_NULL_HANDLE;
-    VkSampler subtitleSampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout subtitleDescriptorSetLayout = VK_NULL_HANDLE;
-    VkDescriptorPool subtitleDescriptorPool = VK_NULL_HANDLE;
-    VkDescriptorSet subtitleDescriptorSet = VK_NULL_HANDLE;
-    VkImage subtitleImage = VK_NULL_HANDLE;
-    VkDeviceMemory subtitleImageMemory = VK_NULL_HANDLE;
-    VkImageView subtitleImageView = VK_NULL_HANDLE;
-    VkBuffer subtitleVertexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory subtitleVertexMemory = VK_NULL_HANDLE;
-    VkBuffer subtitleIndexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory subtitleIndexMemory = VK_NULL_HANDLE;
-    uint32_t subtitleIndexCount = 0;
-    std::string lastSubtitleText = "";
+    // Rasterized text/ASS subtitles (Android Canvas -> RGBA sRGB texture via uiPipeline)
+    VkDescriptorPool textSubtitleDescriptorPool = VK_NULL_HANDLE;
+    VkDescriptorSet textSubtitleDescriptorSet = VK_NULL_HANDLE;
+    VkImage textSubtitleImage = VK_NULL_HANDLE;
+    VkDeviceMemory textSubtitleImageMemory = VK_NULL_HANDLE;
+    VkImageView textSubtitleImageView = VK_NULL_HANDLE;
+    uint32_t textSubtitleTexWidth = 0;
+    uint32_t textSubtitleTexHeight = 0;
+    bool textSubtitleReady = false;
+    bool textSubtitleVisible = false;
+    std::string requestedTextSubtitleKey = "";
+    std::string uploadedTextSubtitleKey = "";
     float subtitleScale = 1.0f;
     // Legendas PGS (Fase 0.3 T7.4)
     VkDescriptorPool pgsSubtitleDescriptorPool = VK_NULL_HANDLE;
@@ -1415,6 +1426,8 @@ struct AppState {
     uint32_t pgsSubtitleTexWidth = 0;
     uint32_t pgsSubtitleTexHeight = 0;
     bool pgsSubtitleReady = false;
+    bool pgsActiveThisFrame = false;
+    vrplayer::PgsSubtitleInfo activePgsInfo{};
     uint64_t lastPgsId = 0;
 
     // Legendas ASS (Fase 0.3 T7.2)
@@ -6190,206 +6203,14 @@ void CreateFeedbackResources(AppState& state) {
 }
 
 // ============================================================================
-// Pipeline de Legendas MSDF (T9.3)
+// Subtitles: PGS bitmaps + Android Canvas rasterized text/ASS textures
 // ============================================================================
-
-struct SubtitlePushConstants {
-    Mat4 mvp;
-    float textColor[4];
-    float outlineColor[4];
-    float textScale;
-    float outlineWidth;
-};
-
-struct SubtitleVertex {
-    float pos[3];
-    float uv[2];
-    float color[4];
-};
-
-void CreateSubtitlePipeline(AppState& state) {
-    // 1. Criar sampler linear para o atlas de fontes
-    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    samplerInfo.magFilter = VK_FILTER_LINEAR;
-    samplerInfo.minFilter = VK_FILTER_LINEAR;
-    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    VKR(vkCreateSampler(state.vkDevice, &samplerInfo, nullptr, &state.subtitleSampler));
-
-    // 2. Descriptor set layout
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    binding.pImmutableSamplers = &state.subtitleSampler;
-
-    VkDescriptorSetLayoutCreateInfo dsLayout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dsLayout.bindingCount = 1;
-    dsLayout.pBindings = &binding;
-    VKR(vkCreateDescriptorSetLayout(state.vkDevice, &dsLayout, nullptr, &state.subtitleDescriptorSetLayout));
-
-    // 3. Descriptor pool & set
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
-    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    poolInfo.maxSets = 1;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
-    VKR(vkCreateDescriptorPool(state.vkDevice, &poolInfo, nullptr, &state.subtitleDescriptorPool));
-
-    VkDescriptorSetAllocateInfo dsAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dsAlloc.descriptorPool = state.subtitleDescriptorPool;
-    dsAlloc.descriptorSetCount = 1;
-    dsAlloc.pSetLayouts = &state.subtitleDescriptorSetLayout;
-    VKR(vkAllocateDescriptorSets(state.vkDevice, &dsAlloc, &state.subtitleDescriptorSet));
-
-    // 4. Push constants e Pipeline layout
-    VkPushConstantRange pcRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SubtitlePushConstants)};
-    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &state.subtitleDescriptorSetLayout;
-    layoutInfo.pushConstantRangeCount = 1;
-    layoutInfo.pPushConstantRanges = &pcRange;
-    VKR(vkCreatePipelineLayout(state.vkDevice, &layoutInfo, nullptr, &state.subtitlePipelineLayout));
-
-    // 5. Shaders
-    VkShaderModule vertMod, fragMod;
-    VkShaderModuleCreateInfo smInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smInfo.codeSize = sizeof(kSubtitleVertSpirv); smInfo.pCode = reinterpret_cast<const uint32_t*>(kSubtitleVertSpirv);
-    VKR(vkCreateShaderModule(state.vkDevice, &smInfo, nullptr, &vertMod));
-    smInfo.codeSize = sizeof(kSubtitleFragSpirv); smInfo.pCode = reinterpret_cast<const uint32_t*>(kSubtitleFragSpirv);
-    VKR(vkCreateShaderModule(state.vkDevice, &smInfo, nullptr, &fragMod));
-
-    VkPipelineShaderStageCreateInfo stages[2] = {};
-    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT; stages[0].module = vertMod; stages[0].pName = "main";
-    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = fragMod; stages[1].pName = "main";
-
-    // 6. Vertex Input
-    VkVertexInputBindingDescription bindDesc{0, sizeof(SubtitleVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attrs[3] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(SubtitleVertex, pos)},
-        {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(SubtitleVertex, uv)},
-        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SubtitleVertex, color)},
-    };
-    VkPipelineVertexInputStateCreateInfo vtxInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vtxInput.vertexBindingDescriptionCount = 1; vtxInput.pVertexBindingDescriptions = &bindDesc;
-    vtxInput.vertexAttributeDescriptionCount = 3; vtxInput.pVertexAttributeDescriptions = attrs;
-
-    VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-    VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    vp.viewportCount = 1; vp.scissorCount = 1;
-    VkDynamicState dynStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dyn.dynamicStateCount = 2; dyn.pDynamicStates = dynStates;
-
-    VkPipelineRasterizationStateCreateInfo rast{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rast.polygonMode = VK_POLYGON_MODE_FILL; rast.cullMode = VK_CULL_MODE_NONE;
-    rast.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rast.lineWidth = 1.0f;
-
-    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = state.msaaSamples;
-
-    VkPipelineColorBlendAttachmentState blendAtt{};
-    blendAtt.blendEnable = VK_TRUE;
-    blendAtt.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-    blendAtt.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blendAtt.colorBlendOp = VK_BLEND_OP_ADD;
-    blendAtt.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    blendAtt.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blendAtt.alphaBlendOp = VK_BLEND_OP_ADD;
-    blendAtt.colorWriteMask = 0xF;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1; blend.pAttachments = &blendAtt;
-
-    VkPipelineDepthStencilStateCreateInfo dsState{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    dsState.depthTestEnable = VK_FALSE; dsState.depthWriteEnable = VK_FALSE;
-
-    VkGraphicsPipelineCreateInfo pipeInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pipeInfo.stageCount = 2; pipeInfo.pStages = stages;
-    pipeInfo.pVertexInputState = &vtxInput; pipeInfo.pInputAssemblyState = &ia;
-    pipeInfo.pViewportState = &vp; pipeInfo.pRasterizationState = &rast;
-    pipeInfo.pMultisampleState = &ms; pipeInfo.pColorBlendState = &blend;
-    pipeInfo.pDepthStencilState = &dsState; pipeInfo.pDynamicState = &dyn;
-    pipeInfo.layout = state.subtitlePipelineLayout; pipeInfo.renderPass = state.renderPass;
-    VKR(vkCreateGraphicsPipelines(state.vkDevice, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &state.subtitlePipeline));
-
-    vkDestroyShaderModule(state.vkDevice, vertMod, nullptr);
-    vkDestroyShaderModule(state.vkDevice, fragMod, nullptr);
-
-    // 7. Criar e preencher a textura do atlas de fonte
-    CreateUiImage(state, vrplayer::kFontAtlasWidth, vrplayer::kFontAtlasHeight, state.subtitleImage, state.subtitleImageMemory, state.subtitleImageView);
-    std::vector<uint8_t> atlasBytes(vrplayer::kFontAtlasWidth * vrplayer::kFontAtlasHeight * 4);
-    vrplayer::GenerateFontAtlasBitmap(atlasBytes.data(), vrplayer::kFontAtlasWidth, vrplayer::kFontAtlasHeight);
-    UpdateUiImageFromBytes(state, atlasBytes.data(), vrplayer::kFontAtlasWidth, vrplayer::kFontAtlasHeight, state.subtitleImage);
-
-    // Atualizar descriptor set com a imagem do atlas
-    VkDescriptorImageInfo imgInfo{};
-    imgInfo.sampler = state.subtitleSampler;
-    imgInfo.imageView = state.subtitleImageView;
-    imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = state.subtitleDescriptorSet;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &imgInfo;
-    vkUpdateDescriptorSets(state.vkDevice, 1, &write, 0, nullptr);
-
-    // 8. Alocar vertex buffer e index buffer dinâmicos para até 1024 caracteres
-    const size_t maxVerts = 4096;
-    const size_t maxIndices = 6144;
-    
-    VkBufferCreateInfo vbInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    vbInfo.size = maxVerts * sizeof(SubtitleVertex);
-    vbInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    VKR(vkCreateBuffer(state.vkDevice, &vbInfo, nullptr, &state.subtitleVertexBuffer));
-
-    VkMemoryRequirements vmr;
-    vkGetBufferMemoryRequirements(state.vkDevice, state.subtitleVertexBuffer, &vmr);
-    VkPhysicalDeviceMemoryProperties mp;
-    vkGetPhysicalDeviceMemoryProperties(state.vkPhysicalDevice, &mp);
-    uint32_t vmIdx = UINT32_MAX;
-    const auto hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
-        if ((vmr.memoryTypeBits & (1u << i)) && ((mp.memoryTypes[i].propertyFlags & hv) == hv)) {
-            vmIdx = i; break;
-        }
-    }
-    VkMemoryAllocateInfo vai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    vai.allocationSize = vmr.size; vai.memoryTypeIndex = vmIdx;
-    VKR(vkAllocateMemory(state.vkDevice, &vai, nullptr, &state.subtitleVertexMemory));
-    VKR(vkBindBufferMemory(state.vkDevice, state.subtitleVertexBuffer, state.subtitleVertexMemory, 0));
-
-    VkBufferCreateInfo ibInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    ibInfo.size = maxIndices * sizeof(uint32_t);
-    ibInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    VKR(vkCreateBuffer(state.vkDevice, &ibInfo, nullptr, &state.subtitleIndexBuffer));
-
-    VkMemoryRequirements imr;
-    vkGetBufferMemoryRequirements(state.vkDevice, state.subtitleIndexBuffer, &imr);
-    uint32_t imIdx = UINT32_MAX;
-    for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
-        if ((imr.memoryTypeBits & (1u << i)) && ((mp.memoryTypes[i].propertyFlags & hv) == hv)) {
-            imIdx = i; break;
-        }
-    }
-    VkMemoryAllocateInfo iai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    iai.allocationSize = imr.size; iai.memoryTypeIndex = imIdx;
-    VKR(vkAllocateMemory(state.vkDevice, &iai, nullptr, &state.subtitleIndexMemory));
-    VKR(vkBindBufferMemory(state.vkDevice, state.subtitleIndexBuffer, state.subtitleIndexMemory, 0));
-
-    LOGI("Estagio 6: pipeline de legendas MSDF criado com sucesso");
-}
 
 static void EnsurePgsSubtitleTexture(AppState& state, uint32_t width, uint32_t height) {
     if (!state.pgsSubtitleReady || state.pgsSubtitleTexWidth != width || state.pgsSubtitleTexHeight != height) {
+        if (state.pgsSubtitleImageView != VK_NULL_HANDLE || state.pgsSubtitleImage != VK_NULL_HANDLE) {
+            vkQueueWaitIdle(state.vkQueue);
+        }
         if (state.pgsSubtitleImageView != VK_NULL_HANDLE) {
             vkDestroyImageView(state.vkDevice, state.pgsSubtitleImageView, nullptr);
             state.pgsSubtitleImageView = VK_NULL_HANDLE;
@@ -6440,258 +6261,317 @@ static void EnsurePgsSubtitleTexture(AppState& state, uint32_t width, uint32_t h
     vkUpdateDescriptorSets(state.vkDevice, 1, &write, 0, nullptr);
 }
 
-static bool DrawPgsSubtitle(AppState& state, VkCommandBuffer cmd, const Mat4& proj, const Mat4& view, XrVector3f headCenter) {
+static void EnsureTextSubtitleTexture(AppState& state, uint32_t width, uint32_t height) {
+    if (!state.textSubtitleReady || state.textSubtitleTexWidth != width || state.textSubtitleTexHeight != height) {
+        if (state.textSubtitleImageView != VK_NULL_HANDLE || state.textSubtitleImage != VK_NULL_HANDLE) {
+            vkQueueWaitIdle(state.vkQueue);
+        }
+        if (state.textSubtitleImageView != VK_NULL_HANDLE) {
+            vkDestroyImageView(state.vkDevice, state.textSubtitleImageView, nullptr);
+            state.textSubtitleImageView = VK_NULL_HANDLE;
+        }
+        if (state.textSubtitleImage != VK_NULL_HANDLE) {
+            vkDestroyImage(state.vkDevice, state.textSubtitleImage, nullptr);
+            state.textSubtitleImage = VK_NULL_HANDLE;
+        }
+        if (state.textSubtitleImageMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(state.vkDevice, state.textSubtitleImageMemory, nullptr);
+            state.textSubtitleImageMemory = VK_NULL_HANDLE;
+        }
+        // Android Canvas draws gamma-coded sRGB colors: use an sRGB view so ui.frag decodes on sample
+        // and the eye swapchain's sRGB encode round-trips without double-gamma washing.
+        CreateUiImage(state, width, height, state.textSubtitleImage, state.textSubtitleImageMemory,
+                      state.textSubtitleImageView, VK_FORMAT_R8G8B8A8_SRGB);
+        state.textSubtitleTexWidth = width;
+        state.textSubtitleTexHeight = height;
+        state.textSubtitleReady = true;
+    }
+
+    if (state.textSubtitleDescriptorPool == VK_NULL_HANDLE) {
+        VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+        poolInfo.maxSets = 1;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        VKR(vkCreateDescriptorPool(state.vkDevice, &poolInfo, nullptr, &state.textSubtitleDescriptorPool));
+
+        VkDescriptorSetAllocateInfo dsAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dsAlloc.descriptorPool = state.textSubtitleDescriptorPool;
+        dsAlloc.descriptorSetCount = 1;
+        dsAlloc.pSetLayouts = &state.uiDescriptorSetLayout;
+        VKR(vkAllocateDescriptorSets(state.vkDevice, &dsAlloc, &state.textSubtitleDescriptorSet));
+    }
+
+    VkDescriptorImageInfo imgInfo{};
+    imgInfo.sampler = state.uiSampler;
+    imgInfo.imageView = state.textSubtitleImageView;
+    imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = state.textSubtitleDescriptorSet;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &imgInfo;
+    vkUpdateDescriptorSets(state.vkDevice, 1, &write, 0, nullptr);
+}
+
+static void RequestKotlinSubtitleRasterize(
+    AppState& state,
+    uint64_t seq,
+    const char* utf8Text,
+    size_t textLen,
+    uint32_t alignment,
+    float playResY,
+    const vrplayer::AssSpanFfi* spans,
+    uint32_t spanCount) {
+    android_app* app = state.app;
+    if (!app || !app->activity || !app->activity->vm || !utf8Text || textLen == 0) return;
+
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (app->activity->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
+        if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;
+    }
+    if (env) {
+        jobject activityObj = app->activity->clazz;
+        jclass vrActivityClass = env->GetObjectClass(activityObj);
+        jmethodID method = env->GetStaticMethodID(
+            vrActivityClass, "requestSubtitleRasterize", "(Lcom/tucavr/VRActivity;J[BIF[I)V");
+        if (method) {
+            // Pass raw UTF-8 bytes via jbyteArray rather than NewStringUTF so 4-byte Unicode
+            // codepoints (emojis) never violate ART's Modified UTF-8 check.
+            jbyteArray jTextBytes = env->NewByteArray(static_cast<jsize>(textLen));
+            if (jTextBytes) {
+                env->SetByteArrayRegion(
+                    jTextBytes, 0, static_cast<jsize>(textLen), reinterpret_cast<const jbyte*>(utf8Text));
+
+                jintArray jSpans = nullptr;
+                if (spans && spanCount > 0) {
+                    constexpr int kStride = 5;
+                    std::vector<jint> packed(static_cast<size_t>(spanCount) * kStride);
+                    for (uint32_t i = 0; i < spanCount; ++i) {
+                        const auto& s = spans[i];
+                        const uint32_t argb = (static_cast<uint32_t>(s.a) << 24) |
+                                              (static_cast<uint32_t>(s.r) << 16) |
+                                              (static_cast<uint32_t>(s.g) << 8) |
+                                              static_cast<uint32_t>(s.b);
+                        const jint flags = (s.bold ? 1 : 0) | (s.italic ? 2 : 0);
+                        int32_t fontBits = 0;
+                        memcpy(&fontBits, &s.font_size, sizeof(fontBits));
+                        packed[i * kStride + 0] = static_cast<jint>(s.char_offset);
+                        packed[i * kStride + 1] = static_cast<jint>(s.char_length);
+                        packed[i * kStride + 2] = static_cast<jint>(argb);
+                        packed[i * kStride + 3] = flags;
+                        packed[i * kStride + 4] = static_cast<jint>(fontBits);
+                    }
+                    jSpans = env->NewIntArray(static_cast<jsize>(packed.size()));
+                    if (jSpans) {
+                        env->SetIntArrayRegion(jSpans, 0, static_cast<jsize>(packed.size()), packed.data());
+                    }
+                }
+
+                env->CallStaticVoidMethod(
+                    vrActivityClass, method, activityObj, static_cast<jlong>(seq), jTextBytes,
+                    static_cast<jint>(alignment), static_cast<jfloat>(playResY), jSpans);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    LOGE("requestSubtitleRasterize threw a Java exception");
+                }
+                if (jSpans) env->DeleteLocalRef(jSpans);
+                env->DeleteLocalRef(jTextBytes);
+            }
+        } else {
+            env->ExceptionClear();
+            LOGE("requestSubtitleRasterize NOT FOUND");
+        }
+        env->DeleteLocalRef(vrActivityClass);
+    }
+    if (attached) {
+        app->activity->vm->DetachCurrentThread();
+    }
+}
+
+// Polls active PGS / ASS / text subtitle once per frame BEFORE the eye render pass so all
+// VkImage recreations and staging uploads happen outside vkCmdBeginRenderPass.
+static void UpdateSubtitlesForFrame(AppState& state) {
     if (state.uiPipeline == VK_NULL_HANDLE || state.videoVertexBuffer == VK_NULL_HANDLE) {
-        return false;
+        state.pgsActiveThisFrame = false;
+        state.textSubtitleVisible = false;
+        return;
     }
 
+    // 1. PGS bitmap subtitles take precedence when active.
     vrplayer::PgsSubtitleInfo pgsInfo{};
-    if (!get_active_pgs_info(&pgsInfo.x, &pgsInfo.y, &pgsInfo.width, &pgsInfo.height,
-                             &pgsInfo.screen_width, &pgsInfo.screen_height)) {
-        state.lastPgsId = 0;
-        return false;
+    if (get_active_pgs_info(&pgsInfo.x, &pgsInfo.y, &pgsInfo.width, &pgsInfo.height,
+                            &pgsInfo.screen_width, &pgsInfo.screen_height)) {
+        state.pgsActiveThisFrame = true;
+        state.activePgsInfo = pgsInfo;
+        if (!state.requestedTextSubtitleKey.empty() || state.textSubtitleVisible) {
+            state.requestedTextSubtitleKey.clear();
+            state.textSubtitleVisible = false;
+            g_textSubtitleSeq.fetch_add(1, std::memory_order_acq_rel);
+        }
+
+        const uint64_t currentPgsId = get_active_pgs_id();
+        if (currentPgsId != state.lastPgsId || !state.pgsSubtitleReady ||
+            state.pgsSubtitleTexWidth != pgsInfo.width || state.pgsSubtitleTexHeight != pgsInfo.height) {
+            EnsurePgsSubtitleTexture(state, pgsInfo.width, pgsInfo.height);
+            std::vector<uint8_t> pgsRgba(static_cast<size_t>(pgsInfo.width) * pgsInfo.height * 4);
+            const uint32_t copied = copy_active_pgs_rgba(pgsRgba.data(), pgsRgba.size());
+            if (copied > 0) {
+                UpdateUiImageFromBytes(state, pgsRgba.data(), pgsInfo.width, pgsInfo.height, state.pgsSubtitleImage);
+                state.lastPgsId = currentPgsId;
+            }
+        }
+        return;
+    }
+    state.pgsActiveThisFrame = false;
+    state.lastPgsId = 0;
+
+    // 2. Query ASS or plain text cue from Rust.
+    vrplayer::AssSubtitleInfo assInfo{};
+    char subTextBuf[2048];
+    subTextBuf[0] = '\0';
+    vrplayer::AssSpanFfi assSpans[64];
+    const bool hasAss = get_active_ass_info(&assInfo, subTextBuf, sizeof(subTextBuf), assSpans, 64);
+
+    size_t textLen = 0;
+    uint32_t alignment = 2;
+    uint32_t spanCount = 0;
+    if (hasAss) {
+        textLen = strlen(subTextBuf);
+        alignment = assInfo.alignment;
+        spanCount = assInfo.span_count;
+    } else {
+        textLen = get_active_subtitle_text(subTextBuf, sizeof(subTextBuf));
+        assInfo.alignment = 2;
+        assInfo.has_pos = 0;
+        assInfo.start_ms = 0;
     }
 
-    uint64_t currentPgsId = get_active_pgs_id();
-    if (currentPgsId != state.lastPgsId || !state.pgsSubtitleReady ||
-        state.pgsSubtitleTexWidth != pgsInfo.width || state.pgsSubtitleTexHeight != pgsInfo.height) {
-        EnsurePgsSubtitleTexture(state, pgsInfo.width, pgsInfo.height);
-        std::vector<uint8_t> pgsRgba(static_cast<size_t>(pgsInfo.width) * pgsInfo.height * 4);
-        uint32_t copied = copy_active_pgs_rgba(pgsRgba.data(), pgsRgba.size());
-        if (copied > 0) {
-            UpdateUiImageFromBytes(state, pgsRgba.data(), pgsInfo.width, pgsInfo.height, state.pgsSubtitleImage);
-            state.lastPgsId = currentPgsId;
+    if (textLen == 0) {
+        // Only hide: a CONTROLLER try_lock miss in the bridge also reads as "no cue". Keeping the
+        // requested key, its pending raster and the uploaded texture lets the same cue show again
+        // on the next frame without another Kotlin round-trip.
+        state.textSubtitleVisible = false;
+        return;
+    }
+
+    std::string cueKey;
+    cueKey.reserve(textLen + 32);
+    cueKey.push_back(hasAss ? 'A' : 'T');
+    cueKey.push_back('|');
+    cueKey.append(std::to_string(alignment));
+    cueKey.push_back('|');
+    cueKey.append(std::to_string(assInfo.start_ms));
+    cueKey.push_back('|');
+    cueKey.append(subTextBuf, textLen);
+
+    if (cueKey != state.requestedTextSubtitleKey) {
+        state.requestedTextSubtitleKey = std::move(cueKey);
+        state.lastSubtitleStartMs = assInfo.start_ms;
+        state.currentAssAlignment = alignment;
+        state.currentAssHasPos = hasAss && (assInfo.has_pos != 0);
+        state.currentAssPosX = assInfo.pos_x;
+        state.currentAssPosY = assInfo.pos_y;
+        state.currentAssPlayResX = assInfo.play_res_x;
+        state.currentAssPlayResY = assInfo.play_res_y;
+
+        const uint64_t seq = g_textSubtitleSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+        RequestKotlinSubtitleRasterize(state, seq, subTextBuf, textLen, alignment,
+                                       hasAss ? assInfo.play_res_y : 0.0f, hasAss ? assSpans : nullptr,
+                                       spanCount);
+    }
+
+    // 3. Upload completed raster bitmap if it matches the latest requested cue.
+    if (g_textSubtitleDirty.exchange(false, std::memory_order_acq_rel)) {
+        std::vector<uint8_t> rgba;
+        uint32_t w = 0, h = 0;
+        uint64_t readySeq = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_textSubtitleMutex);
+            rgba.swap(g_textSubtitleRgba);
+            w = g_textSubtitleWidth;
+            h = g_textSubtitleHeight;
+            readySeq = g_textSubtitleReadySeq;
+        }
+        if (readySeq == g_textSubtitleSeq.load(std::memory_order_acquire) &&
+            !rgba.empty() && w > 0 && h > 0 && rgba.size() >= static_cast<size_t>(w) * h * 4) {
+            EnsureTextSubtitleTexture(state, w, h);
+            UpdateUiImageFromBytes(state, rgba.data(), w, h, state.textSubtitleImage);
+            // A matching seq means the raster belongs to the currently requested key: every new
+            // request and every key reset bumps g_textSubtitleSeq.
+            state.uploadedTextSubtitleKey = state.requestedTextSubtitleKey;
         }
     }
 
-    if (!state.pgsSubtitleReady) {
-        return false;
-    }
+    state.textSubtitleVisible =
+        state.textSubtitleReady && state.uploadedTextSubtitleKey == state.requestedTextSubtitleKey;
+}
 
+static void DrawSubtitleQuad(AppState& state, VkCommandBuffer cmd, const Mat4& proj, const Mat4& view,
+                             XrVector3f headCenter, VkDescriptorSet descriptorSet,
+                             float posX, float posY, float scaleX, float scaleY) {
     const bool sphereMode = IsSphereMode(state.screenMode);
-    float quadPosX = 0.0f, quadPosY = 0.0f, quadScaleX = 0.0f, quadScaleY = 0.0f;
-    if (!vrplayer::ComputePgsQuadBounds(pgsInfo, state.screenScaleX, state.screenScaleY, sphereMode,
-                                       quadPosX, quadPosY, quadScaleX, quadScaleY)) {
-        return false;
-    }
-
-    Mat4 pgsModel;
+    Mat4 model;
     if (sphereMode) {
-        Mat4 pgsTrans = Mat4Multiply(
+        Mat4 trans = Mat4Multiply(
             Mat4Translation(headCenter.x, headCenter.y, headCenter.z),
-            Mat4Multiply(state.sceneOrientationMatrix, Mat4Translation(quadPosX, quadPosY, -2.2f)));
-        pgsModel = Mat4Multiply(pgsTrans, Mat4Scale(quadScaleX * state.subtitleScale, quadScaleY * state.subtitleScale, 1.0f));
+            Mat4Multiply(state.sceneOrientationMatrix, Mat4Translation(posX, posY, -2.2f)));
+        model = Mat4Multiply(trans, Mat4Scale(scaleX, scaleY, 1.0f));
     } else {
         SceneTransforms scene = ComputeSceneTransforms(state, headCenter);
         const auto curParams = vrplayer::ComputeCurvedScreenParams(
             state.screenCurvature, state.screenScaleX, state.screenScaleY);
-        const auto curvedPos = vrplayer::ProjectToCurvedScreen(curParams, quadPosX, 0.04f);
-        Mat4 pgsRot = (curvedPos.yaw != 0.0f) ? Mat4RotationY(curvedPos.yaw) : Mat4Identity();
-        Mat4 pgsTrans = Mat4Multiply(
+        const auto curvedPos = vrplayer::ProjectToCurvedScreen(curParams, posX, 0.04f);
+        Mat4 rot = (curvedPos.yaw != 0.0f) ? Mat4RotationY(curvedPos.yaw) : Mat4Identity();
+        Mat4 trans = Mat4Multiply(
             scene.screenModelNoScale,
-            Mat4Multiply(Mat4Translation(curvedPos.x, quadPosY, curvedPos.z), pgsRot));
-        pgsModel = Mat4Multiply(pgsTrans, Mat4Scale(quadScaleX * state.subtitleScale, quadScaleY * state.subtitleScale, 1.0f));
+            Mat4Multiply(Mat4Translation(curvedPos.x, posY, curvedPos.z), rot));
+        model = Mat4Multiply(trans, Mat4Scale(scaleX, scaleY, 1.0f));
     }
 
-    Mat4 pgsMvp = Mat4Multiply(Mat4Multiply(proj, view), pgsModel);
+    Mat4 mvp = Mat4Multiply(Mat4Multiply(proj, view), model);
 
     VkDeviceSize offset = 0;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.uiPipeline);
     vkCmdBindVertexBuffers(cmd, 0, 1, &state.videoVertexBuffer, &offset);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-        state.uiPipelineLayout, 0, 1, &state.pgsSubtitleDescriptorSet, 0, nullptr);
+        state.uiPipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
 
     UiPushConstants upc{};
-    upc.mvp = pgsMvp;
+    upc.mvp = mvp;
     upc.alpha = 1.0f;
     vkCmdPushConstants(cmd, state.uiPipelineLayout,
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(upc), &upc);
     vkCmdDraw(cmd, 4, 1, 0, 0);
     CountDrawCall(4);
-
-    return true;
-}
-
-void UpdateSubtitleMesh(AppState& state, const char* text,
-                        const vrplayer::AssSpanFfi* spans = nullptr,
-                        uint32_t spanCount = 0,
-                        uint32_t alignment = 2) {
-    if (!text || text[0] == '\0' || !state.subtitleVertexMemory) {
-        state.subtitleIndexCount = 0;
-        return;
-    }
-
-    struct LineSpan {
-        size_t startByte;
-        std::string content;
-    };
-
-    std::vector<LineSpan> lines;
-    std::string currentLine;
-    size_t lineStartByte = 0;
-    size_t curByte = 0;
-
-    for (const char* p = text; *p; ++p, ++curByte) {
-        if (*p == '\n') {
-            lines.push_back({lineStartByte, currentLine});
-            currentLine.clear();
-            lineStartByte = curByte + 1;
-        } else if (*p != '\r') {
-            currentLine.push_back(*p);
-        }
-    }
-    if (!currentLine.empty()) {
-        lines.push_back({lineStartByte, currentLine});
-    }
-
-    if (lines.empty()) {
-        state.subtitleIndexCount = 0;
-        return;
-    }
-
-    std::vector<SubtitleVertex> vertices;
-    std::vector<uint32_t> indices;
-    vertices.reserve(lines.size() * 32 * 4);
-    indices.reserve(lines.size() * 32 * 6);
-
-    const float charScale = 0.08f; // Tamanho base da fonte no espaço 3D (em metros)
-    const float lineHeight = 0.11f;
-    float startY = ((float)lines.size() - 1.0f) * lineHeight * 0.5f;
-
-    // Calcular largura de cada linha e maxLineWidth
-    std::vector<float> lineWidths(lines.size(), 0.0f);
-    float maxLineWidth = 0.0f;
-    for (size_t lineIdx = 0; lineIdx < lines.size(); ++lineIdx) {
-        float lw = 0.0f;
-        for (unsigned char c : lines[lineIdx].content) {
-            const vrplayer::GlyphMetric* gm = vrplayer::FindGlyphMetric((uint32_t)c);
-            lw += gm->advance * charScale;
-        }
-        lineWidths[lineIdx] = lw;
-        if (lw > maxLineWidth) {
-            maxLineWidth = lw;
-        }
-    }
-
-    for (size_t lineIdx = 0; lineIdx < lines.size(); ++lineIdx) {
-        const auto& line = lines[lineIdx];
-        float cursorX = vrplayer::ComputeAssLineCursorX(alignment, lineWidths[lineIdx], maxLineWidth);
-        float cursorY = startY - (float)lineIdx * lineHeight;
-        size_t charByteOffset = line.startByte;
-
-        for (unsigned char c : line.content) {
-            const vrplayer::GlyphMetric* gm = vrplayer::FindGlyphMetric((uint32_t)c);
-            if (gm->width > 0.0f && gm->height > 0.0f) {
-                float x0 = cursorX + gm->bearingX * charScale;
-                float y0 = cursorY + gm->bearingY * charScale;
-                float x1 = x0 + gm->width * charScale;
-                float y1 = y0 - gm->height * charScale;
-
-                // Determinar cor do vértice pelo span correspondente (T7.2)
-                float vColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-                const vrplayer::AssSpanFfi* span = vrplayer::FindSpanForByteOffset(
-                    spans, spanCount, static_cast<uint32_t>(charByteOffset));
-                if (span) {
-                    vColor[0] = static_cast<float>(span->r) / 255.0f;
-                    vColor[1] = static_cast<float>(span->g) / 255.0f;
-                    vColor[2] = static_cast<float>(span->b) / 255.0f;
-                    vColor[3] = static_cast<float>(span->a) / 255.0f;
-                }
-
-                uint32_t baseIdx = (uint32_t)vertices.size();
-                // 4 vértices
-                vertices.push_back({{x0, y0, 0.0f}, {gm->u0, gm->v0}, {vColor[0], vColor[1], vColor[2], vColor[3]}});
-                vertices.push_back({{x1, y0, 0.0f}, {gm->u1, gm->v0}, {vColor[0], vColor[1], vColor[2], vColor[3]}});
-                vertices.push_back({{x1, y1, 0.0f}, {gm->u1, gm->v1}, {vColor[0], vColor[1], vColor[2], vColor[3]}});
-                vertices.push_back({{x0, y1, 0.0f}, {gm->u0, gm->v1}, {vColor[0], vColor[1], vColor[2], vColor[3]}});
-
-                // 6 índices (dois triângulos)
-                indices.push_back(baseIdx + 0);
-                indices.push_back(baseIdx + 1);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 2);
-                indices.push_back(baseIdx + 3);
-                indices.push_back(baseIdx + 0);
-            }
-            cursorX += gm->advance * charScale;
-            charByteOffset++;
-        }
-    }
-
-    if (!vertices.empty() && vertices.size() <= 4096 && indices.size() <= 6144) {
-        void* vDst = nullptr;
-        vkMapMemory(state.vkDevice, state.subtitleVertexMemory, 0, vertices.size() * sizeof(SubtitleVertex), 0, &vDst);
-        memcpy(vDst, vertices.data(), vertices.size() * sizeof(SubtitleVertex));
-        vkUnmapMemory(state.vkDevice, state.subtitleVertexMemory);
-
-        void* iDst = nullptr;
-        vkMapMemory(state.vkDevice, state.subtitleIndexMemory, 0, indices.size() * sizeof(uint32_t), 0, &iDst);
-        memcpy(iDst, indices.data(), indices.size() * sizeof(uint32_t));
-        vkUnmapMemory(state.vkDevice, state.subtitleIndexMemory);
-
-        state.subtitleIndexCount = (uint32_t)indices.size();
-    } else {
-        state.subtitleIndexCount = 0;
-    }
 }
 
 static void DrawSubtitles(AppState& state, VkCommandBuffer cmd, const Mat4& proj, const Mat4& view, XrVector3f headCenter) {
-    // 1. T7.4: Se houver legenda PGS ativa, renderiza via quad de textura RGBA e encerra
-    if (DrawPgsSubtitle(state, cmd, proj, view, headCenter)) {
-        if (!state.lastSubtitleText.empty()) {
-            state.subtitleIndexCount = 0;
-            state.lastSubtitleText.clear();
+    if (state.uiPipeline == VK_NULL_HANDLE || state.videoVertexBuffer == VK_NULL_HANDLE) {
+        return;
+    }
+
+    const bool sphereMode = IsSphereMode(state.screenMode);
+
+    if (state.pgsActiveThisFrame && state.pgsSubtitleReady) {
+        float quadPosX = 0.0f, quadPosY = 0.0f, quadScaleX = 0.0f, quadScaleY = 0.0f;
+        if (vrplayer::ComputePgsQuadBounds(state.activePgsInfo, state.screenScaleX, state.screenScaleY, sphereMode,
+                                           quadPosX, quadPosY, quadScaleX, quadScaleY)) {
+            DrawSubtitleQuad(state, cmd, proj, view, headCenter, state.pgsSubtitleDescriptorSet,
+                             quadPosX, quadPosY,
+                             quadScaleX * state.subtitleScale, quadScaleY * state.subtitleScale);
         }
         return;
     }
 
-    if (!state.subtitlePipeline) return;
-
-    // 2. Consulta se há legenda ASS ou texto simples (T7.2)
-    vrplayer::AssSubtitleInfo assInfo{};
-    char subTextBuf[2048];
-    vrplayer::AssSpanFfi assSpans[64];
-    bool hasAss = get_active_ass_info(&assInfo, subTextBuf, sizeof(subTextBuf), assSpans, 64);
-
-    if (hasAss) {
-        bool needsMeshUpdate = (state.lastSubtitleText != subTextBuf ||
-                                state.lastSubtitleStartMs != assInfo.start_ms);
-        if (needsMeshUpdate) {
-            UpdateSubtitleMesh(state, subTextBuf, assSpans, assInfo.span_count, assInfo.alignment);
-            state.lastSubtitleText = subTextBuf;
-            state.lastSubtitleStartMs = assInfo.start_ms;
-            state.currentAssAlignment = assInfo.alignment;
-            state.currentAssHasPos = (assInfo.has_pos != 0);
-            state.currentAssPosX = assInfo.pos_x;
-            state.currentAssPosY = assInfo.pos_y;
-            state.currentAssPlayResX = assInfo.play_res_x;
-            state.currentAssPlayResY = assInfo.play_res_y;
-        }
-    } else {
-        // Fallback para texto simples (SRT / WebVTT)
-        uint32_t subLen = get_active_subtitle_text(subTextBuf, sizeof(subTextBuf));
-        if (subLen > 0) {
-            if (state.lastSubtitleText != subTextBuf) {
-                UpdateSubtitleMesh(state, subTextBuf, nullptr, 0, 2);
-                state.lastSubtitleText = subTextBuf;
-                state.lastSubtitleStartMs = 0;
-                state.currentAssAlignment = 2;
-                state.currentAssHasPos = false;
-            }
-        } else if (!state.lastSubtitleText.empty()) {
-            state.subtitleIndexCount = 0;
-            state.lastSubtitleText.clear();
-            state.lastSubtitleStartMs = 0;
-        }
+    if (!state.textSubtitleVisible || !state.textSubtitleReady) {
+        return;
     }
 
-    if (state.subtitleIndexCount == 0) return;
-
-    const bool sphereMode = IsSphereMode(state.screenMode);
-
-    // Calcular deslocamento do modelo baseado em ASS (\pos ou \an) ou centro inferior para SRT
-    float subXOffset = 0.0f;
-    float subYOffset = 0.0f;
     vrplayer::AssSubtitleInfo currentInfo{};
     currentInfo.alignment = state.currentAssAlignment;
     currentInfo.has_pos = state.currentAssHasPos ? 1 : 0;
@@ -6699,52 +6579,15 @@ static void DrawSubtitles(AppState& state, VkCommandBuffer cmd, const Mat4& proj
     currentInfo.pos_y = state.currentAssPosY;
     currentInfo.play_res_x = state.currentAssPlayResX;
     currentInfo.play_res_y = state.currentAssPlayResY;
-    vrplayer::ComputeAssOffsets(currentInfo, state.screenScaleX, state.screenScaleY, sphereMode,
-                                subXOffset, subYOffset);
 
-    Mat4 subModel;
-    if (sphereMode) {
-        // Modo esférico (360°/180°): Lazy Follow suave (~0.5s)
-        Mat4 subTrans = Mat4Multiply(
-            Mat4Translation(headCenter.x, headCenter.y, headCenter.z),
-            Mat4Multiply(state.sceneOrientationMatrix, Mat4Translation(subXOffset, subYOffset, -2.2f)));
-        subModel = Mat4Multiply(subTrans, Mat4Scale(state.subtitleScale, state.subtitleScale, 1.0f));
-    } else {
-        // Planar mode (2D, SBS, OU): positioned relative to virtual screen (with cylindrical projection if curved)
-        SceneTransforms scene = ComputeSceneTransforms(state, headCenter);
-        const auto curParams = vrplayer::ComputeCurvedScreenParams(
-            state.screenCurvature, state.screenScaleX, state.screenScaleY);
-        const auto curvedPos = vrplayer::ProjectToCurvedScreen(curParams, subXOffset, 0.04f);
-        Mat4 subRot = (curvedPos.yaw != 0.0f) ? Mat4RotationY(curvedPos.yaw) : Mat4Identity();
-        Mat4 subTrans = Mat4Multiply(
-            scene.screenModelNoScale,
-            Mat4Multiply(Mat4Translation(curvedPos.x, subYOffset, curvedPos.z), subRot));
-        subModel = Mat4Multiply(subTrans, Mat4Scale(state.subtitleScale, state.subtitleScale, 1.0f));
+    float subPosX = 0.0f, subPosY = 0.0f, subScaleX = 0.0f, subScaleY = 0.0f;
+    if (vrplayer::ComputeTextSubtitleQuadBounds(
+            state.textSubtitleTexWidth, state.textSubtitleTexHeight, currentInfo,
+            state.screenScaleX, state.screenScaleY, state.subtitleScale, sphereMode,
+            subPosX, subPosY, subScaleX, subScaleY)) {
+        DrawSubtitleQuad(state, cmd, proj, view, headCenter, state.textSubtitleDescriptorSet,
+                         subPosX, subPosY, subScaleX, subScaleY);
     }
-
-    Mat4 subMvp = Mat4Multiply(Mat4Multiply(proj, view), subModel);
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.subtitlePipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-        state.subtitlePipelineLayout, 0, 1, &state.subtitleDescriptorSet, 0, nullptr);
-
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &state.subtitleVertexBuffer, &offset);
-    vkCmdBindIndexBuffer(cmd, state.subtitleIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
-
-    SubtitlePushConstants spc{};
-    spc.mvp = subMvp;
-    spc.textColor[0] = 1.0f; spc.textColor[1] = 1.0f; spc.textColor[2] = 1.0f; spc.textColor[3] = 1.0f;
-    spc.outlineColor[0] = 0.0f; spc.outlineColor[1] = 0.0f; spc.outlineColor[2] = 0.0f; spc.outlineColor[3] = 1.0f;
-    spc.textScale = state.subtitleScale;
-    spc.outlineWidth = 0.12f;
-
-    vkCmdPushConstants(cmd, state.subtitlePipelineLayout,
-        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-        0, sizeof(spc), &spc);
-
-    vkCmdDrawIndexed(cmd, state.subtitleIndexCount, 1, 0, 0, 0);
-    CountDrawCallIndexed(state.subtitleIndexCount);
 }
 
 void CreateCommandResources(AppState& state) {
@@ -6827,7 +6670,7 @@ static void DrawUiQuads(AppState& state, VkCommandBuffer cmd, const Mat4& proj, 
         CountDrawCall(state.feedbackVertexCount[kindIndex]);
     }
 
-    // Desenho de Legendas MSDF (T9.3)
+    // Subtitles: PGS bitmaps and Canvas-rasterized text/ASS
     DrawSubtitles(state, cmd, proj, view, headCenter);
 }
 
@@ -10897,6 +10740,9 @@ void RenderFrame(AppState& state) {
             }
         }
 
+        // Subtitles (PGS + Canvas-rasterized text/ASS): update once per frame before the eye render pass.
+        UpdateSubtitlesForFrame(state);
+
         // Avaliacao de Qualidade Adaptativa & Escala de Resolucao unificada via Rust media-logic (F1/F2)
         //
         // P-02: QualitySample foi
@@ -11739,55 +11585,27 @@ void DestroyAppResources(AppState& state) {
     }
     state.scrubOverlayReady = false;
 
-    // 5. Legendas MSDF
-    if (state.subtitlePipeline != VK_NULL_HANDLE) {
-        vkDestroyPipeline(state.vkDevice, state.subtitlePipeline, nullptr);
-        state.subtitlePipeline = VK_NULL_HANDLE;
+    // 5. Text/ASS rasterized subtitle texture
+    if (state.textSubtitleDescriptorPool != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(state.vkDevice, state.textSubtitleDescriptorPool, nullptr);
+        state.textSubtitleDescriptorPool = VK_NULL_HANDLE;
+        state.textSubtitleDescriptorSet = VK_NULL_HANDLE;
     }
-    if (state.subtitlePipelineLayout != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(state.vkDevice, state.subtitlePipelineLayout, nullptr);
-        state.subtitlePipelineLayout = VK_NULL_HANDLE;
+    if (state.textSubtitleImageView != VK_NULL_HANDLE) {
+        vkDestroyImageView(state.vkDevice, state.textSubtitleImageView, nullptr);
+        state.textSubtitleImageView = VK_NULL_HANDLE;
     }
-    if (state.subtitleDescriptorPool != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(state.vkDevice, state.subtitleDescriptorPool, nullptr);
-        state.subtitleDescriptorPool = VK_NULL_HANDLE;
+    if (state.textSubtitleImage != VK_NULL_HANDLE) {
+        vkDestroyImage(state.vkDevice, state.textSubtitleImage, nullptr);
+        state.textSubtitleImage = VK_NULL_HANDLE;
     }
-    if (state.subtitleDescriptorSetLayout != VK_NULL_HANDLE) {
-        vkDestroyDescriptorSetLayout(state.vkDevice, state.subtitleDescriptorSetLayout, nullptr);
-        state.subtitleDescriptorSetLayout = VK_NULL_HANDLE;
+    if (state.textSubtitleImageMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(state.vkDevice, state.textSubtitleImageMemory, nullptr);
+        state.textSubtitleImageMemory = VK_NULL_HANDLE;
     }
-    if (state.subtitleImageView != VK_NULL_HANDLE) {
-        vkDestroyImageView(state.vkDevice, state.subtitleImageView, nullptr);
-        state.subtitleImageView = VK_NULL_HANDLE;
-    }
-    if (state.subtitleImage != VK_NULL_HANDLE) {
-        vkDestroyImage(state.vkDevice, state.subtitleImage, nullptr);
-        state.subtitleImage = VK_NULL_HANDLE;
-    }
-    if (state.subtitleImageMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(state.vkDevice, state.subtitleImageMemory, nullptr);
-        state.subtitleImageMemory = VK_NULL_HANDLE;
-    }
-    if (state.subtitleSampler != VK_NULL_HANDLE) {
-        vkDestroySampler(state.vkDevice, state.subtitleSampler, nullptr);
-        state.subtitleSampler = VK_NULL_HANDLE;
-    }
-    if (state.subtitleIndexBuffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(state.vkDevice, state.subtitleIndexBuffer, nullptr);
-        state.subtitleIndexBuffer = VK_NULL_HANDLE;
-    }
-    if (state.subtitleIndexMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(state.vkDevice, state.subtitleIndexMemory, nullptr);
-        state.subtitleIndexMemory = VK_NULL_HANDLE;
-    }
-    if (state.subtitleVertexBuffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(state.vkDevice, state.subtitleVertexBuffer, nullptr);
-        state.subtitleVertexBuffer = VK_NULL_HANDLE;
-    }
-    if (state.subtitleVertexMemory != VK_NULL_HANDLE) {
-        vkFreeMemory(state.vkDevice, state.subtitleVertexMemory, nullptr);
-        state.subtitleVertexMemory = VK_NULL_HANDLE;
-    }
+    state.textSubtitleReady = false;
+    state.textSubtitleVisible = false;
+    state.uploadedTextSubtitleKey.clear();
 
     // 5.1 Legendas PGS (Fase 0.3 T7.4)
     if (state.pgsSubtitleDescriptorPool != VK_NULL_HANDLE) {
@@ -12292,8 +12110,6 @@ void android_main(android_app* app) {
     CreateStereoPipeline(state);
     CreateBeamResources(state);
     CreateFeedbackResources(state);
-    // Estagio 6: pipeline de legendas MSDF (T9.3)
-    CreateSubtitlePipeline(state);
     // Fase 0.3 Seção 8: pipeline de fotos estáticas 360/3D (T8.3, T8.4)
     CreatePhotoPipeline(state);
     // Ambientes Virtuais 3D (Fase 0.3 §1 / Fase 0.5 §3)
