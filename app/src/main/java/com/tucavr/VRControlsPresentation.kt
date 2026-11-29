@@ -647,6 +647,11 @@ class VRControlsPresentation(
                 networkScrubJob =
                     scrubScope.launch {
                         networkScrubStrip = NetworkThumbnailGenerator.getScrubStrip(context, activity, source)
+                        // The strip usually lands while the thumb is held still, and the preview was
+                        // only drawn on the next progress change: draw the frame under the thumb now.
+                        if (networkScrubStrip != null && isDragging && totalDuration > 0) {
+                            updateScrubPreview((seekBar.progress.toFloat() / SEEK_BAR_MAX) * totalDuration)
+                        }
                     }
             }
             is PlaybackSource.LocalFile -> {

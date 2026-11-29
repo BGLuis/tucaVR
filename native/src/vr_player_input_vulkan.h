@@ -767,11 +767,16 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     //   foram explicitamente dispensados (controlsExplicitlyDismissed), apontar para a tela (hitScreen)
     //   NÃO reseta o idle time.
     // - Se o vídeo estiver pausado, mantém visível a menos que o usuário tenha dispensado explicitamente.
-    bool activeScreenHover = hitScreen && !state.isControllerStationary && !state.controlsExplicitlyDismissed;
-    bool activePanelHover = (currentHitPanel == 2) && !state.controlsExplicitlyDismissed && (!state.isControllerStationary || !isPlaying);
-    bool keepPausedVisible = state.hasActiveMedia && !isPlaying && !state.controlsExplicitlyDismissed;
+    vrplayer::ControlsActivity controlsActivity;
+    controlsActivity.hasActiveMedia = state.hasActiveMedia;
+    controlsActivity.isPlaying = isPlaying;
+    controlsActivity.hitScreen = hitScreen;
+    controlsActivity.hoveringControls = (currentHitPanel == 2);
+    controlsActivity.touchHeldOnControls = state.isTouchDown && state.activePanel == 2;
+    controlsActivity.controllerStationary = state.isControllerStationary;
+    controlsActivity.explicitlyDismissed = state.controlsExplicitlyDismissed;
 
-    if (state.hasActiveMedia && (activePanelHover || activeScreenHover || keepPausedVisible)) {
+    if (vrplayer::ControlsInteractionActive(controlsActivity)) {
         state.controlsIdleTime = 0.0f;
     } else {
         state.controlsIdleTime += dt;
@@ -780,7 +785,8 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     // Quando o controle for solto em repouso sobre uma superfície durante a reprodução,
     // o auto-hide dos controles e da UI acelera para 1.0s (somando ~1.35s total com o fade-out).
     constexpr float kUiAutoHideStationarySeconds = 1.0f;
-    float effectiveControlsTimeout = (state.isControllerStationary && isPlaying) ? kUiAutoHideStationarySeconds : kUiAutoHideSeconds;
+    float effectiveControlsTimeout =
+        vrplayer::ControlsAutoHideTimeout(controlsActivity, kUiAutoHideSeconds, kUiAutoHideStationarySeconds);
     float effectiveUiTimeout = (state.isControllerStationary && isVideoPlaying) ? kUiAutoHideStationarySeconds : kUiAutoHideSeconds;
 
     float uiTargetAlpha = (state.uiIdleTime < effectiveUiTimeout || state.statsFullActive) ? 1.0f : 0.0f;
