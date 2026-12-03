@@ -314,4 +314,14 @@ inline CurvedPointOffset ProjectToCurvedScreen(const CurvedScreenParams &params,
     return res;
 }
 
+// Returns true only when active media playback should show the fallback screen quad.
+inline bool ShouldDrawFallbackScreenQuad(bool hasActiveMedia) {
+    return hasActiveMedia;
+}
+
+// Returns true when the virtual screen is present in the scene and eligible for raycast hover/grab/drag.
+inline bool IsScreenInteractive(bool hasActiveMedia, bool photoActive) {
+    return hasActiveMedia || photoActive;
+}
+
 } // namespace vrplayer
