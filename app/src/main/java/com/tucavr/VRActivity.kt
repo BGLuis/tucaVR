@@ -684,9 +684,9 @@ class VRActivity : NativeActivity() {
      */
     fun restoreAllSettingsDefaults() {
         SettingsResetter.resetAll(this)
-        debugStatsMode = DebugStatsDisplayMode.CLOSED
-        nativeSetFullStatsActive(false)
-        nativeSetModalDocked(false, 0.0f)
+        modalStatsCoordinator.resetAll()
+        nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
+        nativeSetModalDocked(modalStatsCoordinator.isModalDocked, modalStatsCoordinator.dockedAzimuthDeg)
         nativeHideModalPanel()
         presentation?.hideFullDebugStats()
         ambientAudioManager.stopAmbient()
@@ -1414,7 +1414,7 @@ class VRActivity : NativeActivity() {
                 try {
                     if (activity.controlsPresentation?.hasOpenPopup() == true) {
                         handled = activity.controlsPresentation?.dismissOpenPopup() ?: false
-                    } else if (activity.modalPresentation?.isShowing == true) {
+                    } else if (activity.modalPresentation?.hasActiveModal() == true) {
                         activity.onModalDismissedFromNative()
                         activity.modalPresentation?.dismissModal()
                         handled = true
@@ -2110,7 +2110,7 @@ class VRActivity : NativeActivity() {
      */
     fun openPassthroughSettingsModal() {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showPassthroughSettingsModal()
         }
     }
@@ -2169,7 +2169,7 @@ class VRActivity : NativeActivity() {
      */
     fun openEnvironmentSelectorModal() {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showEnvironmentSelectorModal()
         }
     }
@@ -2265,16 +2265,21 @@ class VRActivity : NativeActivity() {
         nativeSetBrowserGeometryMode(isCurved)
     }
 
-    enum class DebugStatsDisplayMode {
-        CLOSED,
-        COMPACT,
-        FULL,
-    }
+    val modalStatsCoordinator = ModalStatsCoordinator()
 
-    var debugStatsMode: DebugStatsDisplayMode = DebugStatsDisplayMode.CLOSED
-        private set
+    val debugStatsMode: DebugStatsDisplayMode
+        get() = modalStatsCoordinator.debugStatsMode
 
     val statsTelemetryListeners = mutableListOf<(String) -> Unit>()
+
+    private fun prepareCenteredModal() {
+        modalStatsCoordinator.prepareForCenteredModal()
+        nativeSetModalDocked(
+            modalStatsCoordinator.isModalDocked,
+            modalStatsCoordinator.dockedAzimuthDeg,
+        )
+        nativeShowModalPanel()
+    }
 
     /**
      * Alterna o modo de exibição de estatísticas técnicas no ciclo de 3 estados (#99):
@@ -2282,27 +2287,30 @@ class VRActivity : NativeActivity() {
      */
     fun cycleDebugStatsMode() {
         runOnUiThread {
-            when (debugStatsMode) {
-                DebugStatsDisplayMode.CLOSED -> {
-                    debugStatsMode = DebugStatsDisplayMode.COMPACT
-                    nativeSetModalDocked(true, 38.0f)
-                    nativeSetFullStatsActive(false)
+            when (modalStatsCoordinator.cycleMode()) {
+                DebugStatsDisplayMode.COMPACT -> {
+                    nativeSetModalDocked(
+                        modalStatsCoordinator.isModalDocked,
+                        modalStatsCoordinator.dockedAzimuthDeg,
+                    )
+                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
                     nativeShowModalPanel()
                     modalPresentation?.showCompactDebugStats()
                     presentation?.hideFullDebugStats()
                 }
-                DebugStatsDisplayMode.COMPACT -> {
-                    debugStatsMode = DebugStatsDisplayMode.FULL
+                DebugStatsDisplayMode.FULL -> {
                     modalPresentation?.dismissModal()
-                    nativeSetModalDocked(false, 0.0f)
-                    nativeSetFullStatsActive(true)
+                    nativeSetModalDocked(
+                        modalStatsCoordinator.isModalDocked,
+                        modalStatsCoordinator.dockedAzimuthDeg,
+                    )
+                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
                     nativeRequestUiPanelVisible()
                     presentation?.showFullDebugStats()
                 }
-                DebugStatsDisplayMode.FULL -> {
-                    debugStatsMode = DebugStatsDisplayMode.CLOSED
+                DebugStatsDisplayMode.CLOSED -> {
                     presentation?.hideFullDebugStats()
-                    nativeSetFullStatsActive(false)
+                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
                     modalPresentation?.dismissModal()
                 }
             }
@@ -2310,23 +2318,26 @@ class VRActivity : NativeActivity() {
     }
 
     fun onCompactStatsDismissed() {
-        if (debugStatsMode == DebugStatsDisplayMode.COMPACT) {
-            debugStatsMode = DebugStatsDisplayMode.CLOSED
-            nativeSetModalDocked(false, 0.0f)
+        if (modalStatsCoordinator.onCompactStatsDismissed()) {
+            nativeSetModalDocked(
+                modalStatsCoordinator.isModalDocked,
+                modalStatsCoordinator.dockedAzimuthDeg,
+            )
         }
     }
 
     fun onFullStatsDismissed() {
-        if (debugStatsMode == DebugStatsDisplayMode.FULL) {
-            debugStatsMode = DebugStatsDisplayMode.CLOSED
-            nativeSetFullStatsActive(false)
+        if (modalStatsCoordinator.onFullStatsDismissed()) {
+            nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
         }
     }
 
     fun onModalDismissedFromNative() {
-        if (debugStatsMode == DebugStatsDisplayMode.COMPACT) {
-            debugStatsMode = DebugStatsDisplayMode.CLOSED
-            nativeSetModalDocked(false, 0.0f)
+        if (modalStatsCoordinator.onModalDismissedFromNative()) {
+            nativeSetModalDocked(
+                modalStatsCoordinator.isModalDocked,
+                modalStatsCoordinator.dockedAzimuthDeg,
+            )
         }
     }
 
@@ -2357,7 +2368,7 @@ class VRActivity : NativeActivity() {
         onRestart: () -> Unit,
     ) {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showResumePromptModal(entry, onResume, onRestart)
         }
     }
@@ -2374,7 +2385,7 @@ class VRActivity : NativeActivity() {
         onConfirm: () -> Unit,
     ) {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showConfirmDeleteModal(
                 title = title,
                 message = message,
@@ -2391,7 +2402,7 @@ class VRActivity : NativeActivity() {
      */
     fun openPlaylistModal() {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showPlaylistModal(playlistQueueManager) { index ->
                 playlistQueueManager.skipTo(index)
             }

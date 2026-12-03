@@ -2,8 +2,11 @@
 
 #include <cassert>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
+#include <string>
 
 static bool Near(float a, float b, float eps = 0.001f) {
     return std::fabs(a - b) <= eps;
@@ -660,6 +663,37 @@ static void TestComputePanelTargetVideoExtent() {
     std::cout << "[PASS] TestComputePanelTargetVideoExtent\n";
 }
 
+static void TestFallbackScreenAndInteractivityPredicates() {
+    using vrplayer::IsScreenInteractive;
+    using vrplayer::ShouldDrawFallbackScreenQuad;
+
+    assert(!ShouldDrawFallbackScreenQuad(false));
+    assert(ShouldDrawFallbackScreenQuad(true));
+
+    assert(!IsScreenInteractive(false, false));
+    assert(IsScreenInteractive(true, false));
+    assert(IsScreenInteractive(false, true));
+    assert(IsScreenInteractive(true, true));
+
+    {
+        std::ifstream appFile("native/src/vr_player_app_vulkan.cpp");
+        assert(appFile.good() && "run from repository root");
+        const std::string appSrc((std::istreambuf_iterator<char>(appFile)), std::istreambuf_iterator<char>());
+        assert(appSrc.find("vrplayer::ShouldDrawFallbackScreenQuad(state.hasActiveMedia)") != std::string::npos);
+        assert(appSrc.find("state.mediaStoppedExplicitly") != std::string::npos);
+    }
+
+    {
+        std::ifstream inputFile("native/src/vr_player_input_vulkan.h");
+        assert(inputFile.good() && "run from repository root");
+        const std::string inputSrc((std::istreambuf_iterator<char>(inputFile)), std::istreambuf_iterator<char>());
+        assert(inputSrc.find("vrplayer::IsScreenInteractive(state.hasActiveMedia, state.photoActive)") !=
+               std::string::npos);
+    }
+
+    std::cout << "[PASS] TestFallbackScreenAndInteractivityPredicates\n";
+}
+
 int main() {
     std::cout << "--- Executing unit tests for screen_layout.h ---\n";
     TestCalculateContentAspectRatio();
@@ -672,6 +706,7 @@ int main() {
     TestGenerateCurvedScreenVertices();
     TestProjectToCurvedScreen();
     TestComputePanelTargetVideoExtent();
+    TestFallbackScreenAndInteractivityPredicates();
     std::cout << "--- All screen_layout.h unit tests passed successfully! ---\n";
     return 0;
 }

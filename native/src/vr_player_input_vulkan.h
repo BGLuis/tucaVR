@@ -697,23 +697,26 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     // kUiAutoHideSeconds -> fade out. Suprime o auto-hide do Home enquanto o
     // teclado nativo estiver ativo — mesmo motivo do GLES: com o teclado
     // aberto o raio aponta pro overlay do sistema, nao mais pro quad.
+    const bool screenActive = vrplayer::IsScreenInteractive(state.hasActiveMedia, state.photoActive);
     float su = 0, sv = 0;
     float tScreen = -1.0f;
     bool hitScreen = false;
-    if (IsSphereMode(state.screenMode)) {
-        // In spherical mode (180 deg SBS / 360 deg), any forward-pointing controller ray keeps controls visible
-        const Mat4 sphereRot = state.bedModeEnabled ?
-            Mat4Multiply(state.sceneOrientationMatrix, Mat4RotationY(state.videoSphereYawOffset)) :
-            Mat4RotationY(state.sceneYawOffset + state.videoSphereYawOffset);
-        XrVector3f sphereFwd = vrplayer::ExtractForwardVector(sphereRot);
-        hitScreen = state.hasRay && (Vec3Dot(state.lastRayDir, sphereFwd) > 0.1f);
-    } else {
-        if (state.hasRay) {
-            const float effectiveCurvature = state.photoActive ? 0.0f : state.screenCurvature;
-            tScreen = rayHitsScreen(scene.screenModelNoScale, scene.screenNormal, scene.screenCenter,
-                                  state.screenScaleX, state.screenScaleY, effectiveCurvature, su, sv,
-                                  state.lastRayOrigin, state.lastRayDir);
-            hitScreen = (tScreen > 0.0f);
+    if (screenActive) {
+        if (IsSphereMode(state.screenMode)) {
+            // In spherical mode (180 deg SBS / 360 deg), any forward-pointing controller ray keeps controls visible
+            const Mat4 sphereRot = state.bedModeEnabled ?
+                Mat4Multiply(state.sceneOrientationMatrix, Mat4RotationY(state.videoSphereYawOffset)) :
+                Mat4RotationY(state.sceneYawOffset + state.videoSphereYawOffset);
+            XrVector3f sphereFwd = vrplayer::ExtractForwardVector(sphereRot);
+            hitScreen = state.hasRay && (Vec3Dot(state.lastRayDir, sphereFwd) > 0.1f);
+        } else {
+            if (state.hasRay) {
+                const float effectiveCurvature = state.photoActive ? 0.0f : state.screenCurvature;
+                tScreen = rayHitsScreen(scene.screenModelNoScale, scene.screenNormal, scene.screenCenter,
+                                      state.screenScaleX, state.screenScaleY, effectiveCurvature, su, sv,
+                                      state.lastRayOrigin, state.lastRayDir);
+                hitScreen = (tScreen > 0.0f);
+            }
         }
     }
     state.isHoveringScreen = hitScreen && (currentHitPanel == 0) && !state.modalActive;
@@ -1453,7 +1456,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
         if (state.handTrackingActive) {
             // Hand Tracking: pinching and holding aiming at the virtual screen (outside UI panels) triggers Grab & Drag
-            bool pinchGrab = currTrigger && (currentHitPanel == 0) && !state.modalActive && !IsSphereMode(state.screenMode);
+            bool pinchGrab = screenActive && currTrigger && (currentHitPanel == 0) && !state.modalActive && !IsSphereMode(state.screenMode);
             if (!state.isScreenGrabbed && pinchGrab && (tScreen > 0.0f)) {
                 state.isScreenGrabbed = true;
                 state.grabDistance = std::max(0.8f, std::min(tScreen, 8.0f));
@@ -1465,7 +1468,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                     state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
                 }
             } else if (state.isScreenGrabbed) {
-                if (currTrigger && state.hasRay) {
+                if (screenActive && currTrigger && state.hasRay) {
                     XrVector3f targetWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
                     XrVector3f targetBase = vrplayer::WorldPointToBase(targetWorld, sceneAnchor, state.sceneOrientationMatrix);
                     state.screenPosition = Vec3Add(targetBase, state.screenGrabOffsetBase);
@@ -1476,13 +1479,13 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                     state.isScreenGrabbed = false;
                 }
             }
-            if (prevGrabbed && !state.isScreenGrabbed) {
+            if (prevGrabbed && !state.isScreenGrabbed && screenActive) {
                 NotifyScreenTransformChanged(state, state.screenPosition);
             }
         } else {
             // Controller Touch Plus (Option B):
-            bool isAimingScreen = (currentHitPanel == 0 && tScreen > 0.0f && !state.modalActive && !IsSphereMode(state.screenMode));
-            bool directAdjustCombo = gripHeld && currTrigger && (currentHitPanel == 0) && !state.modalActive;
+            bool isAimingScreen = screenActive && (currentHitPanel == 0 && tScreen > 0.0f && !state.modalActive && !IsSphereMode(state.screenMode));
+            bool directAdjustCombo = screenActive && gripHeld && currTrigger && (currentHitPanel == 0) && !state.modalActive;
 
             bool isAimingBrowser = (currentHitPanel == 4 && tBrowser > 0.0f && !state.modalActive);
             bool directBrowserCombo = gripHeld && currTrigger && (currentHitPanel == 4 || state.isBrowserGrabbed) && !state.modalActive;
@@ -1500,7 +1503,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                     state.screenPosition.y = std::max(0.3f, std::min(state.screenPosition.y, 3.5f));
                     state.screenPosition.x = std::max(-4.0f, std::min(state.screenPosition.x, 4.0f));
                 }
-            } else if (gripHeld && !IsSphereMode(state.screenMode) && (state.isScreenGrabbed || isAimingScreen)) {
+            } else if (screenActive && gripHeld && !IsSphereMode(state.screenMode) && (state.isScreenGrabbed || isAimingScreen)) {
                 if (!state.isScreenGrabbed && isAimingScreen) {
                     state.isScreenGrabbed = true;
                     state.grabDistance = std::max(0.8f, std::min(tScreen, 8.0f));
@@ -1592,11 +1595,11 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                 state.isBrowserGrabbed = false;
             }
 
-            if (prevGrabbed && !state.isScreenGrabbed) {
+            if (prevGrabbed && !state.isScreenGrabbed && screenActive) {
                 FireHaptic(state, rightPath, 0.2f, 15000000 /* 15ms */);
                 NotifyScreenTransformChanged(state, state.screenPosition);
             }
-            if (s_prevDirectAdjustActive && !directAdjustCombo) {
+            if (s_prevDirectAdjustActive && !directAdjustCombo && screenActive) {
                 FireHaptic(state, rightPath, 0.2f, 15000000 /* 15ms */);
                 NotifyScreenTransformChanged(state, state.screenPosition);
             }

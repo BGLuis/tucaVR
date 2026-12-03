@@ -1354,6 +1354,7 @@ struct AppState {
     float lastUvY = 0.0f;
     float lastHitDist = -1.0f;
     bool hasActiveMedia = false;
+    bool mediaStoppedExplicitly = false;
 
     // Estagio 5 — pipeline estereo/esfera (SBS/OU/360/180 com CAS sharpening).
     // Reusa o videoDescriptorSetLayout (mesmo sampler YCbCr) mas pipeline separado.
@@ -1473,6 +1474,7 @@ struct AppState {
     // Dispara uma calibracao inicial no 1o frame com pose valida, pra cena
     // nascer na altura dos olhos sem exigir long-press manual.
     bool sceneCalibrated = false;
+    bool hasBeenFocusedOnce = false;
 
     // Bed Mode (Reclined 3DoF playback)
     bool bedModeEnabled = false;
@@ -9079,23 +9081,25 @@ void RecordFallbackQuad(
 
     DrawEnvironmentIfLoaded(state, cmd, proj, view, headCenter, eyePos, eye);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline);
+    if (vrplayer::ShouldDrawFallbackScreenQuad(state.hasActiveMedia)) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline);
 
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &state.quadVertexBuffer, &offset);
+        VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &state.quadVertexBuffer, &offset);
 
-    QuadPushConstants pushConstants{};
-    pushConstants.mvp = mvp;
-    pushConstants.color[0] = 0.05f; // quad muito escuro, quase invisivel
-    pushConstants.color[1] = 0.05f;
-    pushConstants.color[2] = 0.08f;
-    pushConstants.color[3] = 1.0f;
-    vkCmdPushConstants(
-        cmd, state.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pushConstants),
-        &pushConstants);
+        QuadPushConstants pushConstants{};
+        pushConstants.mvp = mvp;
+        pushConstants.color[0] = 0.05f; // quad muito escuro, quase invisivel
+        pushConstants.color[1] = 0.05f;
+        pushConstants.color[2] = 0.08f;
+        pushConstants.color[3] = 1.0f;
+        vkCmdPushConstants(
+            cmd, state.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pushConstants),
+            &pushConstants);
 
-    vkCmdDraw(cmd, 4, 1, 0, 0);
-    CountDrawCall(4);
+        vkCmdDraw(cmd, 4, 1, 0, 0);
+        CountDrawCall(4);
+    }
 
     // Drawn after opaque geometry to maximize Early-Z / LRZ rejection on Adreno.
     DrawSkyboxIfLoaded(state, cmd, proj, view);
@@ -9953,12 +9957,16 @@ void UpdateVideoFrame(AppState& state) {
         state.lastAspectVideoHeight = 0;
         if (newSessionRequested) {
             state.hasActiveMedia = true;
+            state.mediaStoppedExplicitly = false;
             state.stutterCount = 0;
             state.freezeCount = 0;
             state.videoStallCount = 0;
             std::fill(std::begin(state.frameTimeHistogram), std::end(state.frameTimeHistogram), 0u);
         } else if (stopRequested) {
             state.hasActiveMedia = false;
+            state.mediaStoppedExplicitly = true;
+            state.isScreenGrabbed = false;
+            state.isHoveringScreen = false;
             state.videoWidth = 0;
             state.videoHeight = 0;
             const auto fit = vrplayer::ComputeFitBounds(
@@ -9983,6 +9991,12 @@ void UpdateVideoFrame(AppState& state) {
     }
 
     AHardwareBuffer* buffer = get_current_video_frame();
+    if (state.mediaStoppedExplicitly) {
+        if (buffer == nullptr) {
+            state.mediaStoppedExplicitly = false;
+        }
+        return;
+    }
     if (buffer != nullptr && !state.hasActiveMedia) {
         state.hasActiveMedia = true;
     }
@@ -11441,6 +11455,10 @@ void PollXrEvents(AppState& state) {
 
             switch (event->state) {
                 case XR_SESSION_STATE_FOCUSED:
+                    if (!state.hasBeenFocusedOnce) {
+                        state.hasBeenFocusedOnce = true;
+                        state.needsOsRecenter = true;
+                    }
                     on_app_focus_gained();
                     NotifyKotlinSessionFocused(state);
                     break;

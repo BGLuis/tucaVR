@@ -109,6 +109,7 @@ class VRPresentation(
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var canvasLayout: LinearLayout
+    private val activeOverlays = mutableListOf<android.view.View>()
     private lateinit var navContainer: FrameLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var contextRailContainer: FrameLayout
@@ -178,9 +179,13 @@ class VRPresentation(
                         ),
                     )
                 }
+                if (!activeOverlays.contains(view)) {
+                    activeOverlays.add(view)
+                }
             }
 
             override fun hideOverlay(view: android.view.View) {
+                activeOverlays.remove(view)
                 rootContainer.removeView(view)
             }
 
@@ -519,7 +524,9 @@ class VRPresentation(
                     onTransitionToHome = { fadeOut ->
                         activity.nativeSetIntroActive(false)
                         if (fadeOut) fadeOutIntro() else disposeIntro()
-                        canvasLayout.visibility = android.view.View.VISIBLE
+                        if (!isFullStatsActive()) {
+                            canvasLayout.visibility = android.view.View.VISIBLE
+                        }
                         render()
                     },
                 )
@@ -1019,8 +1026,24 @@ class VRPresentation(
 
     fun isFullStatsActive(): Boolean = fullDebugStatsView != null
 
+    private fun dismissActiveOverlays() {
+        val overlays = activeOverlays.toList()
+        activeOverlays.clear()
+        overlays.forEach { overlay ->
+            rootContainer.removeView(overlay)
+        }
+    }
+
     fun showFullDebugStats() {
         if (fullDebugStatsView != null) return
+        dismissActiveOverlays()
+        if (keyboardTarget != null) {
+            keyboardTarget = null
+            activity.hideNativeKeyboard()
+        }
+        if (::canvasLayout.isInitialized) {
+            canvasLayout.visibility = android.view.View.GONE
+        }
         val view =
             FullDebugStatsView(
                 context = context,
@@ -1053,6 +1076,9 @@ class VRPresentation(
         val view = fullDebugStatsView ?: return
         rootContainer.removeView(view)
         fullDebugStatsView = null
+        if (::canvasLayout.isInitialized && introController?.isIntroActive != true) {
+            canvasLayout.visibility = android.view.View.VISIBLE
+        }
     }
 
     fun updateFullDebugStats(text: String) {
