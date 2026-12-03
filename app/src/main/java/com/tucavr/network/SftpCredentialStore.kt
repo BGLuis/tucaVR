@@ -46,9 +46,33 @@ class SftpCredentialStore(
     private val credentials: ServerCredentialStore,
 ) {
     constructor(context: Context) : this(
-        AppDatabase.getInstance(context).savedServerDao(),
-        ServerCredentialStore(context),
+        daoFactory(context.applicationContext ?: context),
+        ServerCredentialStore.getInstance(context),
     )
+
+    companion object {
+        @Volatile
+        private var instance: SftpCredentialStore? = null
+
+        internal var daoFactory: (Context) -> SavedServerDao = { ctx ->
+            AppDatabase.getInstance(ctx).savedServerDao()
+        }
+
+        fun getInstance(context: Context): SftpCredentialStore {
+            instance?.let { return it }
+            val appContext = context.applicationContext ?: context
+            return synchronized(this) {
+                instance ?: SftpCredentialStore(appContext).also { instance = it }
+            }
+        }
+
+        internal fun resetForTesting() {
+            synchronized(this) {
+                instance = null
+                daoFactory = { ctx -> AppDatabase.getInstance(ctx).savedServerDao() }
+            }
+        }
+    }
 
     fun list(): List<SftpServer> =
         runBlocking(Dispatchers.IO) {

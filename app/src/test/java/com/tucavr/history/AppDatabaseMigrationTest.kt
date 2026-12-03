@@ -311,4 +311,49 @@ class AppDatabaseMigrationTest {
         assertTrue(connection.tableExists("media_metadata_cache"))
         assertTrue(connection.tableExists("browser_bookmarks"))
     }
+
+    @Test
+    fun `batch IN queries work against playback_history and folder_media_status schemas`() {
+        applyMigration(AppDatabase.MIGRATION_1_2_SQL)
+        applyMigration(AppDatabase.MIGRATION_2_3_SQL)
+        applyMigration(AppDatabase.MIGRATION_3_4_SQL)
+        applyMigration(AppDatabase.MIGRATION_4_5_SQL)
+        insertSampleHistoryRow()
+
+        connection.prepareStatement(
+            "INSERT INTO `folder_media_status` (folderKey, hasPlayableMedia, scanCompletedFully, lastCheckedAt, sourceKind) " +
+                "VALUES (?, ?, ?, ?, ?)",
+        ).use { stmt ->
+            stmt.setString(1, "smb|nas|share|movies")
+            stmt.setInt(2, 1)
+            stmt.setInt(3, 1)
+            stmt.setLong(4, 1_700_000_000_000L)
+            stmt.setString(5, "smb")
+            stmt.executeUpdate()
+        }
+
+        connection.prepareStatement(
+            "SELECT historyKey FROM playback_history WHERE historyKey IN (?, ?)",
+        ).use { stmt ->
+            stmt.setString(1, "local::/sdcard/Movies/clip.mp4")
+            stmt.setString(2, "missing")
+            stmt.executeQuery().use { rs ->
+                assertTrue(rs.next())
+                assertEquals("local::/sdcard/Movies/clip.mp4", rs.getString("historyKey"))
+                assertFalse(rs.next())
+            }
+        }
+
+        connection.prepareStatement(
+            "SELECT folderKey FROM folder_media_status WHERE folderKey IN (?, ?)",
+        ).use { stmt ->
+            stmt.setString(1, "smb|nas|share|movies")
+            stmt.setString(2, "missing")
+            stmt.executeQuery().use { rs ->
+                assertTrue(rs.next())
+                assertEquals("smb|nas|share|movies", rs.getString("folderKey"))
+                assertFalse(rs.next())
+            }
+        }
+    }
 }

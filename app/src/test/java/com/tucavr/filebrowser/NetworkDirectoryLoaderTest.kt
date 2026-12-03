@@ -125,6 +125,30 @@ class NetworkDirectoryLoaderTest {
     }
 
     @Test
+    fun parseTsv_filtersOutUnknownAndNonMediaExtensions() {
+        val loader = NetworkDirectoryLoader(TestScope())
+        val raw =
+            listOf(
+                "movie.mp4\t0\t1000\t0",
+                "subtitles.srt\t0\t120\t0",
+                "info.nfo\t0\t50\t0",
+                "readme.txt\t0\t20\t0",
+                "archive.zip\t0\t5000\t0",
+                "README\t0\t10\t0",
+                "song.mp3\t0\t300\t0",
+                "photo.jpg\t0\t400\t0",
+                "Folder\t1\t0\t0",
+            ).joinToString("\n")
+
+        val entries = loader.parseTsv(raw, "root").getOrThrow()
+
+        assertEquals(
+            listOf("movie.mp4", "song.mp3", "photo.jpg", "Folder"),
+            entries.map { it.name },
+        )
+    }
+
+    @Test
     fun loadDirectory_errorResponse_exposesErrorState() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
@@ -358,6 +382,120 @@ class NetworkDirectoryLoaderTest {
             assertEquals(0.25f, clip.progressFraction!!, 0.0001f)
             assertEquals(999L, clip.lastPlayedAt)
             assertNull(entries.single { it.name == "movies" }.lastPlayedAt)
+        }
+
+    @Test
+    fun loadDirectory_historyBatchFor_enrichesManyVideosInSingleBatchCall() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val loader = NetworkDirectoryLoader(this, dispatcher)
+            val raw =
+                buildString {
+                    append("folderA\t1\t0\t0\n")
+                    for (i in 1..60) {
+                        append("vid_$i.mp4\t0\t${i * 1000}\t1700000000\n")
+                    }
+                }
+            var batchCalls = 0
+            var perItemCalls = 0
+            var result: NetworkDirectoryState? = null
+
+            loader.loadDirectory(
+                path = "root",
+                fetchRaw = { raw },
+                historyFor = {
+                    perItemCalls++
+                    null
+                },
+                historyBatchFor = { videos ->
+                    batchCalls++
+                    assertEquals(60, videos.size)
+                    mapOf("root/vid_10.mp4" to history(positionMs = 60_000, durationMs = 120_000, lastPlayedAt = 555L))
+                },
+                onStateChange = { result = it },
+            )
+            advanceUntilIdle()
+
+            assertEquals(1, batchCalls)
+            assertEquals(0, perItemCalls)
+            val entries = (result as NetworkDirectoryState.Success).entries
+            val hit = entries.single { it.name == "vid_10.mp4" }
+            assertEquals(0.5f, hit.progressFraction!!, 0.0001f)
+            assertEquals(555L, hit.lastPlayedAt)
+        }
+
+    @Test
+    fun loadDirectory_withFolderProberImpl_issuesAtMostTwoRoomSelectQueries() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var folderFindCalls = 0
+            var folderFindByKeysCalls = 0
+            val folderDao =
+                object : FolderMediaStatusDao {
+                    private val rows =
+                        (1..30).associate { i ->
+                            val key = "key:root/dir_$i"
+                            key to
+                                FolderMediaStatus(
+                                    folderKey = key,
+                                    hasPlayableMedia = i != 5,
+                                    scanCompletedFully = true,
+                                    lastCheckedAt = 1_000_000L,
+                                    sourceKind = "smb",
+                                )
+                        }
+
+                    override suspend fun upsert(entry: FolderMediaStatus) {}
+
+                    override suspend fun find(key: String): FolderMediaStatus? {
+                        folderFindCalls++
+                        return rows[key]
+                    }
+
+                    override suspend fun findByKeys(keys: List<String>): List<FolderMediaStatus> {
+                        folderFindByKeysCalls++
+                        return keys.mapNotNull { rows[it] }
+                    }
+
+                    override suspend fun clearForSource(sourceKind: String) {}
+
+                    override suspend fun deleteByKeys(keys: List<String>) {}
+                }
+            val prober = FolderProberImpl(daoProvider = { folderDao }, ioDispatcher = dispatcher, nowMs = { 1_000_500L })
+            val loader = NetworkDirectoryLoader(this, dispatcher, prober)
+            val raw =
+                buildString {
+                    for (i in 1..30) append("dir_$i\t1\t0\t0\n")
+                    for (i in 1..60) append("clip_$i.mp4\t0\t${i * 10}\t0\n")
+                }
+            var historyBatchCalls = 0
+            var finalState: NetworkDirectoryState? = null
+
+            loader.loadDirectory(
+                path = "root",
+                fetchRaw = { raw },
+                proberConfig =
+                    NetworkDirectoryLoader.FolderProberConfig(
+                        context = ContextWrapper(null),
+                        sourceKind = "smb",
+                        folderKeyFor = { "key:${it.path}" },
+                        scanFnFor = { { "1\t1" } },
+                    ),
+                historyBatchFor = { videos ->
+                    historyBatchCalls++
+                    assertEquals(60, videos.size)
+                    emptyMap()
+                },
+                onStateChange = { finalState = it },
+            )
+            advanceUntilIdle()
+
+            assertEquals(0, folderFindCalls)
+            val totalQueries = folderFindByKeysCalls + historyBatchCalls
+            assertTrue("Expected <= 2 Room queries total, got $totalQueries", totalQueries <= 2)
+            val entries = (finalState as NetworkDirectoryState.Success).entries
+            assertFalse(entries.any { it.name == "dir_5" })
+            assertEquals(29 + 60, entries.size)
         }
 
     @Test

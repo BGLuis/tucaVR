@@ -499,7 +499,7 @@ class VRActivity : NativeActivity() {
             LegacyCredentialMigrator(
                 this@VRActivity,
                 AppDatabase.getInstance(this@VRActivity).savedServerDao(),
-                ServerCredentialStore(this@VRActivity),
+                ServerCredentialStore.getInstance(this@VRActivity),
             ).migrateIfNeeded()
         }
 
@@ -1856,7 +1856,7 @@ class VRActivity : NativeActivity() {
         controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
         applyFormat3dOverride(source)
 
-        val password = com.tucavr.network.ServerCredentialStore(this).getPassword(server.id)
+        val password = com.tucavr.network.ServerCredentialStore.getInstance(this).getPassword(server.id)
         var useHttps = false
         var acceptInvalidCerts = false
         if (!server.extraJson.isNullOrEmpty()) {
@@ -2414,9 +2414,9 @@ class VRActivity : NativeActivity() {
      */
     fun playPlaylistItem(item: PlaylistItem) {
         CoroutineScope(Dispatchers.Main).launch {
-            val smbStore = SmbCredentialStore(this@VRActivity)
-            val ftpStore = FtpCredentialStore(this@VRActivity)
-            val sftpStore = SftpCredentialStore(this@VRActivity)
+            val smbStore = SmbCredentialStore.getInstance(this@VRActivity)
+            val ftpStore = FtpCredentialStore.getInstance(this@VRActivity)
+            val sftpStore = SftpCredentialStore.getInstance(this@VRActivity)
             val savedServerDao = AppDatabase.getInstance(this@VRActivity).savedServerDao()
             val source =
                 withContext(Dispatchers.IO) {

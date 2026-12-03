@@ -144,7 +144,7 @@ object HistoryAvailability {
                     source.server.path,
                     dir,
                     source.server.username,
-                    ServerCredentialStore(activity).getPassword(source.server.id),
+                    ServerCredentialStore.getInstance(activity).getPassword(source.server.id),
                     extra?.optBoolean("useHttps", false) ?: false,
                     extra?.optBoolean("acceptInvalidCerts", false) ?: false,
                 )

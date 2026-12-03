@@ -167,7 +167,7 @@ object NetworkThumbnailGenerator {
                     cancelToken,
                 )
             is PlaybackSource.Webdav -> {
-                val password = com.tucavr.network.ServerCredentialStore(activity).getPassword(source.server.id)
+                val password = com.tucavr.network.ServerCredentialStore.getInstance(activity).getPassword(source.server.id)
                 var useHttps = false
                 var acceptInvalidCerts = false
                 if (!source.server.extraJson.isNullOrEmpty()) {

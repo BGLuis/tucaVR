@@ -293,7 +293,7 @@ internal object SettingsCategorySections {
         trustedCard.addView(listContainer)
         content.addView(trustedCard)
 
-        val sftpStore = SftpCredentialStore(context)
+        val sftpStore = SftpCredentialStore.getInstance(context)
 
         fun reloadTrustedServers() {
             scope.launch {
