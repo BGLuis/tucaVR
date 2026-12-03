@@ -65,7 +65,7 @@ class NetworkNfsScreen(
     var browsePath: String = ""
 
     private val directoryLoader = NetworkDirectoryLoader(scope)
-    private val folderConfigStore = FolderConfigStore(context)
+    private val folderConfigStore = FolderConfigStore.getInstance(context)
     private var adapter: FileAdapter? = null
     private var recyclerView: RecyclerView? = null
     private var rootLayout: LinearLayout? = null
@@ -486,7 +486,11 @@ class NetworkNfsScreen(
     ) {
         directoryLoader.loadDirectory(
             forceRefresh = forceRefresh,
-            historyFor = { entry -> activity.historyTracker.findExisting(PlaybackSource.Nfs(server, entry.path, entry.sizeBytes)) },
+            historyBatchFor = { entries ->
+                activity.historyTracker.findExistingForMediaEntries(entries) { entry ->
+                    PlaybackSource.Nfs(server, entry.path, entry.sizeBytes)
+                }
+            },
             path = browsePath,
             fetchRaw = {
                 activity.nativeNfsListDirectory(server.host, server.port, server.path, browsePath, 3)

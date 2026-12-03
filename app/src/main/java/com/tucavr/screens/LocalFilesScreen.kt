@@ -16,13 +16,12 @@ import com.tucavr.designsystem.VoidPanelChrome
 import com.tucavr.designsystem.VoidText
 import com.tucavr.designsystem.VoidTheme
 import com.tucavr.filebrowser.DateFilter
-import com.tucavr.filebrowser.DirectoryLister
 import com.tucavr.filebrowser.DirectoryNavigator
 import com.tucavr.filebrowser.FolderConfig
 import com.tucavr.filebrowser.FolderConfigStore
-import com.tucavr.filebrowser.FolderPreviewGenerator
 import com.tucavr.filebrowser.FolderSummary
 import com.tucavr.filebrowser.Format3DFilter
+import com.tucavr.filebrowser.LocalDirectoryLoader
 import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaFilterEngine
 import com.tucavr.filebrowser.MediaMetadataReader
@@ -35,9 +34,7 @@ import com.tucavr.navigation.PlaybackSource
 import com.tucavr.screens.adapters.FileAdapter
 import com.tucavr.screens.components.MediaBrowserToolbar
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -56,7 +53,17 @@ class LocalFilesScreen(
     private val onBack: () -> Unit,
     private val onPlayLocalVideo: (MediaEntry) -> Unit,
 ) {
-    private val folderConfigStore = FolderConfigStore(context)
+    private val folderConfigStore = FolderConfigStore.getInstance(context)
+    private var configLoadJob: kotlinx.coroutines.Job? = null
+    private val localLoader =
+        LocalDirectoryLoader(
+            scope = scope,
+            batchHistoryFor = { entries ->
+                activity.historyTracker.findExistingForMediaEntries(entries) { entry ->
+                    PlaybackSource.LocalFile(entry.path, entry.sizeBytes)
+                }
+            },
+        )
     private var adapter: FileAdapter? = null
     private var recyclerView: RecyclerView? = null
     private var countLabel: android.widget.TextView? = null
@@ -72,9 +79,13 @@ class LocalFilesScreen(
 
     // Cache de mídias brutas do diretório atual e resumos de subpastas
     private var cachedRawEntries: List<MediaEntry> = emptyList()
+    private var hasLoadedCurrentDir = false
     private val folderSummaries = mutableMapOf<String, FolderSummary>()
 
     fun renderLocalFiles() {
+        cancelPendingLoads()
+        cachedRawEntries = emptyList()
+        hasLoadedCurrentDir = false
         val currentDir = dirNavigator.currentPath
         currentConfig = folderConfigStore.getConfigFor(currentDir.absolutePath)
 
@@ -86,7 +97,7 @@ class LocalFilesScreen(
                 context,
                 title = context.getString(R.string.browser_title_local_files),
                 subtitle = currentDir.absolutePath,
-                onBack = { onBack() },
+                onBack = { exitScreen() },
             ),
         )
 
@@ -153,7 +164,7 @@ class LocalFilesScreen(
             FileAdapter(
                 context = context,
                 scope = scope,
-                onUpClick = { onBack() },
+                onUpClick = { exitScreen() },
                 onDirectoryClick = { entry ->
                     dirNavigator.enter(File(entry.path))
                     mediaToolbar?.clearSearch()
@@ -245,49 +256,29 @@ class LocalFilesScreen(
         }
     }
 
-    /** Carrega os arquivos do diretório atual e enriquece com histórico e resumos de pastas. */
+    /** Loads entries from [DirectoryLister] with batch Room history immediately, then enriches folder summaries asynchronously. */
     fun loadFiles() {
         val dir = dirNavigator.currentPath
-        scope.launch {
-            val entries = DirectoryLister.listMedia(dir)
-
-            // Enriquece cada entrada de vídeo com formato 3D/histórico e pastas com contagens
-            val enriched =
-                withContext(Dispatchers.IO) {
-                    entries.map { entry ->
-                        when (entry.type) {
-                            MediaType.VIDEO -> {
-                                val history = activity.historyTracker.findExisting(PlaybackSource.LocalFile(entry.path, entry.sizeBytes))
-                                val progressFraction =
-                                    if (history != null && history.durationMs > 0) {
-                                        history.positionMs.toFloat() / history.durationMs.toFloat()
-                                    } else {
-                                        null
-                                    }
-                                val lastPlayedAt = history?.lastPlayedAt
-                                val f3d = MediaFilterEngine.detectFormat3DFromFilename(entry.name)
-
-                                entry.copy(
-                                    format3DHint = f3d,
-                                    progressFraction = progressFraction,
-                                    lastPlayedAt = lastPlayedAt,
-                                )
-                            }
-                            MediaType.DIRECTORY -> {
-                                val summary = FolderPreviewGenerator.getSummary(entry.path)
-                                if (summary != null) {
-                                    folderSummaries[entry.path] = summary
-                                    entry.copy(itemCount = summary.totalItems)
-                                } else {
-                                    entry
-                                }
-                            }
-                            else -> entry
-                        }
+        configLoadJob?.cancel()
+        configLoadJob =
+            scope.launch {
+                val diskConfig = folderConfigStore.loadConfigFor(dir.absolutePath)
+                if (diskConfig != currentConfig) {
+                    currentConfig = diskConfig
+                    mediaToolbar?.setSort(diskConfig.sortBy, diskConfig.ascending)
+                    mediaToolbar?.setViewMode(diskConfig.viewMode)
+                    updateLayoutManager()
+                    if (hasLoadedCurrentDir) {
+                        applyFiltersAndSort()
                     }
                 }
-
-            cachedRawEntries = enriched
+            }
+        localLoader.loadDirectory(dir) { entries, summaries ->
+            if (summaries.isNotEmpty()) {
+                folderSummaries.putAll(summaries)
+            }
+            cachedRawEntries = entries
+            hasLoadedCurrentDir = true
             applyFiltersAndSort()
         }
     }
@@ -328,6 +319,16 @@ class LocalFilesScreen(
         emptyContainer?.visibility = if (isEmpty) View.VISIBLE else View.GONE
     }
 
+    private fun cancelPendingLoads() {
+        localLoader.cancel()
+        configLoadJob?.cancel()
+    }
+
+    private fun exitScreen() {
+        cancelPendingLoads()
+        onBack()
+    }
+
     fun handleBack(): Boolean {
         if (dirNavigator.canGoBack()) {
             dirNavigator.goBack()
@@ -336,6 +337,7 @@ class LocalFilesScreen(
             renderLocalFiles()
             return true
         }
+        cancelPendingLoads()
         return false
     }
 }

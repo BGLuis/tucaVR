@@ -19,9 +19,9 @@ object HistorySourceResolver {
     ): PlaybackSource? =
         resolveNetworkSourceInternal(
             entry = entry,
-            findSmb = { id -> SmbCredentialStore(context).list().find { it.id == id } },
-            findFtp = { id -> FtpCredentialStore(context).list().find { it.id == id } },
-            findSftp = { id -> SftpCredentialStore(context).list().find { it.id == id } },
+            findSmb = { id -> SmbCredentialStore.getInstance(context).list().find { it.id == id } },
+            findFtp = { id -> FtpCredentialStore.getInstance(context).list().find { it.id == id } },
+            findSftp = { id -> SftpCredentialStore.getInstance(context).list().find { it.id == id } },
             findNfs = { id -> AppDatabase.getInstance(context).savedServerDao().getById(id) },
             findWebdav = { id -> AppDatabase.getInstance(context).savedServerDao().getById(id) },
         )

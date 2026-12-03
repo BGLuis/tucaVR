@@ -1,17 +1,22 @@
 package com.tucavr.history
 
+import com.tucavr.filebrowser.MediaEntry
+import com.tucavr.filebrowser.MediaType
 import com.tucavr.navigation.PlaybackSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackHistoryTrackerTest {
     private class FakePlaybackHistoryDao : PlaybackHistoryDao {
         val saved = mutableListOf<PlaybackHistory>()
+        var findByKeyCalls = 0
+        var findByKeysCalls = 0
 
         override suspend fun upsert(entry: PlaybackHistory) {
             saved.removeAll { it.historyKey == entry.historyKey }
@@ -19,7 +24,14 @@ class PlaybackHistoryTrackerTest {
         }
 
         override suspend fun findByKey(key: String): PlaybackHistory? {
+            findByKeyCalls++
             return saved.firstOrNull { it.historyKey == key }
+        }
+
+        override suspend fun findByKeys(keys: List<String>): List<PlaybackHistory> {
+            findByKeysCalls++
+            val keySet = keys.toSet()
+            return saved.filter { it.historyKey in keySet }
         }
 
         override suspend fun listRecentFirst(): List<PlaybackHistory> {
@@ -110,5 +122,67 @@ class PlaybackHistoryTrackerTest {
             testScheduler.advanceUntilIdle()
 
             assertEquals(0, fakeDao.saved.size)
+        }
+
+    @Test
+    fun `findExistingForMediaEntries issues a single batch IN query for 60 entries`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val testScope = TestScope(testDispatcher)
+            val fakeDao = FakePlaybackHistoryDao()
+            val tracker = PlaybackHistoryTracker(fakeDao, testScope, PlaybackProgressThrottle())
+
+            val entries =
+                (1..60).map { i ->
+                    MediaEntry(
+                        name = "video_$i.mp4",
+                        path = "/sdcard/Movies/video_$i.mp4",
+                        sizeBytes = i * 1024L,
+                        lastModified = 0L,
+                        type = MediaType.VIDEO,
+                    )
+                }
+            listOf(1, 25, 60).forEach { i ->
+                val src = PlaybackSource.LocalFile("/sdcard/Movies/video_$i.mp4", i * 1024L)
+                fakeDao.upsert(
+                    PlaybackHistory(
+                        historyKey = src.historyKey(),
+                        title = "video_$i.mp4",
+                        mediaPath = src.path,
+                        positionMs = 15_000L * i,
+                        durationMs = 120_000L,
+                        lastPlayedAt = 1000L + i,
+                        thumbnailPath = null,
+                        sourceType = HistorySourceType.LOCAL,
+                        serverInfo = null,
+                    ),
+                )
+            }
+
+            val result =
+                tracker.findExistingForMediaEntries(entries) { entry ->
+                    PlaybackSource.LocalFile(entry.path, entry.sizeBytes)
+                }
+
+            assertEquals(0, fakeDao.findByKeyCalls)
+            assertEquals(1, fakeDao.findByKeysCalls)
+            assertEquals(3, result.size)
+            assertEquals(375_000L, result["/sdcard/Movies/video_25.mp4"]?.positionMs)
+        }
+
+    @Test
+    fun `findExistingBatch skips DAO on empty list and chunks over 500 keys`() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val testScope = TestScope(testDispatcher)
+            val fakeDao = FakePlaybackHistoryDao()
+            val tracker = PlaybackHistoryTracker(fakeDao, testScope, PlaybackProgressThrottle())
+
+            assertTrue(tracker.findExistingBatch(emptyList()).isEmpty())
+            assertEquals(0, fakeDao.findByKeysCalls)
+
+            val sources = (1..1050).map { i -> PlaybackSource.LocalFile("/sdcard/v_$i.mp4", i.toLong()) }
+            tracker.findExistingBatch(sources)
+            assertEquals(3, fakeDao.findByKeysCalls)
         }
 }

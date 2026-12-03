@@ -1,7 +1,9 @@
 package com.tucavr.history
 
 import android.content.Context
+import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.navigation.PlaybackSource
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +22,7 @@ class PlaybackHistoryTracker internal constructor(
     private val dao: PlaybackHistoryDao,
     private val scope: CoroutineScope,
     private val throttle: PlaybackProgressThrottle,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     constructor(context: Context) : this(
         dao = AppDatabase.getInstance(context).playbackHistoryDao(),
@@ -126,13 +129,53 @@ class PlaybackHistoryTracker internal constructor(
      * internamente, entao o chamador so precisa estar dentro de QUALQUER
      * coroutine.
      */
-    suspend fun findExisting(source: PlaybackSource): PlaybackHistory? = withContext(Dispatchers.IO) { dao.findByKey(source.historyKey()) }
+    suspend fun findExisting(source: PlaybackSource): PlaybackHistory? = withContext(ioDispatcher) { dao.findByKey(source.historyKey()) }
+
+    /**
+     * Batch variant of [findExisting] keyed by [PlaybackSource.historyKey].
+     * Chunked to stay under SQLite's 999 bound-variable limit on API 26.
+     */
+    suspend fun findExistingBatch(sources: List<PlaybackSource>): Map<String, PlaybackHistory> {
+        if (sources.isEmpty()) return emptyMap()
+        return findByKeysBatch(sources.map { it.historyKey() }.distinct())
+    }
+
+    /**
+     * Batch lookup for a list of [MediaEntry] items, returning results keyed by [MediaEntry.path].
+     */
+    suspend fun findExistingForMediaEntries(
+        entries: List<MediaEntry>,
+        sourceFor: (MediaEntry) -> PlaybackSource,
+    ): Map<String, PlaybackHistory> {
+        if (entries.isEmpty()) return emptyMap()
+        val pathAndKey = entries.map { it.path to sourceFor(it).historyKey() }
+        val byKey = findByKeysBatch(pathAndKey.map { it.second }.distinct())
+        if (byKey.isEmpty()) return emptyMap()
+        return buildMap(pathAndKey.size) {
+            for ((path, key) in pathAndKey) {
+                byKey[key]?.let { put(path, it) }
+            }
+        }
+    }
+
+    private suspend fun findByKeysBatch(keys: List<String>): Map<String, PlaybackHistory> {
+        if (keys.isEmpty()) return emptyMap()
+        return withContext(ioDispatcher) {
+            val result = HashMap<String, PlaybackHistory>(keys.size)
+            keys.chunked(BATCH_QUERY_CHUNK_SIZE).forEach { chunk ->
+                dao.findByKeys(chunk).forEach { entry ->
+                    result[entry.historyKey] = entry
+                }
+            }
+            result
+        }
+    }
 
     /** T9.4: lista completa, mais recentes primeiro. */
-    suspend fun listRecent(): List<PlaybackHistory> = withContext(Dispatchers.IO) { dao.listRecentFirst() }
+    suspend fun listRecent(): List<PlaybackHistory> = withContext(ioDispatcher) { dao.listRecentFirst() }
 
     suspend fun delete(historyKey: String) {
-        withContext(Dispatchers.IO) { dao.deleteByKey(historyKey) }
+        withContext(ioDispatcher) { dao.deleteByKey(historyKey) }
     }
 }
 
@@ -152,3 +195,4 @@ fun PlaybackHistory.isResumable(): Boolean {
 
 private const val MIN_RESUMABLE_POSITION_MS = 5_000L
 private const val RESUMABLE_MAX_FRACTION = 0.97
+private const val BATCH_QUERY_CHUNK_SIZE = 500

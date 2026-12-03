@@ -291,4 +291,11 @@ class MediaBrowserToolbar(
         currentViewMode = mode
         viewModeBtn.setImageResource(if (mode == ViewMode.GRID) R.drawable.ic_view_list else R.drawable.ic_view_grid)
     }
+
+    fun setSort(
+        sortBy: SortBy,
+        ascending: Boolean,
+    ) {
+        sortSelector.setSort(sortBy, ascending)
+    }
 }

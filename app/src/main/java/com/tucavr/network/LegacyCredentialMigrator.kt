@@ -21,7 +21,7 @@ class LegacyCredentialMigrator(
 
         try {
             // 1. Migra servidores SMB
-            val smbStore = SmbCredentialStore(context)
+            val smbStore = SmbCredentialStore.getInstance(context)
             for (smb in smbStore.list()) {
                 val saved = smb.toSavedServer()
                 savedServerDao.insert(saved)
@@ -31,7 +31,7 @@ class LegacyCredentialMigrator(
             }
 
             // 2. Migra servidores FTP
-            val ftpStore = FtpCredentialStore(context)
+            val ftpStore = FtpCredentialStore.getInstance(context)
             for (ftp in ftpStore.list()) {
                 val saved = ftp.toSavedServer()
                 savedServerDao.insert(saved)
@@ -41,7 +41,7 @@ class LegacyCredentialMigrator(
             }
 
             // 3. Migra servidores SFTP
-            val sftpStore = SftpCredentialStore(context)
+            val sftpStore = SftpCredentialStore.getInstance(context)
             for (sftp in sftpStore.list()) {
                 val saved = sftp.toSavedServer()
                 savedServerDao.insert(saved)

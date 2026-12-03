@@ -131,6 +131,7 @@ class VRPresentation(
                 // Fecha o teclado do campo que está prestes a ser destruído.
                 keyboardTarget = null
                 activity.hideNativeKeyboard()
+                detachRecyclerAdapters(contentContainer)
                 contentContainer.removeAllViews()
                 contentContainer.addView(
                     view,
@@ -139,6 +140,16 @@ class VRPresentation(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     ),
                 )
+            }
+
+            private fun detachRecyclerAdapters(parent: android.view.View) {
+                if (parent is RecyclerView) {
+                    parent.adapter = null
+                } else if (parent is ViewGroup) {
+                    for (i in 0 until parent.childCount) {
+                        detachRecyclerAdapters(parent.getChildAt(i))
+                    }
+                }
             }
 
             override fun showNativeKeyboard(binding: KeyboardBinding) {
@@ -286,10 +297,10 @@ class VRPresentation(
         savedServerDao = db.savedServerDao()
         playlistDao = db.playlistDao()
         multicastLockManager = com.tucavr.network.MulticastLockManager(activity)
-        smbCredentials = SmbCredentialStore(activity)
-        ftpCredentials = FtpCredentialStore(activity)
-        sftpCredentials = SftpCredentialStore(activity)
-        serverCredentials = ServerCredentialStore(activity)
+        smbCredentials = SmbCredentialStore.getInstance(activity)
+        ftpCredentials = FtpCredentialStore.getInstance(activity)
+        sftpCredentials = SftpCredentialStore.getInstance(activity)
+        serverCredentials = ServerCredentialStore.getInstance(activity)
         urlHistory = UrlHistoryStore(activity)
 
         rootContainer =

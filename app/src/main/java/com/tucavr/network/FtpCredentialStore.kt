@@ -36,9 +36,33 @@ class FtpCredentialStore(
     private val credentials: ServerCredentialStore,
 ) {
     constructor(context: Context) : this(
-        AppDatabase.getInstance(context).savedServerDao(),
-        ServerCredentialStore(context),
+        daoFactory(context.applicationContext ?: context),
+        ServerCredentialStore.getInstance(context),
     )
+
+    companion object {
+        @Volatile
+        private var instance: FtpCredentialStore? = null
+
+        internal var daoFactory: (Context) -> SavedServerDao = { ctx ->
+            AppDatabase.getInstance(ctx).savedServerDao()
+        }
+
+        fun getInstance(context: Context): FtpCredentialStore {
+            instance?.let { return it }
+            val appContext = context.applicationContext ?: context
+            return synchronized(this) {
+                instance ?: FtpCredentialStore(appContext).also { instance = it }
+            }
+        }
+
+        internal fun resetForTesting() {
+            synchronized(this) {
+                instance = null
+                daoFactory = { ctx -> AppDatabase.getInstance(ctx).savedServerDao() }
+            }
+        }
+    }
 
     fun list(): List<FtpServer> =
         runBlocking(Dispatchers.IO) {

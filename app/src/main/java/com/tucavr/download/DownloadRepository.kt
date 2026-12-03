@@ -286,7 +286,7 @@ fun PlaybackSource.toDownloadInternalUri(context: Context? = null): String {
             val pass =
                 if (context != null) {
                     try {
-                        com.tucavr.network.ServerCredentialStore(context).getPassword(server.id)
+                        com.tucavr.network.ServerCredentialStore.getInstance(context).getPassword(server.id)
                     } catch (_: Exception) {
                         ""
                     }
