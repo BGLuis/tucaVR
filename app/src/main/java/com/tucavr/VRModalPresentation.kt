@@ -59,9 +59,24 @@ class VRModalPresentation(
     }
 
     /**
+     * Returns true when a modal view is currently mounted inside [rootContainer].
+     * Unlike [isShowing], this reflects actual modal visibility because the Presentation
+     * stays shown for the lifetime of its VirtualDisplay.
+     */
+    fun hasActiveModal(): Boolean {
+        return currentModalView != null || (::rootContainer.isInitialized && rootContainer.childCount > 0)
+    }
+
+    /**
      * Exibe uma view modal genérica no container frontal.
      */
     fun showModal(view: View) {
+        if (view !== currentDebugStatsModal) {
+            currentDebugStatsModal = null
+        }
+        if (view !== currentCompactStatsView) {
+            currentCompactStatsView = null
+        }
         rootContainer.removeAllViews()
         rootContainer.addView(
             view,
@@ -82,12 +97,14 @@ class VRModalPresentation(
      * Fecha o modal ativo e limpa a superfície.
      */
     fun dismissModal() {
-        if (currentModalView == null) return
-        rootContainer.removeAllViews()
+        if (!hasActiveModal()) return
+        if (::rootContainer.isInitialized) {
+            rootContainer.removeAllViews()
+            rootContainer.setBackgroundColor(Color.TRANSPARENT)
+        }
         currentModalView = null
         currentDebugStatsModal = null
         currentCompactStatsView = null
-        rootContainer.setBackgroundColor(Color.TRANSPARENT)
         activity.nativeHideModalPanel()
     }
 
