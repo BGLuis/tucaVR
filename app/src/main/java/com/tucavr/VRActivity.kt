@@ -1407,6 +1407,11 @@ class VRActivity : NativeActivity() {
         }
 
         @JvmStatic
+        fun dismissFullStatsFromNative(activity: VRActivity) {
+            activity.runOnUiThread { activity.dismissFullStats() }
+        }
+
+        @JvmStatic
         fun handleBackFromNative(activity: VRActivity): Boolean {
             val latch = java.util.concurrent.CountDownLatch(1)
             var handled = false
@@ -1621,6 +1626,10 @@ class VRActivity : NativeActivity() {
     // F6: log de eventos por sessão — ver com.tucavr.debug.DebugEventLog.
     private val debugEventLogWriter by lazy { com.tucavr.debug.DebugEventLogWriter(this) }
 
+    // Set while the playlist queue starts an item. With the browser or Full Stats up, Home and the
+    // controls are hidden, so the queue only gets there by advancing on its own (#298).
+    private var queueDrivenStart = false
+
     private fun startSession(source: PlaybackSource) {
         val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         currentSessionId = sessionId
@@ -1630,6 +1639,12 @@ class VRActivity : NativeActivity() {
         VRLog.i("Starting playback session $sessionId for $sourceType $sourceRedacted")
         nativeSetSessionId(sessionId)
         ambientAudioManager.setDucked(true)
+        // The browser and Full Stats would otherwise stay up over the video. A playlist advancing
+        // on its own leaves them alone: the user is reading the page or watching the stats (#298).
+        if (!queueDrivenStart) {
+            closeBrowserSession()
+            runOnUiThread { dismissFullStats() }
+        }
         // T7.6: informa o idioma ativo para a auto-selecao de faixa de
         // legenda embutida (aplicada no proximo load nativo, se o usuario nao
         // tiver escolhido uma faixa manualmente).
@@ -2326,6 +2341,11 @@ class VRActivity : NativeActivity() {
         }
     }
 
+    private fun dismissFullStats() {
+        presentation?.hideFullDebugStats()
+        onFullStatsDismissed()
+    }
+
     fun onFullStatsDismissed() {
         if (modalStatsCoordinator.onFullStatsDismissed()) {
             nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
@@ -2442,15 +2462,20 @@ class VRActivity : NativeActivity() {
                 return@launch
             }
 
-            when (source) {
-                is PlaybackSource.LocalFile -> playFile(source.path, source.sizeBytes)
-                is PlaybackSource.Http -> playUrl(source.url)
-                is PlaybackSource.Smb -> playSmb(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Nfs -> playNfs(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Dlna -> playDlna(source.server, source.title, source.url, source.sizeBytes)
-                is PlaybackSource.Ftp -> playFtp(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Sftp -> playSftp(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Webdav -> playWebdav(source.server, source.path, source.sizeBytes)
+            queueDrivenStart = true
+            try {
+                when (source) {
+                    is PlaybackSource.LocalFile -> playFile(source.path, source.sizeBytes)
+                    is PlaybackSource.Http -> playUrl(source.url)
+                    is PlaybackSource.Smb -> playSmb(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Nfs -> playNfs(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Dlna -> playDlna(source.server, source.title, source.url, source.sizeBytes)
+                    is PlaybackSource.Ftp -> playFtp(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Sftp -> playSftp(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Webdav -> playWebdav(source.server, source.path, source.sizeBytes)
+                }
+            } finally {
+                queueDrivenStart = false
             }
         }
     }

@@ -213,7 +213,7 @@ The system allocates four simultaneous, independent `VirtualDisplay`s (see the c
    - **Zone 2: Content (1200px):** Primary browsing viewport (file lists/grids, server catalogs, settings option categories).
    - **Zone 3: Context Rail (432px):** Dynamic context pane (selected file details with metadata/preview, live telemetry preview rail in settings, direct action buttons). Single tap on a file selects and populates Zone 3; a second tap or the Play button in Zone 3 begins playback directly.
 2. **Playback Controls Bar (`controlsVirtualDisplay`):** `kControlsTexWidth = 1582`, `kControlsTexHeight = 800`, managed by `VRControlsPresentation`. A floating curved bar below the screen with Play/Pause, seek bar, volume, audio/subtitle selectors, and Stats for Nerds 3-state cycle toggle.
-3. **Modals, Dialogs & Docked Stats (`modalVirtualDisplay`):** `kModalTexWidth = 1024`, `kModalTexHeight = 768`, managed by `VRModalPresentation`. Floating quad for confirmation dialogs, resume prompts ("Retomar de XX:XX?"), and docked Stats for Nerds. In docked mode, the panel is positioned at radius 2.4m at an azimuth of ~38° to the right of the video screen, oriented with yaw facing $(0, y, 0)$ directly toward the viewer.
+3. **Modals, Dialogs & Docked Stats (`modalVirtualDisplay`):** `kModalTexWidth = 1024`, `kModalTexHeight = 768`, managed by `VRModalPresentation`. Floating quad for confirmation dialogs, resume prompts ("Retomar de XX:XX?"), and docked Stats for Nerds. In docked mode, the panel is positioned at radius 2.4m to the right of the video screen, oriented with yaw facing $(0, y, 0)$ directly toward the viewer. Its azimuth is computed (`ClearDockedAzimuthDeg` in `native/include/panel_visibility.h`) to clear the Main UI Canvas at its configured FOV and the browser: about 46° at FOV 50°, 56° at 80° and 66° at 100°.
 4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + GeckoView, in `browser/`).
 
 ### 4.2 Interaction and Touch Synthesis (Controller Raycasting)
@@ -224,10 +224,11 @@ Interaction with the UI follows a real-time geometric precision pipeline:
 2. It projects a geometric laser ray $\vec{R}(t) = \vec{O} + t \cdot \vec{D}$ into 3D space.
 3. It performs geometric intersection testing:
    - **Cylindrical Canvas:** Uses `rayHitsCylinder` (`native/include/cylinder_hit.h` and `vr_player_input_vulkan.h`), solving the ray-cylinder quadratic equation for radius $R$ and angular span $[-\theta/2, +\theta/2]$, mapping intersections to UV coordinates $u = 0.5 - \text{atan2}(x, -z)/\text{centralAngle}$ and $v = 0.5 - y / \text{height}$.
-   - **Planar Quads:** Uses `rayHitsQuad` for the floating playback controls, browser, and modal panels (including azimuth-rotated docked stats quad at $+38^\circ$).
+   - **Planar Quads:** Uses `rayHitsQuad` for the floating playback controls, browser, and modal panels (including the azimuth-rotated docked stats quad).
 4. Converts the three-dimensional hit point into normalized UV coordinates $x, y \in [0.0, 1.0]$.
+   When the ray hits more than one panel, the frontmost drawn one wins. OpenXR composites layers in submission order without a depth test, so the UI panel layers are submitted back to front by head distance (the centered modal always last), and the pick follows that order (`OrderPanelsBackToFront` and `PickFrontmostPanel` in `native/include/panel_pick.h`).
 5. **Haptic Feedback:** When a controller ray enters a clickable element or interactive surface, optional hover haptics (`HOVER_HAPTICS`) emit a subtle 15ms pulse (amplitude 0.15).
-6. **Physical Back Controls:** The secondary B/Y controller buttons synthesize Back events when enabled (`BY_BUTTON_AS_BACK`), routed to the active presentation or navigation stack.
+6. **Physical Back Controls:** The secondary B/Y controller buttons synthesize Back events when enabled (`BY_BUTTON_AS_BACK`), routed to the active presentation or navigation stack. While the web browser is open, B/Y and the Menu short press leave the panels alone (the browser hides the Main UI Canvas and the controls).
 7. If there is a hit and the user pulls the trigger, C++ invokes through JNI:
 
    ```kotlin

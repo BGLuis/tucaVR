@@ -59,6 +59,7 @@
 #include "controls_pose.h"
 #include "browser_pose.h"
 #include "panel_pick.h"
+#include "panel_visibility.h"
 #include "frame_time_histogram.h"
 #include "hand_tracking.h"
 #include "polar_mode.h"
@@ -998,6 +999,7 @@ struct AppState {
     float upscalingSharpness = 0.0f;
     bool upscalingEnabled = false;
     bool supportsMqsr = false;
+    bool supportsColorScaleBias = false;
     bool supportsCylinder = false;
     bool supportsEquirect2 = false;
     bool supportsPerfMetrics = false;
@@ -1786,6 +1788,14 @@ void CreateXrInstance(AppState& state) {
     } else {
         LOGI("OpenXR: Extensão MQSR nao encontrada neste runtime");
     }
+
+    // Lets the UI panel layers actually fade (see vrplayer::ResolvePanelLayerFade).
+    state.supportsColorScaleBias = isExtensionSupported(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME);
+    if (state.supportsColorScaleBias) {
+        extensions.push_back(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME);
+    }
+    LOGI("OpenXR: XR_KHR_composition_layer_color_scale_bias %s",
+         state.supportsColorScaleBias ? "enabled" : "not available");
 
     // F0: Performance Metrics
     state.supportsPerfMetrics = isExtensionSupported(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
@@ -11238,6 +11248,27 @@ void RenderFrame(AppState& state) {
             modalQuad.next = &modalMqsr;
         }
 
+        const vrplayer::PanelLayerFade uiFade =
+            vrplayer::ResolvePanelLayerFade(state.uiAlpha, state.supportsColorScaleBias);
+        const vrplayer::PanelLayerFade controlsFade =
+            vrplayer::ResolvePanelLayerFade(state.controlsAlpha, state.supportsColorScaleBias);
+        const vrplayer::PanelLayerFade modalFade =
+            vrplayer::ResolvePanelLayerFade(state.modalAlpha, state.supportsColorScaleBias);
+        XrCompositionLayerColorScaleBiasKHR uiColor{XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR};
+        XrCompositionLayerColorScaleBiasKHR controlsColor{XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR};
+        XrCompositionLayerColorScaleBiasKHR modalColor{XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR};
+        auto chainFade = [&](XrCompositionLayerColorScaleBiasKHR& color, const vrplayer::PanelLayerFade& fade,
+                             const void*& layerNext) {
+            if (!state.supportsColorScaleBias) return;
+            color.next = layerNext;
+            color.colorScale = {1.0f, 1.0f, 1.0f, fade.colorScaleAlpha};
+            color.colorBias = {0.0f, 0.0f, 0.0f, 0.0f};
+            layerNext = &color;
+        };
+        chainFade(uiColor, uiFade, uiCylinder.next);
+        chainFade(controlsColor, controlsFade, controlsCylinder.next);
+        chainFade(modalColor, modalFade, modalQuad.next);
+
         // Direct video layers: one for mono content, one per eye for stereo content. The pose comes from the scene
         // transforms (bed mode, recenter, resize and grab), the same ones the eye buffer hole is drawn with.
         std::array<XrCompositionLayerQuad, kEyeCount> videoQuads{};
@@ -11335,21 +11366,44 @@ void RenderFrame(AppState& state) {
 
         submitLayer(&projectionLayer);
 
-        if (state.uiHasFrame && state.uiAlpha > 0.05f) {
-            submitLayer(&uiCylinder);
+        // UI panels go back to front, as UpdateInteraction picks them (see vrplayer::OrderPanelsBackToFront).
+        const vrplayer::PerPanel distanceToHead = PanelDistancesToHead(scene, headCenter);
+        vrplayer::PerPanel drawnDistance;
+        if (state.uiHasFrame && uiFade.submit) {
+            drawnDistance.ui = distanceToHead.ui;
         }
         if (!introActive && state.browserHasFrame && state.browserActive) {
-            if (g_browserCurvedGeometry.load()) {
-                submitLayer(&browserCylinder);
-            } else {
-                submitLayer(&browserQuad);
+            drawnDistance.browser = distanceToHead.browser;
+        }
+        if (!introActive && state.controlsHasFrame && controlsFade.submit) {
+            drawnDistance.controls = distanceToHead.controls;
+        }
+        if (!introActive && state.modalHasFrame && modalFade.submit) {
+            drawnDistance.modal = distanceToHead.modal;
+        }
+        const vrplayer::PanelLayerOrder panelOrder = vrplayer::OrderPanelsBackToFront(
+            drawnDistance, state.modalDocked ? vrplayer::Panel::None : vrplayer::Panel::Modal);
+        for (std::size_t i = 0; i < panelOrder.count; i++) {
+            switch (panelOrder.backToFront[i]) {
+                case vrplayer::Panel::Ui:
+                    submitLayer(&uiCylinder);
+                    break;
+                case vrplayer::Panel::Browser:
+                    if (g_browserCurvedGeometry.load()) {
+                        submitLayer(&browserCylinder);
+                    } else {
+                        submitLayer(&browserQuad);
+                    }
+                    break;
+                case vrplayer::Panel::Controls:
+                    submitLayer(&controlsCylinder);
+                    break;
+                case vrplayer::Panel::Modal:
+                    submitLayer(&modalQuad);
+                    break;
+                default:
+                    break;
             }
-        }
-        if (!introActive && state.controlsHasFrame && state.controlsAlpha > 0.05f) {
-            submitLayer(&controlsCylinder);
-        }
-        if (!introActive && state.modalHasFrame && state.modalAlpha > 0.05f) {
-            submitLayer(&modalQuad);
         }
         if (beamActive) {
             submitLayer(&beamQuad);
