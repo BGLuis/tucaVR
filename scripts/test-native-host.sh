@@ -26,6 +26,7 @@ TESTS=(
     "test_environment_validator"
     "test_browser_pose"
     "test_panel_pick"
+    "test_panel_visibility"
     "test_cylinder_hit"
     "test_controls_pose"
     "test_astc_transcode"

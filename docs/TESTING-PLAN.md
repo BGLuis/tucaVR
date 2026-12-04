@@ -134,7 +134,7 @@ verification (the thumbnail shows up correctly in the file browser).
 ### 3.4 C++ — native host tests (`./scripts/test-native-host.sh`)
 
 C++ unit tests compiled natively on the host (x86_64), with no dependency on the
-Quest 3 runtime. The script builds 8 binaries from `native/tests/`:
+Quest 3 runtime. The script builds the binaries in `native/tests/`, among them:
 
 | Binary | What it covers |
 |---|---|
@@ -145,7 +145,8 @@ Quest 3 runtime. The script builds 8 binaries from `native/tests/`:
 | `test_hand_tracking` | Hand tracking, pinch gestures and joint mapping (`native/include/hand_tracking.h`) |
 | `test_environment_config` | Virtual environment, skybox and ambient lighting configuration (`native/include/environment_config.h`) |
 | `test_browser_pose` | Placement of the in-app web browser panel (`native/include/browser_pose.h`) |
-| `test_panel_pick` | Ray-versus-panel picking (`native/include/panel_pick.h`) |
+| `test_panel_pick` | Back-to-front order of the UI composition layers and ray picking of the frontmost drawn panel (`native/include/panel_pick.h`) |
+| `test_panel_visibility` | Panel mutual exclusion (browser, Full Stats), B/Y/Menu toggles, layer fade without color scale, docked Compact Stats azimuth (`native/include/panel_visibility.h`) |
 
 They need `g++` and the `libopenxr-dev` package (`sudo apt-get install libopenxr-dev`) for the headers. They can be run with AddressSanitizer enabled through `ENABLE_ASAN=1 ./scripts/test-native-host.sh` (as configured in CI).
 
