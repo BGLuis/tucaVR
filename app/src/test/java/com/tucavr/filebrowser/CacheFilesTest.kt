@@ -14,13 +14,21 @@ class CacheFilesTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private fun writeBytes(
+        target: File,
+        bytes: ByteArray,
+    ) = CacheFiles.writeAtomically(target) {
+        it.write(bytes)
+        true
+    }
+
     @Test
     fun aCompletedWriteReplacesTheTargetAndLeavesNoTemporaryFile() {
         val dir = File(tmp.root, "thumbnails_v2")
         val target = File(dir, "key.jpg")
 
-        assertTrue(CacheFiles.writeAtomically(target) { it.write(byteArrayOf(1, 2, 3)) })
-        assertTrue(CacheFiles.writeAtomically(target) { it.write(byteArrayOf(4, 5)) })
+        assertTrue(writeBytes(target, byteArrayOf(1, 2, 3)))
+        assertTrue(writeBytes(target, byteArrayOf(4, 5)))
 
         assertArrayEquals(byteArrayOf(4, 5), target.readBytes())
         assertEquals(listOf("key.jpg"), dir.list()!!.toList())
@@ -30,12 +38,30 @@ class CacheFilesTest {
     fun aWriteThatFailsHalfwayKeepsThePreviousFileIntact() {
         val dir = File(tmp.root, "thumbnails_v2")
         val target = File(dir, "key.jpg")
-        CacheFiles.writeAtomically(target) { it.write(byteArrayOf(1, 2, 3)) }
+        writeBytes(target, byteArrayOf(1, 2, 3))
 
         val written =
             CacheFiles.writeAtomically(target) {
                 it.write(byteArrayOf(9, 9))
                 throw IOException("disk full")
+            }
+
+        assertFalse(written)
+        assertArrayEquals(byteArrayOf(1, 2, 3), target.readBytes())
+        assertEquals(listOf("key.jpg"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun aWriterThatReportsFailureWithoutThrowingDoesNotReplaceTheTarget() {
+        val dir = File(tmp.root, "folder_mosaics")
+        val target = File(dir, "key.jpg")
+        writeBytes(target, byteArrayOf(1, 2, 3))
+
+        // Bitmap.compress on a full disk: the stream's IOException is swallowed, compress returns false.
+        val written =
+            CacheFiles.writeAtomically(target) {
+                it.write(byteArrayOf(9))
+                false
             }
 
         assertFalse(written)

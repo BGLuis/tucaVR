@@ -37,9 +37,9 @@ object ThumbnailCache {
             maxNegativeEntries = MAX_NEGATIVE_ENTRIES,
         )
 
-    suspend fun load(
+    internal suspend fun load(
         key: String,
-        produce: suspend () -> Bitmap?,
+        produce: suspend () -> Produced<Bitmap>,
     ): Bitmap? = loader.load(key, produce)
 
     // Thumbnails are stored as JPEG, which has no alpha: RGB_565 halves the memory of a hit.

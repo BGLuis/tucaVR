@@ -54,33 +54,42 @@ object NetworkThumbnailGenerator {
         return ThumbnailCache.load("net:$key") {
             withContext(Dispatchers.IO) {
                 val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
-                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext it }
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext Produced.Value(it) }
 
-                if (!coroutineContext.isActive) return@withContext null
+                if (!coroutineContext.isActive) return@withContext Produced.Unavailable
 
-                val rgba =
+                val probed =
                     NativeCancellation.run(activity::nativeCancelThumbnailGeneration) { cancelToken ->
                         openProbeAndDecode(context, activity, source, cancelToken)
-                    } ?: return@withContext null
+                    }
+                val rgba =
+                    when (probed) {
+                        is Produced.Value -> probed.value
+                        Produced.Missing -> return@withContext Produced.Missing
+                        Produced.Unavailable -> return@withContext Produced.Unavailable
+                    }
 
                 val bitmap =
                     Bitmap.createBitmap(THUMB_WIDTH, THUMB_HEIGHT, Bitmap.Config.ARGB_8888).apply {
                         copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
                     }
                 ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
-                bitmap
+                Produced.Value(bitmap)
             }
         }
     }
 
     // One remote open yields dimensions + metadata + frame; the budget is taken from the real
-    // dimensions before decoding. A failed probe returns null instead of decoding blind.
+    // dimensions before decoding. A failed probe returns no frame instead of decoding blind.
+    // Only a file that opened without a video track (audio) is Missing. A failed open or decode is
+    // a connection, auth or timeout failure as often as a bad file, since the decode still reads
+    // packets from the server, so it is retried on the next bind.
     private suspend fun openProbeAndDecode(
         context: Context,
         activity: VRActivity,
         source: PlaybackSource,
         cancelToken: Long,
-    ): ByteArray? {
+    ): Produced<ByteArray> {
         openGate.acquire()
         var openPermitHeld = true
         val releaseOpenPermit = {
@@ -92,13 +101,13 @@ object NetworkThumbnailGenerator {
         var handle = 0L
         try {
             handle = openSession(activity, source, cancelToken)
-            if (handle == 0L) return null
+            if (handle == 0L) return Produced.Unavailable
 
-            val metadata = MediaMetadataReader.parse(activity.nativeThumbnailSessionMetadata(handle)) ?: return null
+            val metadata = MediaMetadataReader.parse(activity.nativeThumbnailSessionMetadata(handle)) ?: return Produced.Unavailable
             MediaMetadataReader.cacheSummary(context, source, metadata)
-            val video = metadata.videoTracks.firstOrNull() ?: return null
+            val video = metadata.videoTracks.firstOrNull() ?: return Produced.Missing
 
-            if (!coroutineContext.isActive) return null
+            if (!coroutineContext.isActive) return Produced.Unavailable
 
             val rgba =
                 budgetGate.withBudget(costBytesForProbedDimensions(video.width, video.height)) {
@@ -113,7 +122,7 @@ object NetworkThumbnailGenerator {
                     ?.takeIf { it.format3dIndex != metadata.format3dIndex || it.detectionConfidence != metadata.detectionConfidence }
                     ?.let { MediaMetadataReader.cacheSummary(context, source, it) }
             }
-            return rgba
+            return if (rgba != null) Produced.Value(rgba) else Produced.Unavailable
         } finally {
             releaseOpenPermit()
             if (handle != 0L) activity.nativeThumbnailSessionClose(handle)
@@ -268,16 +277,8 @@ object NetworkThumbnailGenerator {
 
         return withContext(Dispatchers.IO) {
             val cacheFile = scrubCacheFileFor(context, key)
-            val cachedRgba =
-                if (cacheFile.exists()) {
-                    runCatching { cacheFile.readBytes() }.getOrNull()?.also {
-                        scrubDiskLimit.recordHit(
-                            cacheFile,
-                        )
-                    }
-                } else {
-                    null
-                }
+            val cachedRgba = if (cacheFile.exists()) runCatching { cacheFile.readBytes() }.getOrNull() else null
+            if (cachedRgba != null) scrubDiskLimit.recordHit(cacheFile)
             val rgba = cachedRgba ?: generateScrubRgba(activity, source)?.also { writeScrubCache(it, cacheFile) }
             val strip = rgba?.let { ScrubStrip(it, SCRUB_WIDTH, SCRUB_HEIGHT, SCRUB_INTERVAL_SECONDS) } ?: return@withContext null
             scrubMemoryCache.put(key, strip)
@@ -317,7 +318,13 @@ object NetworkThumbnailGenerator {
         rgba: ByteArray,
         cacheFile: File,
     ) {
-        if (CacheFiles.writeAtomically(cacheFile) { it.write(rgba) }) scrubDiskLimit.recordWrite(cacheFile)
+        if (CacheFiles.writeAtomically(cacheFile) {
+                it.write(rgba)
+                true
+            }
+        ) {
+            scrubDiskLimit.recordWrite(cacheFile)
+        }
     }
 
     internal fun trimMemory(retainedFraction: Float) = scrubMemoryCache.trimToFraction(retainedFraction)

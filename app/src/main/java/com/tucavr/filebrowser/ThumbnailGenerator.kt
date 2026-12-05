@@ -29,7 +29,7 @@ object ThumbnailGenerator {
         return ThumbnailCache.load("local:$key") {
             withContext(Dispatchers.IO) {
                 val cacheFile = cacheFileFor(context, key)
-                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext it }
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext Produced.Value(it) }
 
                 val bitmap =
                     withLocalDecodePermit {
@@ -38,10 +38,10 @@ object ThumbnailGenerator {
                             MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
                             else -> null
                         }
-                    } ?: return@withContext null
+                    } ?: return@withContext Produced.Missing
 
                 ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
-                bitmap
+                Produced.Value(bitmap)
             }
         }
     }

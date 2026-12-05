@@ -33,13 +33,13 @@ object DlnaThumbnailFetcher {
         return ThumbnailCache.load("dlna:$key") {
             withContext(Dispatchers.IO) {
                 val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
-                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext it }
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext Produced.Value(it) }
 
-                val bytes = gate.withPermit { download(url.trim()) } ?: return@withContext null
+                val bytes = gate.withPermit { download(url.trim()) } ?: return@withContext Produced.Unavailable
                 ensureActive()
-                val bitmap = decodeBounded(bytes) ?: return@withContext null
+                val bitmap = decodeBounded(bytes) ?: return@withContext Produced.Missing
                 ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
-                bitmap
+                Produced.Value(bitmap)
             }
         }
     }

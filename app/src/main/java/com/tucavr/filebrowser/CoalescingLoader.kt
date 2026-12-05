@@ -9,12 +9,12 @@ import kotlinx.coroutines.isActive
 /**
  * Loads values by key for views that rebind the same items over and over (thumbnail grids):
  * a hit in [memoryGet] returns at once, concurrent requests for one key share a single
- * [load] `produce` job, and a key whose job produced null is answered with null for
- * [negativeTtlMs] instead of being produced again.
+ * [load] `produce` job, and a key whose job produced [Produced.Missing] is answered with null
+ * for [negativeTtlMs] instead of being produced again.
  *
  * The shared job runs in [scope], not in the caller, so one caller leaving (its row scrolled
  * away) does not cancel the work the others still wait for; it is cancelled only when every
- * caller has left. A null produced after that cancellation is not remembered as a failure.
+ * caller has left. A result produced after that cancellation is not remembered as a failure.
  */
 internal class CoalescingLoader<V : Any>(
     private val scope: CoroutineScope,
@@ -36,7 +36,7 @@ internal class CoalescingLoader<V : Any>(
 
     suspend fun load(
         key: String,
-        produce: suspend () -> V?,
+        produce: suspend () -> Produced<V>,
     ): V? {
         memoryGet(key)?.let { return it }
         val call =
@@ -59,16 +59,16 @@ internal class CoalescingLoader<V : Any>(
 
     private suspend fun produceAndRecord(
         key: String,
-        produce: suspend () -> V?,
-    ): V? {
-        val value = produce()
-        if (value != null) {
-            memoryPut(key, value)
-        } else if (currentCoroutineContext().isActive) {
-            synchronized(lock) { rememberFailure(key) }
+        produce: suspend () -> Produced<V>,
+    ): V? =
+        when (val result = produce()) {
+            is Produced.Value -> result.value.also { memoryPut(key, it) }
+            Produced.Missing -> {
+                if (currentCoroutineContext().isActive) synchronized(lock) { rememberFailure(key) }
+                null
+            }
+            Produced.Unavailable -> null
         }
-        return value
-    }
 
     private fun hasRecentFailure(key: String): Boolean {
         val expiresAt = failureExpiry[key] ?: return false
@@ -84,4 +84,16 @@ internal class CoalescingLoader<V : Any>(
             failureExpiry.remove(failureExpiry.keys.first())
         }
     }
+}
+
+internal sealed interface Produced<out V : Any> {
+    class Value<out V : Any>(
+        val value: V,
+    ) : Produced<V>
+
+    /** Nothing to show, and asking again will not change it (audio only, undecodable file). */
+    object Missing : Produced<Nothing>
+
+    /** Failed for a reason that may pass (server unreachable, timeout, auth): asked again on rebind. */
+    object Unavailable : Produced<Nothing>
 }

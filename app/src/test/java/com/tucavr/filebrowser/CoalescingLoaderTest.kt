@@ -34,6 +34,12 @@ class CoalescingLoaderTest {
         clock = { now },
     )
 
+    // Tests speak in nullable results: null stands for a file with nothing to show.
+    private suspend fun CoalescingLoader<String>.loadOrMissing(
+        key: String,
+        produce: suspend () -> String?,
+    ): String? = load(key) { produce()?.let { Produced.Value(it) } ?: Produced.Missing }
+
     @Test
     fun concurrentRequestsForOneKeyShareASingleDecode() =
         runBlocking {
@@ -44,7 +50,7 @@ class CoalescingLoaderTest {
             val results =
                 (1..8).map {
                     async(Dispatchers.Default) {
-                        loader.load("a") {
+                        loader.loadOrMissing("a") {
                             decodes.incrementAndGet()
                             release.await()
                             "bitmap-a"
@@ -64,8 +70,8 @@ class CoalescingLoaderTest {
             val loader = loader()
             val decodes = AtomicInteger(0)
 
-            loader.load("a") { "bitmap-a".also { decodes.incrementAndGet() } }
-            val again = loader.load("a") { "other".also { decodes.incrementAndGet() } }
+            loader.loadOrMissing("a") { "bitmap-a".also { decodes.incrementAndGet() } }
+            val again = loader.loadOrMissing("a") { "other".also { decodes.incrementAndGet() } }
 
             assertEquals("bitmap-a", again)
             assertEquals(1, decodes.get())
@@ -81,14 +87,31 @@ class CoalescingLoaderTest {
                 null
             }
 
-            assertNull(loader.load("audio", failing))
+            assertNull(loader.loadOrMissing("audio", failing))
             now = 999L
-            assertNull(loader.load("audio", failing))
+            assertNull(loader.loadOrMissing("audio", failing))
             assertEquals(1, decodes.get())
 
             now = 1_000L
-            assertNull(loader.load("audio", failing))
+            assertNull(loader.loadOrMissing("audio", failing))
             assertEquals(2, decodes.get())
+        }
+
+    @Test
+    fun anUnavailableSourceIsAskedAgainOnTheNextBind() =
+        runBlocking {
+            val loader = loader()
+            val attempts = AtomicInteger(0)
+            val serverDown: suspend () -> Produced<String> = {
+                attempts.incrementAndGet()
+                Produced.Unavailable
+            }
+
+            assertNull(loader.load("smb-video", serverDown))
+            assertNull(loader.load("smb-video", serverDown))
+
+            assertEquals(2, attempts.get())
+            assertEquals("bitmap", loader.load("smb-video") { Produced.Value("bitmap") })
         }
 
     @Test
@@ -101,10 +124,10 @@ class CoalescingLoaderTest {
                 null
             }
 
-            loader.load("a", failing)
-            loader.load("b", failing)
-            loader.load("c", failing)
-            loader.load("a", failing)
+            loader.loadOrMissing("a", failing)
+            loader.loadOrMissing("b", failing)
+            loader.loadOrMissing("c", failing)
+            loader.loadOrMissing("a", failing)
 
             assertEquals(4, decodes.get())
         }
@@ -121,8 +144,8 @@ class CoalescingLoaderTest {
                 "bitmap-a"
             }
 
-            val leaving = async(Dispatchers.Default) { loader.load("a", produce) }
-            val staying = async(Dispatchers.Default) { loader.load("a", produce) }
+            val leaving = async(Dispatchers.Default) { loader.loadOrMissing("a", produce) }
+            val staying = async(Dispatchers.Default) { loader.loadOrMissing("a", produce) }
             started.await()
             leaving.cancelAndJoin()
             release.complete(Unit)
@@ -139,7 +162,7 @@ class CoalescingLoaderTest {
 
             val caller =
                 async(Dispatchers.Default) {
-                    loader.load("a") {
+                    loader.loadOrMissing("a") {
                         started.complete(Unit)
                         try {
                             awaitCancellation()
@@ -152,7 +175,7 @@ class CoalescingLoaderTest {
             caller.cancelAndJoin()
             withTimeout(1_000) { cancelled.await() }
 
-            assertEquals("bitmap-a", loader.load("a") { "bitmap-a" })
+            assertEquals("bitmap-a", loader.loadOrMissing("a") { "bitmap-a" })
         }
 
     @Test
@@ -164,7 +187,7 @@ class CoalescingLoaderTest {
 
             val caller =
                 async(Dispatchers.Default) {
-                    loader.load("a") {
+                    loader.loadOrMissing("a") {
                         started.complete(Unit)
                         // Like a cancelled JNI probe in NetworkThumbnailGenerator: null, no throw.
                         val result: String? =
@@ -181,6 +204,6 @@ class CoalescingLoaderTest {
             caller.cancelAndJoin()
             withTimeout(1_000) { finished.await() }
 
-            assertEquals("bitmap-a", loader.load("a") { "bitmap-a" })
+            assertEquals("bitmap-a", loader.loadOrMissing("a") { "bitmap-a" })
         }
 }
