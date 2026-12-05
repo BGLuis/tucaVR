@@ -30,8 +30,9 @@ import kotlinx.coroutines.cancel
 class VRModalPresentation(
     private val activity: VRActivity,
     display: Display,
-    context: Context = activity,
-) : Presentation(context, display) {
+) : Presentation(activity, display) {
+    private val uiContext: Context = activity.languageStore.createPresentationUiContext(super.getContext())
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var rootContainer: FrameLayout
     private var currentModalView: View? = null
@@ -43,7 +44,7 @@ class VRModalPresentation(
         super.onCreate(savedInstanceState)
 
         rootContainer =
-            FrameLayout(context).apply {
+            FrameLayout(uiContext).apply {
                 layoutParams =
                     ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -114,7 +115,7 @@ class VRModalPresentation(
     fun showCompactDebugStats() {
         val view =
             CompactDebugStatsView(
-                context = context,
+                context = uiContext,
                 onDismiss = {
                     dismissModal()
                     activity.onCompactStatsDismissed()
@@ -141,7 +142,7 @@ class VRModalPresentation(
     fun showDebugStatsModal() {
         val modal =
             DebugStatsModal(
-                context = context,
+                context = uiContext,
                 onDismiss = { dismissModal() },
             )
         currentDebugStatsModal = modal
@@ -196,7 +197,7 @@ class VRModalPresentation(
     ) {
         val modal =
             ResumePromptModal(
-                context = context,
+                context = uiContext,
                 entry = entry,
                 onResume = {
                     dismissModal()
@@ -217,14 +218,14 @@ class VRModalPresentation(
     fun showConfirmDeleteModal(
         title: String,
         message: String,
-        confirmText: String = context.getString(R.string.network_delete_server_confirm),
-        cancelText: String = context.getString(R.string.network_delete_server_cancel),
+        confirmText: String = uiContext.getString(R.string.network_delete_server_confirm),
+        cancelText: String = uiContext.getString(R.string.network_delete_server_cancel),
         onCancel: () -> Unit = {},
         onConfirm: () -> Unit,
     ) {
         val modal =
             ConfirmDeleteModal(
-                context = context,
+                context = uiContext,
                 title = title,
                 message = message,
                 confirmText = confirmText,
@@ -245,23 +246,23 @@ class VRModalPresentation(
      * Prepara e exibe o modal de configurações e estilo do Passthrough ([PassthroughSettingsModal]).
      */
     fun showPassthroughSettingsModal() {
-        val isEnabled = FeatureFlags.isEnabled(context, FeatureFlags.Flag.PASSTHROUGH)
-        val opacity = FeatureFlags.getPassthroughOpacity(context)
-        val isEdgeEnabled = FeatureFlags.getPassthroughEdgeRendering(context)
-        val isChromaEnabled = FeatureFlags.isEnabled(context, FeatureFlags.Flag.CHROMA_KEY)
-        val chromaColor = FeatureFlags.getChromaKeyColor(context)
-        val chromaSimilarity = FeatureFlags.getChromaKeySimilarity(context)
-        val chromaSmoothness = FeatureFlags.getChromaKeySmoothness(context)
+        val isEnabled = FeatureFlags.isEnabled(uiContext, FeatureFlags.Flag.PASSTHROUGH)
+        val opacity = FeatureFlags.getPassthroughOpacity(uiContext)
+        val isEdgeEnabled = FeatureFlags.getPassthroughEdgeRendering(uiContext)
+        val isChromaEnabled = FeatureFlags.isEnabled(uiContext, FeatureFlags.Flag.CHROMA_KEY)
+        val chromaColor = FeatureFlags.getChromaKeyColor(uiContext)
+        val chromaSimilarity = FeatureFlags.getChromaKeySimilarity(uiContext)
+        val chromaSmoothness = FeatureFlags.getChromaKeySmoothness(uiContext)
 
         val currentMaskMode = activity.nativeGetChromaKeyMode()
         val isDetectedAlpha = activity.isCurrentVideoPackedAlpha()
-        val packedAlphaOpacity = FeatureFlags.getPackedAlphaOpacityMultiplier(context)
-        val packedAlphaCutoff = FeatureFlags.getPackedAlphaCutoff(context)
-        val packedAlphaChoke = FeatureFlags.getPackedAlphaChoke(context)
+        val packedAlphaOpacity = FeatureFlags.getPackedAlphaOpacityMultiplier(uiContext)
+        val packedAlphaCutoff = FeatureFlags.getPackedAlphaCutoff(uiContext)
+        val packedAlphaChoke = FeatureFlags.getPackedAlphaChoke(uiContext)
 
         val modal =
             PassthroughSettingsModal(
-                context = context,
+                context = uiContext,
                 isPassthroughEnabled = isEnabled,
                 currentOpacity = opacity,
                 isEdgeRenderingEnabled = isEdgeEnabled,
@@ -278,68 +279,68 @@ class VRModalPresentation(
                     activity.setPassthroughEnabled(enabled)
                 },
                 onOpacityChanged = { newOpacity ->
-                    FeatureFlags.setPassthroughOpacity(context, newOpacity)
-                    activity.nativeSetPassthroughStyle(newOpacity, FeatureFlags.getPassthroughEdgeRendering(context))
+                    FeatureFlags.setPassthroughOpacity(uiContext, newOpacity)
+                    activity.nativeSetPassthroughStyle(newOpacity, FeatureFlags.getPassthroughEdgeRendering(uiContext))
                 },
                 onEdgeRenderingChanged = { edgeEnabled ->
-                    FeatureFlags.setPassthroughEdgeRendering(context, edgeEnabled)
-                    activity.nativeSetPassthroughStyle(FeatureFlags.getPassthroughOpacity(context), edgeEnabled)
+                    FeatureFlags.setPassthroughEdgeRendering(uiContext, edgeEnabled)
+                    activity.nativeSetPassthroughStyle(FeatureFlags.getPassthroughOpacity(uiContext), edgeEnabled)
                 },
                 onMaskModeChanged = { mode ->
-                    FeatureFlags.setPassthroughMaskMode(context, mode)
+                    FeatureFlags.setPassthroughMaskMode(uiContext, mode)
                     activity.nativeSetChromaKeyMode(mode)
                     if (mode == 2) {
-                        val opacityMult = FeatureFlags.getPackedAlphaOpacityMultiplier(context)
-                        val cutoff = FeatureFlags.getPackedAlphaCutoff(context)
-                        val choke = FeatureFlags.getPackedAlphaChoke(context)
+                        val opacityMult = FeatureFlags.getPackedAlphaOpacityMultiplier(uiContext)
+                        val cutoff = FeatureFlags.getPackedAlphaCutoff(uiContext)
+                        val choke = FeatureFlags.getPackedAlphaChoke(uiContext)
                         activity.nativeSetChromaKeySimilarity(opacityMult)
                         activity.nativeSetChromaKeySmoothness(cutoff)
                         activity.nativeSetChromaKeyColor(choke)
                     } else if (mode == 1) {
-                        val sim = FeatureFlags.getChromaKeySimilarity(context)
-                        val smooth = FeatureFlags.getChromaKeySmoothness(context)
-                        val color = FeatureFlags.getChromaKeyColor(context)
+                        val sim = FeatureFlags.getChromaKeySimilarity(uiContext)
+                        val smooth = FeatureFlags.getChromaKeySmoothness(uiContext)
+                        val color = FeatureFlags.getChromaKeyColor(uiContext)
                         activity.nativeSetChromaKeySimilarity(sim)
                         activity.nativeSetChromaKeySmoothness(smooth)
                         activity.nativeSetChromaKeyColor(color)
                     }
                 },
                 onToggleChromaKey = { enabled ->
-                    FeatureFlags.setEnabled(context, FeatureFlags.Flag.CHROMA_KEY, enabled)
+                    FeatureFlags.setEnabled(uiContext, FeatureFlags.Flag.CHROMA_KEY, enabled)
                     activity.nativeSetChromaKeyEnabled(enabled)
                 },
                 onChromaColorChanged = { color ->
-                    FeatureFlags.setChromaKeyColor(context, color)
+                    FeatureFlags.setChromaKeyColor(uiContext, color)
                     if (activity.nativeGetChromaKeyMode() == 1) {
                         activity.nativeSetChromaKeyColor(color)
                     }
                 },
                 onChromaSimilarityChanged = { sim ->
-                    FeatureFlags.setChromaKeySimilarity(context, sim)
+                    FeatureFlags.setChromaKeySimilarity(uiContext, sim)
                     if (activity.nativeGetChromaKeyMode() == 1) {
                         activity.nativeSetChromaKeySimilarity(sim)
                     }
                 },
                 onChromaSmoothnessChanged = { smooth ->
-                    FeatureFlags.setChromaKeySmoothness(context, smooth)
+                    FeatureFlags.setChromaKeySmoothness(uiContext, smooth)
                     if (activity.nativeGetChromaKeyMode() == 1) {
                         activity.nativeSetChromaKeySmoothness(smooth)
                     }
                 },
                 onPackedAlphaOpacityChanged = { mult ->
-                    FeatureFlags.setPackedAlphaOpacityMultiplier(context, mult)
+                    FeatureFlags.setPackedAlphaOpacityMultiplier(uiContext, mult)
                     if (activity.nativeGetChromaKeyMode() == 2) {
                         activity.nativeSetChromaKeySimilarity(mult)
                     }
                 },
                 onPackedAlphaCutoffChanged = { cutoff ->
-                    FeatureFlags.setPackedAlphaCutoff(context, cutoff)
+                    FeatureFlags.setPackedAlphaCutoff(uiContext, cutoff)
                     if (activity.nativeGetChromaKeyMode() == 2) {
                         activity.nativeSetChromaKeySmoothness(cutoff)
                     }
                 },
                 onPackedAlphaChokeChanged = { choke ->
-                    FeatureFlags.setPackedAlphaChoke(context, choke)
+                    FeatureFlags.setPackedAlphaChoke(uiContext, choke)
                     if (activity.nativeGetChromaKeyMode() == 2) {
                         activity.nativeSetChromaKeyColor(choke)
                     }
@@ -364,7 +365,7 @@ class VRModalPresentation(
     ) {
         val modal =
             com.tucavr.designsystem.PlaylistModal(
-                context = context,
+                context = uiContext,
                 queueManager = queueManager,
                 onPlayIndex = onPlayIndex,
                 onDismiss = { dismissModal() },
@@ -379,7 +380,7 @@ class VRModalPresentation(
         val activeEnv = activity.environmentStore.getActiveEnvironment()
         val modal =
             com.tucavr.designsystem.EnvironmentSelectorModal(
-                context = context,
+                context = uiContext,
                 activeEnvironmentId = activeEnv,
                 onEnvironmentSelected = { envId ->
                     activity.setVirtualEnvironment(envId)

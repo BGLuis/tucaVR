@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -123,7 +124,7 @@ class VRActivity : NativeActivity() {
                             rawError.contains("não possui suporte de hardware", ignoreCase = true) ||
                             rawError.contains("nao possui suporte de hardware", ignoreCase = true)
                         ) {
-                            getString(R.string.codec_hw_unsupported_error)
+                            localizedContext().getString(R.string.codec_hw_unsupported_error)
                         } else {
                             rawError
                         }
@@ -191,9 +192,9 @@ class VRActivity : NativeActivity() {
         if (state.actions.contains(ThermalMonitor.ThermalAction.PAUSE_PLAYBACK)) {
             // T14.1/T14.2: Em nível crítico/shutdown, pausa a reprodução imediatamente para resfriamento
             nativeTogglePlayPause()
-            Toast.makeText(this, getString(R.string.thermal_critical_pause), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, localizedContext().getString(R.string.thermal_critical_pause), Toast.LENGTH_LONG).show()
         } else if (state.actions.contains(ThermalMonitor.ThermalAction.WARN_USER) && state.level == ThermalMonitor.ThermalLevel.SEVERE) {
-            Toast.makeText(this, getString(R.string.thermal_warning_reducing_quality), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, localizedContext().getString(R.string.thermal_warning_reducing_quality), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -213,7 +214,7 @@ class VRActivity : NativeActivity() {
                     else -> null
                 }
             if (messageRes != null) {
-                Toast.makeText(this, getString(messageRes), Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, localizedContext().getString(messageRes), Toast.LENGTH_SHORT).show()
             }
             lastQualityReasonSeen = qualityReason
         }
@@ -436,7 +437,7 @@ class VRActivity : NativeActivity() {
      * que ainda garante a parte que importa aqui (o nome).
      */
     private fun applyTaskDescription() {
-        val label = getString(R.string.app_name)
+        val label = localizedContext().getString(R.string.app_name)
         // setPrimaryColor exige cor 100% opaca — colorBackground e #121212 (alpha FF).
         val primaryColor = com.tucavr.designsystem.VoidTheme.colorBackground
         val description =
@@ -464,9 +465,15 @@ class VRActivity : NativeActivity() {
     override fun attachBaseContext(newBase: Context) {
         val locales = newBase.resources.configuration.locales
         startupSystemLocale = if (!locales.isEmpty) locales[0] else java.util.Locale.getDefault()
-        super.attachBaseContext(
-            LanguagePreferenceStore(newBase).createLocalizedContext(newBase, systemLocale = startupSystemLocale),
-        )
+        val store = LanguagePreferenceStore(newBase)
+        java.util.Locale.setDefault(store.resolveLocale(startupSystemLocale))
+        super.attachBaseContext(store.createLocalizedContext(newBase, systemLocale = startupSystemLocale))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!newConfig.locales.isEmpty) startupSystemLocale = newConfig.locales[0]
+        applyLanguagePreference()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -659,12 +666,23 @@ class VRActivity : NativeActivity() {
         nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
     }
 
-    private fun localizedOuterContext(): Context =
-        languageStore.createLocalizedContext(
-            this,
-            systemLocale = startupSystemLocale,
-            forceOverride = true,
-        )
+    // The Activity's own resources keep the language it was launched in, so its string lookups go
+    // through this context, rebuilt after a language switch.
+    @Volatile
+    private var localizedContextCache: Context? = null
+
+    private fun localizedContext(): Context =
+        localizedContextCache
+            ?: languageStore.createLocalizedContext(
+                this,
+                systemLocale = startupSystemLocale,
+                forceOverride = true,
+            ).also { localizedContextCache = it }
+
+    private fun applyLanguagePreference() {
+        localizedContextCache = null
+        java.util.Locale.setDefault(languageStore.resolveLocale(startupSystemLocale))
+    }
 
     /**
      * Switches the active UI and subtitle language live by rebuilding the VirtualDisplay Presentations
@@ -672,6 +690,7 @@ class VRActivity : NativeActivity() {
      */
     fun setAppLanguage(language: LanguagePreferenceStore.AppLanguage) {
         languageStore.set(language)
+        applyLanguagePreference()
         nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
         runOnUiThread {
             rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.LANGUAGE)
@@ -684,6 +703,7 @@ class VRActivity : NativeActivity() {
      */
     fun restoreAllSettingsDefaults() {
         SettingsResetter.resetAll(this)
+        applyLanguagePreference()
         modalStatsCoordinator.resetAll()
         nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
         nativeSetModalDocked(modalStatsCoordinator.isModalDocked, modalStatsCoordinator.dockedAzimuthDeg)
@@ -699,7 +719,6 @@ class VRActivity : NativeActivity() {
     }
 
     private fun rebuildPresentationsOnSettings(category: com.tucavr.screens.SettingsScreen.Category) {
-        val outer = localizedOuterContext()
         val controlsSnapshot = controlsPresentation?.snapshotUiState()
 
         virtualDisplay?.display?.let { display ->
@@ -709,7 +728,6 @@ class VRActivity : NativeActivity() {
             }
             presentation =
                 VRPresentation(
-                    outerContext = outer,
                     display = display,
                     activity = this,
                     initialDestination = com.tucavr.navigation.Destination.Settings,
@@ -729,7 +747,7 @@ class VRActivity : NativeActivity() {
             } catch (_: Exception) {
             }
             controlsPresentation =
-                VRControlsPresentation(outer, display, this) {
+                VRControlsPresentation(display, this) {
                     nativeTogglePlayPause()
                 }.also { cp ->
                     cp.show()
@@ -747,10 +765,12 @@ class VRActivity : NativeActivity() {
             } catch (_: Exception) {
             }
             modalPresentation =
-                VRModalPresentation(this, display, outer).also { mp ->
+                VRModalPresentation(this, display).also { mp ->
                     mp.show()
                 }
         }
+
+        browserPresentation?.refreshLocalization()
     }
 
     override fun onDestroy() {
@@ -1093,7 +1113,7 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.virtualDisplay?.display?.let { display ->
-                    activity.presentation = VRPresentation(activity.localizedOuterContext(), display, activity)
+                    activity.presentation = VRPresentation(display, activity)
                     activity.presentation?.show()
                     if (activity.xrSessionFocused) activity.presentation?.onXrSessionFocused()
                 }
@@ -1183,7 +1203,7 @@ class VRActivity : NativeActivity() {
 
                 activity.controlsVirtualDisplay?.display?.let { display ->
                     activity.controlsPresentation =
-                        VRControlsPresentation(activity.localizedOuterContext(), display, activity) {
+                        VRControlsPresentation(display, activity) {
                             activity.nativeTogglePlayPause()
                         }
                     activity.controlsPresentation?.show()
@@ -1251,7 +1271,7 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.modalVirtualDisplay?.display?.let { display ->
-                    activity.modalPresentation = VRModalPresentation(activity, display, activity.localizedOuterContext())
+                    activity.modalPresentation = VRModalPresentation(activity, display)
                     activity.modalPresentation?.show()
                 }
             }
@@ -1605,7 +1625,7 @@ class VRActivity : NativeActivity() {
                     InstallResult.Failed -> R.string.env_import_failed
                 }
             withContext(Dispatchers.Main) {
-                val text = getString(messageRes.takeIf { it != 0 } ?: R.string.env_import_failed)
+                val text = localizedContext().getString(messageRes.takeIf { it != 0 } ?: R.string.env_import_failed)
                 Toast.makeText(this@VRActivity, text, Toast.LENGTH_LONG).show()
             }
         }
@@ -2399,8 +2419,8 @@ class VRActivity : NativeActivity() {
     fun openConfirmDeleteModal(
         title: String,
         message: String,
-        confirmText: String = getString(R.string.network_delete_server_confirm),
-        cancelText: String = getString(R.string.network_delete_server_cancel),
+        confirmText: String = localizedContext().getString(R.string.network_delete_server_confirm),
+        cancelText: String = localizedContext().getString(R.string.network_delete_server_cancel),
         onCancel: () -> Unit = {},
         onConfirm: () -> Unit,
     ) {
@@ -2456,7 +2476,8 @@ class VRActivity : NativeActivity() {
             if (source == null) {
                 // Item indisponível (servidor offline / desconhecido). Pular para o próximo sem crashar.
                 runOnUiThread {
-                    Toast.makeText(this@VRActivity, getString(R.string.playlists_item_unavailable, item.title), Toast.LENGTH_SHORT).show()
+                    val text = localizedContext().getString(R.string.playlists_item_unavailable, item.title)
+                    Toast.makeText(this@VRActivity, text, Toast.LENGTH_SHORT).show()
                     playlistQueueManager.playNext()
                 }
                 return@launch

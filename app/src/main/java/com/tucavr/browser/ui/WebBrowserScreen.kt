@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +81,10 @@ fun WebBrowserScreen(
     ) -> Unit,
 ) {
     val isPreviewMode = LocalInspectionMode.current
-    val loadFailedMessage = stringResource(R.string.webbrowser_status_load_failed)
-    val context = LocalContext.current
+    // The Gecko delegates below outlive a language switch (they are keyed on the session), so they
+    // read these through state instead of capturing the values of the first composition.
+    val loadFailedMessage by rememberUpdatedState(stringResource(R.string.webbrowser_status_load_failed))
+    val context by rememberUpdatedState(LocalContext.current)
     val errorPageServed = remember { AtomicBoolean(false) }
     val userStopped = remember { AtomicBoolean(false) }
     var geckoViewRef by remember { mutableStateOf<GeckoView?>(null) }
