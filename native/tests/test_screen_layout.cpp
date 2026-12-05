@@ -663,6 +663,47 @@ static void TestComputePanelTargetVideoExtent() {
     std::cout << "[PASS] TestComputePanelTargetVideoExtent\n";
 }
 
+// Issue #300: the Cinema screen (6.0 x 3.375 m at 7.5 m) shows a 16:9 picture ~2180 panel lines wide and ~1268 tall
+// at 25 PPD x 2. A squeezed stereo eye is shown with that same footprint, not with the shape of its pixels.
+static void TestPanelTargetUsesDisplayAspect() {
+    using vrplayer::ComputePanelTargetVideoExtent;
+    constexpr float kWidth = 6.0f;
+    constexpr float kHeight = 3.375f;
+    constexpr float kDistance = 7.5f;
+    constexpr float k16x9 = 16.0f / 9.0f;
+
+    const auto flat4k = ComputePanelTargetVideoExtent(3840, 2160, kWidth, kHeight, kDistance);
+    assert(flat4k.height >= 1226 && flat4k.height < 2160);
+
+    // Half SBS 3840x2160: each eye is 1920x2160. Its 1920 columns are fewer than the ~2180 lines the screen is wide,
+    // so no column is dropped. Read as a 0.89 portrait, it was fitted to 1132x1272.
+    const auto halfSbs = ComputePanelTargetVideoExtent(1920, 2160, kWidth, kHeight, kDistance, k16x9);
+    assert(halfSbs.width == 1920 && halfSbs.height == 2160);
+    assert(halfSbs.height >= flat4k.height);
+
+    // Half OU 3840x2160: each eye is 3840x1080, fewer rows than the ~1268 lines the screen is tall.
+    const auto halfOu = ComputePanelTargetVideoExtent(3840, 1080, kWidth, kHeight, kDistance, k16x9);
+    assert(halfOu.width == 3840 && halfOu.height == 1080);
+
+    // Square pixels keep their aspect and are never upscaled, whether the aspect is passed or left out.
+    const auto flat1080 = ComputePanelTargetVideoExtent(1920, 1080, kWidth, kHeight, kDistance, k16x9);
+    assert(flat1080.width == 1920 && flat1080.height == 1080);
+    const auto flat4kAspect = ComputePanelTargetVideoExtent(3840, 2160, kWidth, kHeight, kDistance, k16x9);
+    assert(flat4kAspect.width == flat4k.width && flat4kAspect.height == flat4k.height);
+
+    // Full SBS 7680x1080: each eye is a 3840x1080 32:9 picture, downscaled keeping its aspect.
+    const auto fullSbs = ComputePanelTargetVideoExtent(3840, 1080, kWidth, kHeight, kDistance, 3840.0f / 1080.0f);
+    assert(fullSbs.width < 3840 && fullSbs.height < 1080);
+    assert(Near(static_cast<float>(fullSbs.width) / static_cast<float>(fullSbs.height), 3840.0f / 1080.0f, 0.02f));
+
+    // A degenerate aspect falls back to the pixels' own.
+    const auto nanAspect =
+        ComputePanelTargetVideoExtent(3840, 2160, kWidth, kHeight, kDistance, std::numeric_limits<float>::quiet_NaN());
+    assert(nanAspect.width == flat4k.width && nanAspect.height == flat4k.height);
+
+    std::cout << "[PASS] TestPanelTargetUsesDisplayAspect\n";
+}
+
 static void TestFallbackScreenAndInteractivityPredicates() {
     using vrplayer::IsScreenInteractive;
     using vrplayer::ShouldDrawFallbackScreenQuad;
@@ -706,6 +747,7 @@ int main() {
     TestGenerateCurvedScreenVertices();
     TestProjectToCurvedScreen();
     TestComputePanelTargetVideoExtent();
+    TestPanelTargetUsesDisplayAspect();
     TestFallbackScreenAndInteractivityPredicates();
     std::cout << "--- All screen_layout.h unit tests passed successfully! ---\n";
     return 0;

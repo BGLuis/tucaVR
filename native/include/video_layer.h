@@ -1,5 +1,6 @@
 #pragma once
 
+#include "screen_layout.h"
 #include "screen_mode.h"
 
 #include <algorithm>
@@ -118,6 +119,8 @@ inline EquirectLayerAngles ComputeEquirectLayerAngles(ScreenMode mode) {
 struct VideoLayerExtent {
     uint32_t width = 0;
     uint32_t height = 0;
+
+    bool operator==(const VideoLayerExtent &) const = default;
 };
 
 // Per-eye content size from the decoded buffer. It ignores the display aspect: Half SBS/OU frames are squeezed on
@@ -155,6 +158,53 @@ inline VideoLayerExtent ComputeVideoLayerExtent(uint32_t bufferWidth, uint32_t b
         return std::clamp(static_cast<uint32_t>(std::lround(value * factor)), 1u, limit);
     };
     return {scaled(width, scale, limitWidth), scaled(height, scale, limitHeight)};
+}
+
+// How far, as a fraction of the size it is compared with, an axis of the wanted layer size must move before the
+// swapchains are rebuilt. Dragging or resizing the screen changes the panel target on every frame, and recreating
+// swapchains that often stalls the frame loop. The panel target already oversamples the display 2x, so lagging this
+// much stays sharp.
+constexpr float kVideoLayerResizeThreshold = 0.15f;
+
+inline bool WithinVideoLayerResizeThreshold(VideoLayerExtent from, VideoLayerExtent to) {
+    const auto within = [](uint32_t a, uint32_t b) {
+        const float delta = std::fabs(static_cast<float>(b) - static_cast<float>(a));
+        return delta <= kVideoLayerResizeThreshold * static_cast<float>(a);
+    };
+    return within(from.width, to.width) && within(from.height, to.height);
+}
+
+// Per-eye swapchain size for a flat screen of screenWidthM x screenHeightM meters seen from distanceM: the panel's
+// angular resolution (ComputePanelTargetVideoExtent), capped by the decoded size and the swapchain limits.
+// `displayAspect` is the content's shown aspect, which Half SBS/OU eyes do not have in pixels.
+inline VideoLayerExtent ComputeFlatVideoLayerExtent(uint32_t bufferWidth, uint32_t bufferHeight,
+                                                    VideoLayerLayout layout, uint32_t runtimeMaxWidth,
+                                                    uint32_t runtimeMaxHeight, float screenWidthM, float screenHeightM,
+                                                    float distanceM, float displayAspect) {
+    const uint32_t perEyeWidth = layout == VideoLayerLayout::SideBySide ? std::max(1u, bufferWidth / 2) : bufferWidth;
+    const uint32_t perEyeHeight = layout == VideoLayerLayout::OverUnder ? std::max(1u, bufferHeight / 2) : bufferHeight;
+    const PanelTargetExtent target =
+        ComputePanelTargetVideoExtent(perEyeWidth, perEyeHeight, screenWidthM, screenHeightM, distanceM, displayAspect);
+    return ComputeVideoLayerExtent(bufferWidth, bufferHeight, layout, runtimeMaxWidth, runtimeMaxHeight, target.width,
+                                   target.height);
+}
+
+// Size the layer swapchains take to show `wanted`. `current` is the size of the existing swapchains (zero when there
+// are none) and `currentFull` the full size they were made for; `full` is the size without a panel target
+// (ComputeVideoLayerExtent with no target).
+// - The current swapchains stay while `wanted` is within the resize threshold of them, in either direction.
+// - A rebuild within the threshold of `full` takes `full`: pulling the screen closer ends at the source's full
+//   sharpness without a last rebuild that only adds a few pixels, and the swapchains then stay until `wanted` drops
+//   past the threshold below `full`.
+// - Swapchains made for another full size, left by another video or layout, are never kept: the threshold only
+//   absorbs screen movement within one source.
+inline VideoLayerExtent ChooseVideoLayerExtent(VideoLayerExtent current, VideoLayerExtent currentFull,
+                                               VideoLayerExtent wanted, VideoLayerExtent full) {
+    const bool hasCurrent = current.width != 0 && current.height != 0;
+    if (hasCurrent && currentFull == full && WithinVideoLayerResizeThreshold(current, wanted)) {
+        return current;
+    }
+    return WithinVideoLayerResizeThreshold(wanted, full) ? full : wanted;
 }
 
 inline bool FitsVideoLayerWithoutDownscale(uint32_t bufferWidth, uint32_t bufferHeight, VideoLayerLayout layout,

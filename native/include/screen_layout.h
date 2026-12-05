@@ -164,9 +164,13 @@ inline ScreenScale CalculateVideoFitBounds(uint32_t videoWidth, uint32_t videoHe
 // Preserves the video's aspect ratio and ensures that content is never upscaled above its
 // native dimensions (videoWidth x videoHeight). Dimensions are aligned to even values for
 // hardware video/YCbCr swapchains.
+//
+// `displayAspect` is the shape the content is shown with (see CalculateContentAspectRatio). It differs from
+// videoWidth / videoHeight for anamorphic pixels, such as a Half SBS eye (1920x2160 shown as 16:9). A value <= 0
+// means square pixels.
 inline PanelTargetExtent ComputePanelTargetVideoExtent(uint32_t videoWidth, uint32_t videoHeight, float screenWidthM,
-                                                       float screenHeightM, float distanceM, float panelPpd = 25.0f,
-                                                       float oversampleFactor = 2.0f) {
+                                                       float screenHeightM, float distanceM, float displayAspect = 0.0f,
+                                                       float panelPpd = 25.0f, float oversampleFactor = 2.0f) {
     if (videoWidth == 0 || videoHeight == 0) {
         return {0, 0};
     }
@@ -178,7 +182,9 @@ inline PanelTargetExtent ComputePanelTargetVideoExtent(uint32_t videoWidth, uint
     }
 
     constexpr float kPi = 3.14159265358979323846f;
-    const float videoAspect = static_cast<float>(videoWidth) / static_cast<float>(videoHeight);
+    const float videoAspect = (std::isfinite(displayAspect) && displayAspect > 0.001f)
+                                  ? displayAspect
+                                  : static_cast<float>(videoWidth) / static_cast<float>(videoHeight);
 
     float contentW = 0.0f;
     float contentH = 0.0f;
