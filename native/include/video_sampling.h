@@ -3,11 +3,19 @@
 #include <algorithm>
 #include <cmath>
 
-// C++ reference for the video sampling decisions in native/shaders/vulkan/video_common.glsl (ApplySGSR1), so the host
-// tests can check them. The shaders cannot run on the host: keep both sides in sync by hand. The SGSR1 reference works
-// on gray taps, where luma equals the channel value.
+// C++ reference for the video sampling decisions in native/shaders/vulkan/video_common.glsl (ApplySGSR1 and
+// SampleVideoSgsrOrLinear), so the host tests can check them. The shaders cannot run on the host: keep both sides
+// in sync by hand. The SGSR1 reference works on gray taps, where luma equals the channel value.
 
 namespace video_sampling {
+
+// A UV footprint above this many texels per pixel counts as minification and takes SampleVideoDownscale.
+constexpr float kMinificationThreshold = 1.05f;
+
+struct Vec2 {
+    float x = 0.0f;
+    float y = 0.0f;
+};
 
 // 3x3 neighbourhood around the sampled point; row 0 is north (+V), column 0 is west (-U).
 struct Taps3x3 {
@@ -92,6 +100,18 @@ inline float ApplySgsr1(const Taps3x3 &t, float sharpness) {
     const float finalC = std::clamp(sharpened, minC, maxC);
     const float blend = std::clamp(sharpness * 1.5f, 0.0f, 1.0f);
     return t.Center() + (finalC - t.Center()) * blend;
+}
+
+// Texels covered per pixel along the screen axis that covers the most: the Vulkan scale factor rho_max, with the
+// Euclidean length of each screen-axis derivative in texel units. It does not change when the view rolls.
+inline float TexelFootprint(Vec2 dUvDx, Vec2 dUvDy, Vec2 texelSize) {
+    const float rhoX = std::hypot(dUvDx.x / texelSize.x, dUvDx.y / texelSize.y);
+    const float rhoY = std::hypot(dUvDy.x / texelSize.x, dUvDy.y / texelSize.y);
+    return std::max(rhoX, rhoY);
+}
+
+inline bool IsVideoMinified(Vec2 dUvDx, Vec2 dUvDy, Vec2 texelSize) {
+    return TexelFootprint(dUvDx, dUvDy, texelSize) > kMinificationThreshold;
 }
 
 } // namespace video_sampling

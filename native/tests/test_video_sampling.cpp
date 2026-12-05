@@ -5,8 +5,11 @@
 #include <cstdio>
 
 using video_sampling::Taps3x3;
+using video_sampling::Vec2;
 
 namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
 
 Taps3x3 Rows(float north, float middle, float south) {
     Taps3x3 t;
@@ -26,6 +29,13 @@ Taps3x3 Columns(float west, float middle, float east) {
         row[2] = east;
     }
     return t;
+}
+
+// UV derivatives of a video drawn at `texelsPerPixel`, rolled by `degrees` on screen.
+void RotatedDerivatives(float degrees, float texelsPerPixel, Vec2 texelSize, Vec2 &dUvDx, Vec2 &dUvDy) {
+    const float r = degrees * kPi / 180.0f;
+    dUvDx = {std::cos(r) * texelsPerPixel * texelSize.x, std::sin(r) * texelsPerPixel * texelSize.y};
+    dUvDy = {-std::sin(r) * texelsPerPixel * texelSize.x, std::cos(r) * texelsPerPixel * texelSize.y};
 }
 
 } // namespace
@@ -84,6 +94,45 @@ static void TestFlatRegionIsUnchanged() {
     printf("[PASS] TestFlatRegionIsUnchanged\n");
 }
 
+// Rolling the head does not change how many texels a pixel covers, so it must not switch filters.
+static void TestHeadRollAtOneToOneIsNotMinified() {
+    const Vec2 texelSize{1.0f / 3840.0f, 1.0f / 2160.0f};
+    for (int degrees = 0; degrees <= 45; degrees++) {
+        Vec2 dx;
+        Vec2 dy;
+        RotatedDerivatives(static_cast<float>(degrees), 1.0f, texelSize, dx, dy);
+        assert(std::fabs(video_sampling::TexelFootprint(dx, dy, texelSize) - 1.0f) < 1e-3f);
+        assert(!video_sampling::IsVideoMinified(dx, dy, texelSize));
+    }
+    printf("[PASS] TestHeadRollAtOneToOneIsNotMinified\n");
+}
+
+static void TestRealMinificationIsDetected() {
+    const Vec2 texelSize{1.0f / 3840.0f, 1.0f / 2160.0f};
+    for (int degrees = 0; degrees <= 45; degrees += 5) {
+        Vec2 dx;
+        Vec2 dy;
+        RotatedDerivatives(static_cast<float>(degrees), 1.2f, texelSize, dx, dy);
+        assert(video_sampling::IsVideoMinified(dx, dy, texelSize));
+    }
+
+    // Grazing view of a curved screen: one screen axis covers 2 texels, the other 1.
+    const Vec2 dx{2.0f * texelSize.x, 0.0f};
+    const Vec2 dy{0.0f, 1.0f * texelSize.y};
+    assert(std::fabs(video_sampling::TexelFootprint(dx, dy, texelSize) - 2.0f) < 1e-4f);
+    assert(video_sampling::IsVideoMinified(dx, dy, texelSize));
+    printf("[PASS] TestRealMinificationIsDetected\n");
+}
+
+static void TestMagnificationIsNotMinified() {
+    const Vec2 texelSize{1.0f / 1920.0f, 1.0f / 1080.0f};
+    Vec2 dx;
+    Vec2 dy;
+    RotatedDerivatives(30.0f, 0.5f, texelSize, dx, dy);
+    assert(!video_sampling::IsVideoMinified(dx, dy, texelSize));
+    printf("[PASS] TestMagnificationIsNotMinified\n");
+}
+
 int main() {
     printf("--- Executing unit tests for video_sampling.h ---\n");
     TestHorizontalEdgeWeightsEastWestHigher();
@@ -91,6 +140,9 @@ int main() {
     TestStepEdgeKeepsTheCenterSide();
     TestFinestDetailIsKept();
     TestFlatRegionIsUnchanged();
+    TestHeadRollAtOneToOneIsNotMinified();
+    TestRealMinificationIsDetected();
+    TestMagnificationIsNotMinified();
     printf("--- All video_sampling.h unit tests passed successfully! ---\n");
     return 0;
 }
