@@ -17,6 +17,7 @@ import kotlin.coroutines.coroutineContext
 
 object DlnaThumbnailFetcher {
     private const val CACHE_DIR_NAME = "dlna_thumbnails"
+    private val diskLimit = DiskCacheLimit(32L * 1024 * 1024)
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 5_000
     private const val MAX_CONCURRENT_FETCHES = 4
@@ -32,12 +33,12 @@ object DlnaThumbnailFetcher {
         return ThumbnailCache.load("dlna:$key") {
             withContext(Dispatchers.IO) {
                 val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
-                ThumbnailCache.readJpeg(cacheFile)?.let { return@withContext it }
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext it }
 
                 val bytes = gate.withPermit { download(url.trim()) } ?: return@withContext null
                 ensureActive()
                 val bitmap = decodeBounded(bytes) ?: return@withContext null
-                ThumbnailCache.writeJpeg(bitmap, cacheFile)
+                ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
                 bitmap
             }
         }

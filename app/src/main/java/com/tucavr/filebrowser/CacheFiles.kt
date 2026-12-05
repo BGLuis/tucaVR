@@ -30,6 +30,4 @@ object CacheFiles {
             false
         }
     }
-
-    internal fun isTemporary(file: File): Boolean = file.name.endsWith(TEMP_SUFFIX)
 }

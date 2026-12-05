@@ -41,6 +41,7 @@ import com.tucavr.designsystem.KeyboardBinding
 import com.tucavr.environment.CustomEnvironmentInstaller
 import com.tucavr.environment.InstallResult
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
+import com.tucavr.filebrowser.ThumbnailCache
 import com.tucavr.history.AppDatabase
 import com.tucavr.history.PlaybackHistoryTracker
 import com.tucavr.history.historyKey
@@ -474,6 +475,11 @@ class VRActivity : NativeActivity() {
         super.onConfigurationChanged(newConfig)
         if (!newConfig.locales.isEmpty) startupSystemLocale = newConfig.locales[0]
         applyLanguagePreference()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        ThumbnailCache.onTrimMemory(level)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

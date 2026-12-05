@@ -17,6 +17,7 @@ object ThumbnailGenerator {
     const val THUMB_WIDTH = 512
     const val THUMB_HEIGHT = 288
     private const val CACHE_DIR_NAME = "thumbnails_v2"
+    private val diskLimit = DiskCacheLimit(64L * 1024 * 1024)
 
     suspend fun getThumbnail(
         context: Context,
@@ -28,7 +29,7 @@ object ThumbnailGenerator {
         return ThumbnailCache.load("local:$key") {
             withContext(Dispatchers.IO) {
                 val cacheFile = cacheFileFor(context, key)
-                ThumbnailCache.readJpeg(cacheFile)?.let { return@withContext it }
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext it }
 
                 val bitmap =
                     withLocalDecodePermit {
@@ -39,7 +40,7 @@ object ThumbnailGenerator {
                         }
                     } ?: return@withContext null
 
-                ThumbnailCache.writeJpeg(bitmap, cacheFile)
+                ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
                 bitmap
             }
         }

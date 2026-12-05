@@ -22,6 +22,7 @@ object NetworkThumbnailGenerator {
     const val THUMB_WIDTH = 512
     const val THUMB_HEIGHT = 288
     private const val CACHE_DIR_NAME = "network_thumbnails_v2"
+    private val diskLimit = DiskCacheLimit(64L * 1024 * 1024)
     private const val UNKNOWN_DIMENSIONS_WIDTH = 7680
     private const val UNKNOWN_DIMENSIONS_HEIGHT = 4320
 
@@ -53,7 +54,7 @@ object NetworkThumbnailGenerator {
         return ThumbnailCache.load("net:$key") {
             withContext(Dispatchers.IO) {
                 val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
-                ThumbnailCache.readJpeg(cacheFile)?.let { return@withContext it }
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext it }
 
                 if (!coroutineContext.isActive) return@withContext null
 
@@ -66,7 +67,7 @@ object NetworkThumbnailGenerator {
                     Bitmap.createBitmap(THUMB_WIDTH, THUMB_HEIGHT, Bitmap.Config.ARGB_8888).apply {
                         copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
                     }
-                ThumbnailCache.writeJpeg(bitmap, cacheFile)
+                ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
                 bitmap
             }
         }
@@ -235,6 +236,9 @@ object NetworkThumbnailGenerator {
     private const val SCRUB_INTERVAL_SECONDS = 15f
     private const val SCRUB_CACHE_DIR_NAME = "network_scrub_strips"
 
+    // A 2 h video at 80x45 every 15 s is about 7 MB, so this keeps the strips of ~18 videos.
+    private val scrubDiskLimit = DiskCacheLimit(128L * 1024 * 1024)
+
     // Cache em memoria dimensionado por bytes (64 MiB) para evitar vazamento
     // em sessões longas, com evicção automática LRU.
     private val scrubMemoryCache =
@@ -264,7 +268,16 @@ object NetworkThumbnailGenerator {
 
         return withContext(Dispatchers.IO) {
             val cacheFile = scrubCacheFileFor(context, key)
-            val cachedRgba = if (cacheFile.exists()) runCatching { cacheFile.readBytes() }.getOrNull() else null
+            val cachedRgba =
+                if (cacheFile.exists()) {
+                    runCatching { cacheFile.readBytes() }.getOrNull()?.also {
+                        scrubDiskLimit.recordHit(
+                            cacheFile,
+                        )
+                    }
+                } else {
+                    null
+                }
             val rgba = cachedRgba ?: generateScrubRgba(activity, source)?.also { writeScrubCache(it, cacheFile) }
             val strip = rgba?.let { ScrubStrip(it, SCRUB_WIDTH, SCRUB_HEIGHT, SCRUB_INTERVAL_SECONDS) } ?: return@withContext null
             scrubMemoryCache.put(key, strip)
@@ -304,8 +317,10 @@ object NetworkThumbnailGenerator {
         rgba: ByteArray,
         cacheFile: File,
     ) {
-        CacheFiles.writeAtomically(cacheFile) { it.write(rgba) }
+        if (CacheFiles.writeAtomically(cacheFile) { it.write(rgba) }) scrubDiskLimit.recordWrite(cacheFile)
     }
+
+    internal fun trimMemory(retainedFraction: Float) = scrubMemoryCache.trimToFraction(retainedFraction)
 
     private fun scrubCacheFileFor(
         context: Context,

@@ -1,5 +1,6 @@
 package com.tucavr.filebrowser
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -42,15 +43,45 @@ object ThumbnailCache {
     ): Bitmap? = loader.load(key, produce)
 
     // Thumbnails are stored as JPEG, which has no alpha: RGB_565 halves the memory of a hit.
-    fun readJpeg(file: File): Bitmap? {
+    fun readJpeg(
+        file: File,
+        limit: DiskCacheLimit,
+    ): Bitmap? {
         if (!file.exists()) return null
         val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-        return BitmapFactory.decodeFile(file.absolutePath, options)
+        return BitmapFactory.decodeFile(file.absolutePath, options)?.also { limit.recordHit(file) }
     }
 
     // Best-effort: on failure the caller still has the bitmap and regenerates it next time.
     fun writeJpeg(
         bitmap: Bitmap,
         file: File,
-    ): Boolean = CacheFiles.writeAtomically(file) { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+        limit: DiskCacheLimit,
+    ) {
+        if (CacheFiles.writeAtomically(file) { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }) {
+            limit.recordWrite(file)
+        }
+    }
+
+    /** Called from [com.tucavr.VRActivity.onTrimMemory]; empties or halves every thumbnail RAM cache. */
+    fun onTrimMemory(level: Int) {
+        val retained = retainedFractionFor(level)
+        if (retained >= 1f) return
+        bitmaps.trimToFraction(retained)
+        FolderPreviewGenerator.trimMemory(retained)
+        NetworkThumbnailGenerator.trimMemory(retained)
+    }
+
+    // Since API 34 only UI_HIDDEN and BACKGROUND reach apps; the RUNNING_* levels still arrive on
+    // older releases, where the process keeps running and only needs to give some memory back.
+    internal fun retainedFractionFor(level: Int): Float =
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 0f
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> 0.5f
+            else -> 1f
+        }
+}
+
+internal fun <K : Any, V : Any> LruCache<K, V>.trimToFraction(retained: Float) {
+    if (retained <= 0f) evictAll() else trimToSize((size() * retained).toInt())
 }

@@ -302,6 +302,8 @@ object FolderPreviewGenerator {
         }
     }
 
+    internal fun trimMemory(retainedFraction: Float) = mosaicCache.trimToFraction(retainedFraction)
+
     fun clearCache() {
         summaryCache.evictAll()
         mosaicCache.evictAll()
