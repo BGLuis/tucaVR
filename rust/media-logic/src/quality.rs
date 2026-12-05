@@ -1016,4 +1016,37 @@ mod tests {
 
         assert_eq!(controller.current_level(), QualityLevel::Low);
     }
+
+    // The renderer only chains AUTO_LAYER_FILTER and runs SGSR1 while upscaling is on; with it off, nothing may turn
+    // the shader sharpening on, whatever the thermal state, level or content.
+    #[test]
+    fn test_upscaling_off_disables_sgsr_and_mqsr() {
+        for level in [
+            QualityLevel::Ultra,
+            QualityLevel::High,
+            QualityLevel::Medium,
+            QualityLevel::Low,
+            QualityLevel::Emergency,
+        ] {
+            let mut controller = QualityController::new();
+            controller.set_enabled(false);
+            controller.set_manual_level(level);
+            for thermal in 0..=4 {
+                for (screen_mode, width, height) in
+                    [(0, 1920, 1080), (5, 5760, 2880), (7, 3840, 3840)]
+                {
+                    let params = controller.resolve_params(
+                        thermal,
+                        UpscalingMode::Off,
+                        screen_mode,
+                        width,
+                        height,
+                    );
+                    assert!(!params.enable_shader_sgsr);
+                    assert!(!params.enable_mqsr);
+                    assert!(params.sharpness <= 0.01);
+                }
+            }
+        }
+    }
 }
