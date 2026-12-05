@@ -755,6 +755,7 @@
     <string name="download_started_toast">Downloading %1$s…</string>
     <string name="downloads_title">Downloads</string>
     <string name="downloads_notification_title">tucaVR Downloads</string>
+    <string name="downloads_notification_channel_desc">Offline download progress</string>
     <string name="downloads_storage_format">%1$s free of %2$s</string>
     <string name="downloads_storage_low_warning">Warning: Low storage space (&lt; 2 GB remaining)</string>
     <string name="downloads_empty">No downloads yet</string>

@@ -3,6 +3,7 @@ package com.tucavr
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.view.ContextThemeWrapper
 import java.util.Locale
 
 /**
@@ -61,6 +62,22 @@ class LanguagePreferenceStore(
         val config = Configuration(base.resources.configuration)
         config.setLocale(locale)
         return base.createConfigurationContext(config) ?: base
+    }
+
+    /** Null under AUTO: the window context Android builds for a Presentation already follows the system locale. */
+    fun presentationLocaleOverride(): Locale? = get().takeIf { it != AppLanguage.AUTO }?.let { localeFor(it) }
+
+    /**
+     * Localizes the context a Presentation got from the framework. Presentation builds it from a
+     * new window context, which drops any locale override of the context passed to its
+     * constructor. ContextThemeWrapper keeps the Presentation's theme, which
+     * createConfigurationContext would replace with the default one.
+     */
+    fun createPresentationUiContext(presentationContext: Context): Context {
+        val locale = presentationLocaleOverride() ?: return presentationContext
+        return ContextThemeWrapper(presentationContext, presentationContext.theme).apply {
+            applyOverrideConfiguration(Configuration().apply { setLocale(locale) })
+        }
     }
 
     companion object {
