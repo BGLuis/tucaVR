@@ -7,6 +7,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -35,6 +38,8 @@ data class FolderSummary(
  */
 object FolderPreviewGenerator {
     private const val PREVIEW_LIMIT = 4
+    private const val MOSAIC_CACHE_DIR_NAME = "folder_mosaics"
+    private val mosaicDiskLimit = DiskCacheLimit(16L * 1024 * 1024)
 
     // Caches limitados para evitar vazamento de memória nativa com bitmaps de mosaicos
     private val summaryCache = android.util.LruCache<String, FolderSummary>(200)
@@ -164,27 +169,45 @@ object FolderPreviewGenerator {
             val summary = getSummary(dirPath) ?: return@withContext null
             if (summary.previewEntries.isEmpty()) return@withContext null
 
-            val loadedBitmaps = mutableListOf<Bitmap>()
-            for (entry in summary.previewEntries) {
-                val bmp =
+            val diskFile = File(File(context.cacheDir, MOSAIC_CACHE_DIR_NAME), "${mosaicCacheKey(dirPath, summary.previewEntries)}.jpg")
+            ThumbnailCache.readJpeg(diskFile, mosaicDiskLimit)?.let {
+                mosaicCache.put(dirPath, it)
+                return@withContext it
+            }
+
+            val loadedBitmaps =
+                loadTiles(summary.previewEntries) { entry ->
                     if (thumbnailLoader != null) {
                         thumbnailLoader(entry)
                     } else {
                         ThumbnailGenerator.getThumbnail(context, entry)
                     }
-                if (bmp != null) {
-                    loadedBitmaps.add(bmp)
                 }
-            }
 
             if (loadedBitmaps.isEmpty()) return@withContext null
 
             val mosaic = createFolderMosaic(loadedBitmaps)
             if (mosaic != null) {
                 mosaicCache.put(dirPath, mosaic)
+                // A tile that failed would otherwise stay missing on disk until the folder changes.
+                if (loadedBitmaps.size == summary.previewEntries.size) {
+                    ThumbnailCache.writeJpeg(mosaic, diskFile, mosaicDiskLimit)
+                }
             }
             mosaic
         }
+
+    internal suspend fun <T : Any> loadTiles(
+        entries: List<MediaEntry>,
+        load: suspend (MediaEntry) -> T?,
+    ): List<T> = coroutineScope { entries.map { async { load(it) } }.awaitAll().filterNotNull() }
+
+    // The tiles' own keys carry size and mtime, so a changed, added or removed preview file
+    // changes the mosaic key instead of serving the old collage.
+    internal fun mosaicCacheKey(
+        dirPath: String,
+        previewEntries: List<MediaEntry>,
+    ): String = CacheKeys.sha256(previewEntries.joinToString("|", prefix = "$dirPath|") { CacheKeys.forLocalEntry(it) })
 
     /**
      * Compõe uma colagem de até 4 bitmaps em resolução 512x288.
@@ -301,6 +324,8 @@ object FolderPreviewGenerator {
             Rect(0, top, srcWidth, top + cropHeight)
         }
     }
+
+    internal fun trimMemory(retainedFraction: Float) = mosaicCache.trimToFraction(retainedFraction)
 
     fun clearCache() {
         summaryCache.evictAll()

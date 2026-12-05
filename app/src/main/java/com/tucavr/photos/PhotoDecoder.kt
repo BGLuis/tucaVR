@@ -253,24 +253,18 @@ object PhotoDecoder {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
         val sampled = BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null
+        if (degrees == 0f && sampled.width == targetWidth && sampled.height == targetHeight) return sampled
 
-        val rotated =
-            if (degrees != 0f) {
-                val matrix = Matrix().apply { postRotate(degrees) }
-                val rot = Bitmap.createBitmap(sampled, 0, 0, sampled.width, sampled.height, matrix, true)
-                if (rot != sampled) sampled.recycle()
-                rot
-            } else {
-                sampled
+        // Rotate and scale in one transform: a single copy of the sampled image instead of two.
+        val rotatedW = if (degrees == 90f || degrees == 270f) sampled.height else sampled.width
+        val rotatedH = if (degrees == 90f || degrees == 270f) sampled.width else sampled.height
+        val matrix =
+            Matrix().apply {
+                postRotate(degrees)
+                postScale(targetWidth.toFloat() / rotatedW, targetHeight.toFloat() / rotatedH)
             }
-
-        // Escalar preservando aspecto ou ajustando para targetWidth/targetHeight
-        return if (rotated.width != targetWidth || rotated.height != targetHeight) {
-            val scaled = Bitmap.createScaledBitmap(rotated, targetWidth, targetHeight, true)
-            if (scaled != rotated) rotated.recycle()
-            scaled
-        } else {
-            rotated
-        }
+        val thumbnail = Bitmap.createBitmap(sampled, 0, 0, sampled.width, sampled.height, matrix, true)
+        if (thumbnail != sampled) sampled.recycle()
+        return thumbnail
     }
 }
