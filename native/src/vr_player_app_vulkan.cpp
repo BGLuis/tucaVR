@@ -73,10 +73,17 @@
 #include "dominant_hand.h"
 #include "video_layer.h"
 #include "ycbcr_format.h"
+#include "layer_settings.h"
 
 static_assert(VK_SAMPLE_COUNT_1_BIT == vrplayer::kMsaaSampleCount1 &&
                   VK_SAMPLE_COUNT_4_BIT == vrplayer::kMsaaSampleCount4,
               "VkSampleCountFlagBits must match vulkan_msaa constants");
+static_assert(XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB ==
+                      vrplayer::kLayerSettingsQualitySuperSampling &&
+                  XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB ==
+                      vrplayer::kLayerSettingsQualitySharpening &&
+                  XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META == vrplayer::kLayerSettingsAutoLayerFilter,
+              "XrCompositionLayerSettingsFlagBitsFB must match layer_settings constants");
 #include "quad.vert.h"
 #include "quad.frag.h"
 #include "video.vert.h"
@@ -999,6 +1006,7 @@ struct AppState {
     float upscalingSharpness = 0.0f;
     bool upscalingEnabled = false;
     bool supportsMqsr = false;
+    bool supportsAutoLayerFilter = false;
     bool supportsColorScaleBias = false;
     bool supportsCylinder = false;
     bool supportsEquirect2 = false;
@@ -1788,6 +1796,14 @@ void CreateXrInstance(AppState& state) {
     } else {
         LOGI("OpenXR: Extensão MQSR nao encontrada neste runtime");
     }
+
+    // Adds a flag to XR_FB_composition_layer_settings, so it is only usable together with it.
+    state.supportsAutoLayerFilter =
+        state.supportsMqsr && isExtensionSupported(XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME);
+    if (state.supportsAutoLayerFilter) {
+        extensions.push_back(XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME);
+    }
+    LOGI("OpenXR: XR_META_automatic_layer_filter %s", state.supportsAutoLayerFilter ? "enabled" : "not available");
 
     // Lets the UI panel layers actually fade (see vrplayer::ResolvePanelLayerFade).
     state.supportsColorScaleBias = isExtensionSupported(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME);
@@ -11025,11 +11041,9 @@ void RenderFrame(AppState& state) {
 
         // F2: Meta Quest Super Resolution (XR_FB_composition_layer_settings)
         XrCompositionLayerSettingsFB mqsrSettings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
-        if (state.supportsMqsr) {
-            mqsrSettings.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
-            if (state.upscalingEnabled) {
-                mqsrSettings.layerFlags |= XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META;
-            }
+        mqsrSettings.layerFlags = vrplayer::ResolveProjectionLayerSettingsFlags(
+            state.supportsMqsr, state.supportsAutoLayerFilter, state.upscalingEnabled);
+        if (mqsrSettings.layerFlags != 0) {
             projectionLayer.next = &mqsrSettings;
         } else {
             projectionLayer.next = nullptr;
@@ -11239,6 +11253,7 @@ void RenderFrame(AppState& state) {
         XrCompositionLayerSettingsFB uiMqsr{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
         XrCompositionLayerSettingsFB ctrlMqsr{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
         XrCompositionLayerSettingsFB modalMqsr{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+        XrCompositionLayerSettingsFB browserMqsr{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
         if (state.supportsMqsr) {
             uiMqsr.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
             uiCylinder.next = &uiMqsr;
@@ -11246,6 +11261,10 @@ void RenderFrame(AppState& state) {
             controlsCylinder.next = &ctrlMqsr;
             modalMqsr.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
             modalQuad.next = &modalMqsr;
+            // Only one of the two browser layers is submitted per frame, so they can share the struct.
+            browserMqsr.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
+            browserQuad.next = &browserMqsr;
+            browserCylinder.next = &browserMqsr;
         }
 
         const vrplayer::PanelLayerFade uiFade =

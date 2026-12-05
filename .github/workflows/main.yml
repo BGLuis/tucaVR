@@ -271,7 +271,9 @@ jobs:
             native/include/controls_autohide.h \
             native/include/color_grading.h \
             native/include/video_layer.h \
-            native/include/ycbcr_format.h
+            native/include/ycbcr_format.h \
+            native/include/video_sampling.h \
+            native/include/layer_settings.h
 
       - name: Validate Vulkan Shaders (glslc)
         run: ./scripts/check-shaders.sh

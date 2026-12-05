@@ -25,7 +25,8 @@ layout(location = 13) flat in float vColorTemperature;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec2 uv = vTexCoord;
+    vec2 sphereUv = vTexCoord;
+    vec2 uv = sphereUv;
 
     // Eye swap if requested (swapEyes)
     int eye = (vSwapEyes != 0) ? (1 - vEye) : vEye;
@@ -39,32 +40,8 @@ void main() {
     // to reveal Passthrough (real world) behind the user.
     int polarMode = vPolar180 & 0xFF;
     int rawFov = (vPolar180 >> 8) & 0xFFFF;
-    float hemisphereAlpha = 1.0;
     if (polarMode == 1) {
-        if (uv.x < 0.25 || uv.x > 0.75) {
-            outColor = vec4(0.0, 0.0, 0.0, 0.0);
-            return;
-        }
-        // Feathering (~5 degrees) on 180-degree edge
-        const float feather = 0.02;
-        float edgeL = smoothstep(0.25, 0.25 + feather, uv.x);
-        float edgeR = smoothstep(0.75, 0.75 - feather, uv.x);
-        hemisphereAlpha = min(edgeL, edgeR);
-
         uv.x = (uv.x - 0.25) * 2.0;
-    } else if (polarMode == 2) {
-        // Fisheye projection: unwrapped via subdivided mesh with precomputed equidistant UVs (#253).
-        // Discard fragments and apply smooth edge feathering outside the active circular lens aperture.
-        float r = length(uv - vec2(0.5)) * 2.0;
-        if (r > 1.0) {
-            outColor = vec4(0.0, 0.0, 0.0, 0.0);
-            return;
-        }
-
-        // Edge feathering on the outer margin (~3 degrees feather)
-        float fisheyeFov = (rawFov == 0) ? 190.0 : float(rawFov);
-        float feather = 6.0 / fisheyeFov;
-        hemisphereAlpha = 1.0 - smoothstep(1.0 - feather, 1.0, r);
     }
 
     // Local eye UV coordinates before stereo crop for mask unpacking
@@ -79,10 +56,41 @@ void main() {
         uv.x = uv.x * 0.5 + float(eye) * 0.5;
     }
 
-    // polarMode != 0: skip SGSR1 / derivative downsampling near crop return above (LOD derivative diverges).
-    vec3 color = (polarMode != 0 || vTexelSize.x <= 0.0 || vTexelSize.y <= 0.0)
-        ? texture(videoTexture, uv).rgb
-        : SampleVideoSgsrOrLinear(uv, vSharpness, vTexelSize);
+    // Taken before the hemisphere and lens discards below: once some fragments of a quad return early, control flow
+    // is no longer uniform and derivatives are undefined (Vulkan spec, Derivative Operations).
+    vec2 uvDx = dFdx(uv);
+    vec2 uvDy = dFdy(uv);
+
+    float hemisphereAlpha = 1.0;
+    if (polarMode == 1) {
+        if (sphereUv.x < 0.25 || sphereUv.x > 0.75) {
+            outColor = vec4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        // Feathering (~5 degrees) on 180-degree edge
+        const float feather = 0.02;
+        float edgeL = smoothstep(0.25, 0.25 + feather, sphereUv.x);
+        float edgeR = smoothstep(0.75, 0.75 - feather, sphereUv.x);
+        hemisphereAlpha = min(edgeL, edgeR);
+    } else if (polarMode == 2) {
+        // Fisheye projection: unwrapped via subdivided mesh with precomputed equidistant UVs (#253).
+        // Discard fragments and apply smooth edge feathering outside the active circular lens aperture.
+        float r = length(sphereUv - vec2(0.5)) * 2.0;
+        if (r > 1.0) {
+            outColor = vec4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+
+        // Edge feathering on the outer margin (~3 degrees feather)
+        float fisheyeFov = (rawFov == 0) ? 190.0 : float(rawFov);
+        float feather = 6.0 / fisheyeFov;
+        hemisphereAlpha = 1.0 - smoothstep(1.0 - feather, 1.0, r);
+    }
+
+    // 180 and fisheye keep SGSR1 off, as the direct video layer does (UpdateVideoLayerImages), but still get the
+    // minification filter instead of a single mip-0 tap.
+    float sharpness = (polarMode != 0) ? 0.0 : vSharpness;
+    vec3 color = SampleVideoSgsrOrLinearGrad(uv, uvDx, uvDy, sharpness, vTexelSize);
     if (vIsHdr != 0) {
         color = TonemapHdrToSdr(color, vIsHdr, vHdrLuminance);
     }

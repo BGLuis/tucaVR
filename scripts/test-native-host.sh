@@ -40,6 +40,8 @@ TESTS=(
     "test_ycbcr_format"
     "test_dominant_hand"
     "test_controls_autohide"
+    "test_video_sampling"
+    "test_layer_settings"
 )
 
 EXTRA_FLAGS=()
