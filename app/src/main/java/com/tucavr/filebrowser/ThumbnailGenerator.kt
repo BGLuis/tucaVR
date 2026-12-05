@@ -5,7 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -27,10 +32,12 @@ object ThumbnailGenerator {
             if (cached != null) return@withContext cached
 
             val bitmap =
-                when (entry.type) {
-                    MediaType.VIDEO -> generateFrame(entry.path)
-                    MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
-                    else -> null
+                withLocalDecodePermit {
+                    when (entry.type) {
+                        MediaType.VIDEO -> generateFrame(entry.path)
+                        MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
+                        else -> null
+                    }
                 } ?: return@withContext null
 
             writeToCache(bitmap, cacheFile)
@@ -78,7 +85,21 @@ object ThumbnailGenerator {
         return avg < 14
     }
 
-    private fun generateFrame(path: String): Bitmap? {
+    // OPTION_CLOSEST decodes every frame from the previous keyframe up to the target, which on
+    // long-GOP 4K/8K HEVC costs seconds per attempt; the keyframe is good enough for a thumbnail.
+    internal val FRAME_OPTIONS_IN_ORDER =
+        listOf(MediaMetadataRetriever.OPTION_CLOSEST_SYNC, MediaMetadataRetriever.OPTION_CLOSEST)
+
+    internal inline fun <T : Any> firstFrame(fetch: (option: Int) -> T?): T? = FRAME_OPTIONS_IN_ORDER.firstNotNullOfOrNull(fetch)
+
+    // Each MediaMetadataRetriever holds its own hardware decoder session; without a cap a grid of
+    // 4K/8K files opens dozens at once on Dispatchers.IO.
+    internal const val MAX_CONCURRENT_LOCAL_DECODES = 3
+    private val localDecodeGate = Semaphore(MAX_CONCURRENT_LOCAL_DECODES)
+
+    internal suspend fun <T> withLocalDecodePermit(block: suspend () -> T): T = localDecodeGate.withPermit { block() }
+
+    private suspend fun generateFrame(path: String): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(path)
@@ -98,27 +119,10 @@ object ThumbnailGenerator {
             var bestBitmap: Bitmap? = null
 
             for (targetUs in candidateTargetsUs) {
+                currentCoroutineContext().ensureActive()
                 if (durationMs > 0 && targetUs > durationMs * 1000L) continue
 
-                val candidate =
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(
-                            targetUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST,
-                            THUMB_WIDTH,
-                            THUMB_HEIGHT,
-                        ) ?: retriever.getScaledFrameAtTime(
-                            targetUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            THUMB_WIDTH,
-                            THUMB_HEIGHT,
-                        )
-                    } else {
-                        null
-                    } ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                        ?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
-                        ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
+                val candidate = firstFrame { option -> captureFrame(retriever, targetUs, option) }
 
                 if (candidate != null) {
                     if (!isEffectivelyBlack(candidate)) {
@@ -131,12 +135,25 @@ object ThumbnailGenerator {
             }
 
             bestBitmap
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         } finally {
             retriever.release()
         }
     }
+
+    private fun captureFrame(
+        retriever: MediaMetadataRetriever,
+        targetUs: Long,
+        option: Int,
+    ): Bitmap? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            retriever.getScaledFrameAtTime(targetUs, option, THUMB_WIDTH, THUMB_HEIGHT)
+        } else {
+            retriever.getFrameAtTime(targetUs, option)?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
+        }
 
     private fun writeToCache(
         bitmap: Bitmap,
