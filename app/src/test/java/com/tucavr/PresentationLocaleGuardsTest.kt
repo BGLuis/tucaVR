@@ -1,6 +1,7 @@
 package com.tucavr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -85,6 +86,28 @@ class PresentationLocaleGuardsTest {
         )
     }
 
+    @Test
+    fun `download service resolves every string in the current app language`() {
+        val source = stripComments(read(DOWNLOAD_SERVICE))
+        val localizedStrings = source.substringAfter("private fun localizedStrings(): Context {").substringBefore("\n    }\n")
+        assertTrue(
+            "DownloadService must re-read the app language for each notification and rename the channel on a change (#296)",
+            localizedStrings.contains("store.get()") &&
+                localizedStrings.contains("createLocalizedContext(") &&
+                localizedStrings.contains("createNotificationChannel("),
+        )
+        val bareLookups = BARE_GET_STRING.findAll(source).map { lineOf(source, it.range.first) }.toList()
+        assertEquals(
+            "DownloadService strings must come from localizedStrings(), which follows a switch made mid-download (#296)",
+            emptyList<String>(),
+            bareLookups,
+        )
+        assertFalse(
+            "DownloadService must take the channel description from strings.xml (#296)",
+            Regex("""description\s*=\s*"""").containsMatchIn(source),
+        )
+    }
+
     private fun read(path: String): String {
         val file = File(TestPaths.mainSources, path)
         assertTrue("File must exist: ${file.path}", file.exists())
@@ -105,6 +128,7 @@ class PresentationLocaleGuardsTest {
         const val VR_ACTIVITY = "com/tucavr/VRActivity.kt"
         const val WEB_BROWSER_SCREEN = "com/tucavr/browser/ui/WebBrowserScreen.kt"
         const val BASE_COMPOSE_PRESENTATION = "com/tucavr/presentation/BaseComposePresentation.kt"
+        const val DOWNLOAD_SERVICE = "com/tucavr/download/DownloadService.kt"
 
         val VIEW_PRESENTATIONS =
             listOf(
