@@ -80,7 +80,8 @@ static_assert(VK_SAMPLE_COUNT_1_BIT == vrplayer::kMsaaSampleCount1 &&
               "VkSampleCountFlagBits must match vulkan_msaa constants");
 static_assert(XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB ==
                       vrplayer::kLayerSettingsQualitySuperSampling &&
-                  XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB == vrplayer::kLayerSettingsQualitySharpening &&
+                  XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB ==
+                      vrplayer::kLayerSettingsQualitySharpening &&
                   XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META == vrplayer::kLayerSettingsAutoLayerFilter,
               "XrCompositionLayerSettingsFlagBitsFB must match layer_settings constants");
 #include "quad.vert.h"
