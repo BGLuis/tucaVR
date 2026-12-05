@@ -2,7 +2,6 @@ package com.tucavr.filebrowser
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import kotlinx.coroutines.CancellationException
@@ -25,23 +24,24 @@ object ThumbnailGenerator {
     ): Bitmap? {
         if (entry.type != MediaType.VIDEO && entry.type != MediaType.IMAGE) return null
 
-        return withContext(Dispatchers.IO) {
-            val cacheFile = cacheFileFor(context, entry)
+        val key = cacheKeyFor(entry)
+        return ThumbnailCache.load("local:$key") {
+            withContext(Dispatchers.IO) {
+                val cacheFile = cacheFileFor(context, key)
+                ThumbnailCache.readJpeg(cacheFile)?.let { return@withContext it }
 
-            val cached = if (cacheFile.exists()) BitmapFactory.decodeFile(cacheFile.absolutePath) else null
-            if (cached != null) return@withContext cached
+                val bitmap =
+                    withLocalDecodePermit {
+                        when (entry.type) {
+                            MediaType.VIDEO -> generateFrame(entry.path)
+                            MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
+                            else -> null
+                        }
+                    } ?: return@withContext null
 
-            val bitmap =
-                withLocalDecodePermit {
-                    when (entry.type) {
-                        MediaType.VIDEO -> generateFrame(entry.path)
-                        MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
-                        else -> null
-                    }
-                } ?: return@withContext null
-
-            writeToCache(bitmap, cacheFile)
-            bitmap
+                ThumbnailCache.writeJpeg(bitmap, cacheFile)
+                bitmap
+            }
         }
     }
 
@@ -155,28 +155,10 @@ object ThumbnailGenerator {
             retriever.getFrameAtTime(targetUs, option)?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
         }
 
-    private fun writeToCache(
-        bitmap: Bitmap,
-        cacheFile: File,
-    ) {
-        try {
-            cacheFile.parentFile?.mkdirs()
-            cacheFile.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
-        } catch (e: Exception) {
-            // Failure to persist the cache is not fatal; the caller still gets the bitmap
-            // it just has to be regenerated next time.
-        }
-    }
-
     private fun cacheFileFor(
         context: Context,
-        entry: MediaEntry,
-    ): File {
-        val cacheDir = File(context.cacheDir, CACHE_DIR_NAME)
-        return File(cacheDir, "${cacheKeyFor(entry)}.jpg")
-    }
+        key: String,
+    ): File = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
 
     // Extracted as a pure, Context-free function so the cache-key logic (the part that
     // actually matters for correctness: same file -> same key, changed file -> different

@@ -2,7 +2,6 @@ package com.tucavr.filebrowser
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.LruCache
 import com.tucavr.VRActivity
 import com.tucavr.navigation.PlaybackSource
@@ -50,25 +49,26 @@ object NetworkThumbnailGenerator {
         activity: VRActivity,
         source: PlaybackSource,
     ): Bitmap? {
-        return withContext(Dispatchers.IO) {
-            val cacheFile = cacheFileFor(context, source)
+        val key = cacheKeyFor(source)
+        return ThumbnailCache.load("net:$key") {
+            withContext(Dispatchers.IO) {
+                val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
+                ThumbnailCache.readJpeg(cacheFile)?.let { return@withContext it }
 
-            val cached = if (cacheFile.exists()) BitmapFactory.decodeFile(cacheFile.absolutePath) else null
-            if (cached != null) return@withContext cached
+                if (!coroutineContext.isActive) return@withContext null
 
-            if (!coroutineContext.isActive) return@withContext null
+                val rgba =
+                    NativeCancellation.run(activity::nativeCancelThumbnailGeneration) { cancelToken ->
+                        openProbeAndDecode(context, activity, source, cancelToken)
+                    } ?: return@withContext null
 
-            val rgba =
-                NativeCancellation.run(activity::nativeCancelThumbnailGeneration) { cancelToken ->
-                    openProbeAndDecode(context, activity, source, cancelToken)
-                } ?: return@withContext null
-
-            val bitmap =
-                Bitmap.createBitmap(THUMB_WIDTH, THUMB_HEIGHT, Bitmap.Config.ARGB_8888).apply {
-                    copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-                }
-            writeToCache(bitmap, cacheFile)
-            bitmap
+                val bitmap =
+                    Bitmap.createBitmap(THUMB_WIDTH, THUMB_HEIGHT, Bitmap.Config.ARGB_8888).apply {
+                        copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+                    }
+                ThumbnailCache.writeJpeg(bitmap, cacheFile)
+                bitmap
+            }
         }
     }
 
@@ -194,29 +194,6 @@ object NetworkThumbnailGenerator {
         }
     }
 
-    private fun writeToCache(
-        bitmap: Bitmap,
-        cacheFile: File,
-    ) {
-        try {
-            cacheFile.parentFile?.mkdirs()
-            cacheFile.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
-        } catch (e: Exception) {
-            // Falha ao persistir o cache nao e fatal -- o chamador ainda
-            // recebe o bitmap, so tem que gerar de novo na proxima vez.
-        }
-    }
-
-    private fun cacheFileFor(
-        context: Context,
-        source: PlaybackSource,
-    ): File {
-        val cacheDir = File(context.cacheDir, CACHE_DIR_NAME)
-        return File(cacheDir, "${cacheKeyFor(source)}.jpg")
-    }
-
     // Extraida como funcao pura testavel na JVM, mesmo padrao de
     // ThumbnailGenerator.cacheKeyFor (ver ThumbnailGeneratorCacheKeyTest).
     // sizeBytes entra na chave pelo mesmo motivo do lado local: um arquivo
@@ -322,16 +299,12 @@ object NetworkThumbnailGenerator {
         }
     }
 
+    // Best-effort, like the thumbnail cache: a failed write only means regenerating next time.
     private fun writeScrubCache(
         rgba: ByteArray,
         cacheFile: File,
     ) {
-        try {
-            cacheFile.parentFile?.mkdirs()
-            cacheFile.writeBytes(rgba)
-        } catch (e: Exception) {
-            // Falha ao persistir nao e fatal -- mesma tolerancia de writeToCache acima.
-        }
+        CacheFiles.writeAtomically(cacheFile) { it.write(rgba) }
     }
 
     private fun scrubCacheFileFor(
