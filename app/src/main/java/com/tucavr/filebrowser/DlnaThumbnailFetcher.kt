@@ -17,6 +17,7 @@ import kotlin.coroutines.coroutineContext
 
 object DlnaThumbnailFetcher {
     private const val CACHE_DIR_NAME = "dlna_thumbnails"
+    private val diskLimit = DiskCacheLimit(32L * 1024 * 1024)
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 5_000
     private const val MAX_CONCURRENT_FETCHES = 4
@@ -26,20 +27,22 @@ object DlnaThumbnailFetcher {
     suspend fun getThumbnail(
         context: Context,
         url: String,
-    ): Bitmap? =
-        withContext(Dispatchers.IO) {
-            if (!DlnaThumbnailPolicy.isFetchableUrl(url)) return@withContext null
-            val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "${CacheKeys.sha256(url)}.jpg")
-            if (cacheFile.exists()) {
-                BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { return@withContext it }
-            }
+    ): Bitmap? {
+        if (!DlnaThumbnailPolicy.isFetchableUrl(url)) return null
+        val key = CacheKeys.sha256(url)
+        return ThumbnailCache.load("dlna:$key") {
+            withContext(Dispatchers.IO) {
+                val cacheFile = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext Produced.Value(it) }
 
-            val bytes = gate.withPermit { download(url.trim()) } ?: return@withContext null
-            ensureActive()
-            val bitmap = decodeBounded(bytes) ?: return@withContext null
-            writeToCache(bitmap, cacheFile)
-            bitmap
+                val bytes = gate.withPermit { download(url.trim()) } ?: return@withContext Produced.Unavailable
+                ensureActive()
+                val bitmap = decodeBounded(bytes) ?: return@withContext Produced.Missing
+                ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
+                Produced.Value(bitmap)
+            }
         }
+    }
 
     private suspend fun download(url: String): ByteArray? {
         val connection = URL(url).openConnection() as? HttpURLConnection ?: return null
@@ -76,17 +79,5 @@ object DlnaThumbnailFetcher {
                     )
             }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-    }
-
-    private fun writeToCache(
-        bitmap: Bitmap,
-        cacheFile: File,
-    ) {
-        try {
-            cacheFile.parentFile?.mkdirs()
-            cacheFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        } catch (e: Exception) {
-            // Cache is best-effort: the caller still gets the bitmap.
-        }
     }
 }
