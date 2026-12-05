@@ -1,6 +1,7 @@
 #include "layer_settings.h"
 
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <initializer_list>
 
@@ -8,10 +9,9 @@ using vrplayer::ResolveProjectionLayerSettingsFlags;
 
 namespace {
 
-constexpr XrCompositionLayerSettingsFlagsFB kAuto = XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META;
-constexpr XrCompositionLayerSettingsFlagsFB kSharpening = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
-constexpr XrCompositionLayerSettingsFlagsFB kSuperSampling =
-    XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB;
+constexpr uint64_t kAuto = vrplayer::kLayerSettingsAutoLayerFilter;
+constexpr uint64_t kSharpening = vrplayer::kLayerSettingsQualitySharpening;
+constexpr uint64_t kSuperSampling = vrplayer::kLayerSettingsQualitySuperSampling;
 
 } // namespace
 
@@ -28,7 +28,7 @@ static void TestNoSettingsWithoutTheExtension() {
 // An extension's enum is only valid once the extension is enabled on the instance.
 static void TestAutoFilterNeedsItsExtension() {
     for (bool upscaling : {false, true}) {
-        const XrCompositionLayerSettingsFlagsFB flags = ResolveProjectionLayerSettingsFlags(true, false, upscaling);
+        const uint64_t flags = ResolveProjectionLayerSettingsFlags(true, false, upscaling);
         assert((flags & kAuto) == 0);
         assert(flags == kSharpening);
     }
@@ -43,7 +43,7 @@ static void TestUpscalingOffKeepsSharpeningOnly() {
 // AUTO_LAYER_FILTER must come with a candidate pool (xrEndFrame fails validation if it is the only bit). Supersampling
 // is offered only here, where the runtime applies it just when it helps.
 static void TestAutoFilterOffersSharpeningAndSuperSampling() {
-    const XrCompositionLayerSettingsFlagsFB flags = ResolveProjectionLayerSettingsFlags(true, true, true);
+    const uint64_t flags = ResolveProjectionLayerSettingsFlags(true, true, true);
     assert(flags == (kAuto | kSharpening | kSuperSampling));
     printf("[PASS] TestAutoFilterOffersSharpeningAndSuperSampling\n");
 }
