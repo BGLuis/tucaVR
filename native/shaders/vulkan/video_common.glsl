@@ -177,18 +177,23 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
     float wV = 1.0 / (1.0 + gradV * 4.0);
     float wDiag = 1.0 / (1.0 + (gradD1 + gradD2) * 2.0);
 
-    vec3 cardinalAvg = (n + s) * wH + (e + w) * wV;
+    // A large gradH means a vertical edge, which runs through n and s; a large gradV a horizontal one, through e and w.
+    // Each pair takes the weight of the other axis so the smoothing follows the edge instead of crossing it.
+    vec3 cardinalAvg = (n + s) * wV + (e + w) * wH;
     float cardinalSum = 2.0 * (wH + wV);
     vec3 diagonalAvg = (ne + nw + se + sw) * wDiag;
     float diagonalSum = 4.0 * wDiag;
 
     vec3 reconstructed = (c * 2.0 + cardinalAvg + diagonalAvg * 0.5) / (2.0 + cardinalSum + diagonalSum * 0.5);
+    // Where no horizontal or vertical edge stands out the reconstruction is a plain 3x3 blur, so the center sample is
+    // kept there, as the reference SGSR1 does for non-edge pixels.
+    vec3 base = mix(c, reconstructed, abs(wH - wV));
 
     // Sharpening adapted to the local contrast
     vec3 amp = sqrt(clamp(min(minColor, 2.0 - maxColor) / max(maxColor, vec3(0.001)), 0.0, 1.0));
     float peak = -mix(8.0, 4.0, clamp(sharpness, 0.0, 1.0));
     vec3 wgt = amp / peak;
-    vec3 sharpened = ((n + s + e + w) * wgt + reconstructed) / (1.0 + 4.0 * wgt);
+    vec3 sharpened = ((n + s + e + w) * wgt + base) / (1.0 + 4.0 * wgt);
 
     vec3 finalColor = clamp(sharpened, minColor, maxColor);
     return mix(c, finalColor, clamp(sharpness * 1.5, 0.0, 1.0));
