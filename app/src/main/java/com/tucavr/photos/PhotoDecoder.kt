@@ -32,38 +32,42 @@ data class DecodedPhoto(
 }
 
 /**
- * Decodificador de imagens para o visualizador VR de fotos 360° e 3D (T8.2).
- * Aplica subsampling automático para nunca exceder o limite seguro da GPU (8192×4096),
- * além de normalizar a rotação com base nas tags EXIF.
+ * Image decoder for the VR viewer of 360° and 3D photos (T8.2).
+ * Subsamples images beyond [MAX_TEXTURE_WIDTH] x [MAX_TEXTURE_HEIGHT] or [MAX_TEXTURE_PIXELS],
+ * and normalizes the rotation from the EXIF tags.
  */
 object PhotoDecoder {
-    /**
-     * Limite seguro de textura para o Quest 3 (Snapdragon XR2 Gen 2).
-     * Embora o limite de hardware seja 16384, 8192x4096 é o teto prático para evitar esgotamento de VRAM.
-     */
     const val MAX_TEXTURE_WIDTH = 8192
-    const val MAX_TEXTURE_HEIGHT = 4096
+    const val MAX_TEXTURE_HEIGHT = 8192
 
     /**
-     * Calcula o valor de inSampleSize (potência de 2) necessário para que as dimensões
-     * da imagem de entrada fiquem dentro de [maxWidth] x [maxHeight].
-     * Função pura, testável diretamente na JVM.
+     * [DecodedPhoto.toRgbaByteArray] copies the whole image into one Java-heap array, and a Quest 3 app without
+     * largeHeap grows its heap to 256 MiB at most. 8192x4096 (128 MiB) is the size that already fit; 8192x8192 would
+     * take the whole heap.
+     */
+    const val MAX_TEXTURE_PIXELS = 8192L * 4096L
+
+    /**
+     * Power-of-two inSampleSize that brings the image within [maxWidth] x [maxHeight] and [maxPixels].
+     * Pure function, testable directly on the JVM.
      */
     fun calculateInSampleSize(
         width: Int,
         height: Int,
         maxWidth: Int = MAX_TEXTURE_WIDTH,
         maxHeight: Int = MAX_TEXTURE_HEIGHT,
+        maxPixels: Long = MAX_TEXTURE_PIXELS,
     ): Int {
         if (width <= 0 || height <= 0) return 1
-        if (width <= maxWidth && height <= maxHeight) return 1
+        if (width <= maxWidth && height <= maxHeight && width.toLong() * height <= maxPixels) return 1
 
         var inSampleSize = 1
         val halfWidth = width / 2
         val halfHeight = height / 2
 
         while ((halfWidth / inSampleSize) >= maxWidth || (halfHeight / inSampleSize) >= maxHeight ||
-            (width / inSampleSize) > maxWidth || (height / inSampleSize) > maxHeight
+            (width / inSampleSize) > maxWidth || (height / inSampleSize) > maxHeight ||
+            (width / inSampleSize).toLong() * (height / inSampleSize) > maxPixels
         ) {
             inSampleSize *= 2
         }
