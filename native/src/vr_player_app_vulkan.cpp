@@ -854,6 +854,8 @@ struct VideoLayerState {
     EyeSwapchain chains[kEyeCount];
     uint32_t chainCount = 0;
     vrplayer::VideoLayerExtent extent;
+    // Full size of the source the swapchains were made for (see vrplayer::ChooseVideoLayerExtent).
+    vrplayer::VideoLayerExtent fullExtent;
     // OpenXR composes the most recently released image, so a layer may only be referenced once its swapchain released one.
     bool released[kEyeCount] = {};
     bool hasConverted = false;
@@ -862,6 +864,7 @@ struct VideoLayerState {
     // Size that the runtime refused, so creation is not retried every frame.
     uint32_t failedChainCount = 0;
     vrplayer::VideoLayerExtent failedExtent;
+    vrplayer::VideoLayerExtent failedFullExtent;
 };
 
 // D-04: sinal de frescor por grupo de campos.
@@ -4215,42 +4218,39 @@ static void DestroyExpiredVideoLayerChains(AppState& state) {
     }
 }
 
-// Makes sure swapchains of the right size and count exist for the decoded frame. They are recreated only when the
-// per-eye size or the number of layers changes.
+// Makes sure swapchains of the right size and count exist for the decoded frame. They are recreated when the number of
+// layers changes or when vrplayer::ChooseVideoLayerExtent moves the per-eye size past its threshold.
 static bool PrepareVideoLayerChains(
     AppState& state, const VideoFrame& frame, vrplayer::VideoLayerLayout layout, bool perEye) {
     VideoLayerState& layer = state.videoLayer;
     if (!layer.available) return false;
 
-    uint32_t targetMaxWidth = 0;
-    uint32_t targetMaxHeight = 0;
+    const vrplayer::VideoLayerExtent full =
+        vrplayer::ComputeVideoLayerExtent(frame.width, frame.height, layout, layer.maxWidth, layer.maxHeight);
+    vrplayer::VideoLayerExtent extent = full;
     if (!vrplayer::IsEquirectVideoLayerMode(state.screenMode)) {
-        const float baseDistance = std::fabs(state.defaultScreenPosition.z) > 0.1f
-                                       ? std::fabs(state.defaultScreenPosition.z)
-                                       : 2.4f;
-        const float baseW = state.baseScaleX > 0.1f ? state.baseScaleX : vrplayer::kDefaultBaseScreenWidth;
-        const float baseH = state.baseScaleY > 0.1f ? state.baseScaleY : vrplayer::kDefaultBaseScreenHeight;
-        const uint32_t perEyeW =
-            (layout == vrplayer::VideoLayerLayout::SideBySide) ? std::max(1u, frame.width / 2) : frame.width;
-        const uint32_t perEyeH =
-            (layout == vrplayer::VideoLayerLayout::OverUnder) ? std::max(1u, frame.height / 2) : frame.height;
-        const vrplayer::PanelTargetExtent target =
-            vrplayer::ComputePanelTargetVideoExtent(perEyeW, perEyeH, baseW, baseH, baseDistance);
-        targetMaxWidth = target.width;
-        targetMaxHeight = target.height;
+        // The screen as shown now, the same size the quad/cylinder layer is submitted with: the user can resize it and
+        // pull it closer during playback.
+        const float distance = std::fabs(state.screenPosition.z) > 0.1f ? std::fabs(state.screenPosition.z) : 2.4f;
+        const float screenW = state.screenScaleX > 0.1f ? state.screenScaleX : vrplayer::kDefaultBaseScreenWidth;
+        const float screenH = state.screenScaleY > 0.1f ? state.screenScaleY : vrplayer::kDefaultBaseScreenHeight;
+        extent = vrplayer::ComputeFlatVideoLayerExtent(frame.width, frame.height, layout, layer.maxWidth,
+                                                       layer.maxHeight, screenW, screenH, distance,
+                                                       VideoContentAspect(state));
     }
-
-    const vrplayer::VideoLayerExtent extent =
-        vrplayer::ComputeVideoLayerExtent(frame.width, frame.height, layout, layer.maxWidth, layer.maxHeight,
-                                          targetMaxWidth, targetMaxHeight);
     if (extent.width == 0 || extent.height == 0) return false;
 
     const uint32_t wantedCount = perEye ? kEyeCount : 1;
-    if (layer.chainCount == wantedCount && layer.extent.width == extent.width && layer.extent.height == extent.height) {
+    const bool chainsMatch = layer.chainCount == wantedCount;
+    extent = vrplayer::ChooseVideoLayerExtent(chainsMatch ? layer.extent : vrplayer::VideoLayerExtent{},
+                                              layer.fullExtent, extent, full);
+    if (chainsMatch && extent == layer.extent) {
+        layer.fullExtent = full;
         return true;
     }
-    if (layer.failedChainCount == wantedCount && layer.failedExtent.width == extent.width &&
-        layer.failedExtent.height == extent.height) {
+    if (layer.failedChainCount == wantedCount &&
+        vrplayer::ChooseVideoLayerExtent(layer.failedExtent, layer.failedFullExtent, extent, full) ==
+            layer.failedExtent) {
         return false;
     }
 
@@ -4261,11 +4261,13 @@ static bool PrepareVideoLayerChains(
             for (uint32_t j = 0; j < i; j++) DestroyVideoLayerChain(state, layer.chains[j]);
             layer.failedChainCount = wantedCount;
             layer.failedExtent = extent;
+            layer.failedFullExtent = full;
             return false;
         }
     }
     layer.chainCount = wantedCount;
     layer.extent = extent;
+    layer.fullExtent = full;
     layer.failedChainCount = 0;
     LOGI("Direct video layer: %u swapchain(s) %ux%u for a %ux%u decoded frame", wantedCount, extent.width,
          extent.height, frame.width, frame.height);
