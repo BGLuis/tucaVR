@@ -24,6 +24,32 @@ layout(location = 13) flat in float vColorTemperature;
 
 layout(location = 0) out vec4 outColor;
 
+// Set by the photo pipelines (CreatePhotoPipeline). Their texture is a mipmapped *_SRGB image: sampling filters in
+// linear light, and the mip chain, not the video downscale taps, filters minification.
+layout(constant_id = 0) const bool kMipmappedSrgbSource = false;
+
+float MaskTexel(vec2 center) {
+    return SrgbOetf(textureLod(videoTexture, center, 0.0).rgb).r;
+}
+
+// Packed alpha mask taps. On a photo they stay on mip 0, as before the photo had mips: the mask UV jumps between
+// quadrants, so derivative-based LOD would pick tiny mips along the seams. The mask is a code value, not a color, but
+// an sRGB view blends neighbouring texels in linear light, which widens the matte; so the four texels are read at their
+// centers, re-encoded, and blended here. vTexelSize stands in for textureSize, which a Y'CbCr-sampled video texture
+// does not allow in this shared shader.
+float SampleMask(vec2 p) {
+    if (kMipmappedSrgbSource) {
+        vec2 pos = p / vTexelSize - 0.5;
+        vec2 cell = floor(pos);
+        vec2 f = pos - cell;
+        vec2 c00 = (cell + 0.5) * vTexelSize;
+        float top = mix(MaskTexel(c00), MaskTexel(c00 + vec2(vTexelSize.x, 0.0)), f.x);
+        float bottom = mix(MaskTexel(c00 + vec2(0.0, vTexelSize.y)), MaskTexel(c00 + vTexelSize), f.x);
+        return mix(top, bottom, f.y);
+    }
+    return texture(videoTexture, p).r;
+}
+
 void main() {
     vec2 sphereUv = vTexCoord;
     vec2 uv = sphereUv;
@@ -90,7 +116,15 @@ void main() {
     // 180 and fisheye keep SGSR1 off, as the direct video layer does (UpdateVideoLayerImages), but still get the
     // minification filter instead of a single mip-0 tap.
     float sharpness = (polarMode != 0) ? 0.0 : vSharpness;
-    vec3 color = SampleVideoSgsrOrLinearGrad(uv, uvDx, uvDy, sharpness, vTexelSize);
+    vec3 color;
+    if (kMipmappedSrgbSource) {
+        // Trilinear/anisotropic through the mips. The explicit gradients keep the LOD defined after the early returns.
+        // Re-encoded to the gamma-coded values the LUT, color temperature and chroma key expect; SrgbEotf at the end
+        // then round-trips through the sRGB eye swapchain as it does for video.
+        color = SrgbOetf(textureGrad(videoTexture, uv, uvDx, uvDy).rgb);
+    } else {
+        color = SampleVideoSgsrOrLinearGrad(uv, uvDx, uvDy, sharpness, vTexelSize);
+    }
     if (vIsHdr != 0) {
         color = TonemapHdrToSdr(color, vIsHdr, vHdrLuminance);
     }
@@ -177,7 +211,7 @@ void main() {
         }
 
         // Amostra a máscara no canal R (DeoVR / HereSphere Packed Alpha)
-        float rawMask = texture(videoTexture, alphaUv).r;
+        float rawMask = SampleMask(alphaUv);
 
         // Fator de Choke / Desbaste de borda (default 65%, ajustável de 0% a 100% via vChromaColorRgb)
         float chokeFactor = (vChromaColorRgb <= 100u) 
@@ -186,10 +220,10 @@ void main() {
 
         // Amostragem morfológica dos 4 vizinhos (N, S, L, O) para erodir o contorno cinza da parede (edge fringe)
         vec2 mStep = (vTexelSize.x > 0.0) ? (vTexelSize * 2.0) : vec2(0.0005, 0.0005);
-        float mN = texture(videoTexture, alphaUv + vec2(0.0, mStep.y)).r;
-        float mS = texture(videoTexture, alphaUv - vec2(0.0, mStep.y)).r;
-        float mE = texture(videoTexture, alphaUv + vec2(mStep.x, 0.0)).r;
-        float mW = texture(videoTexture, alphaUv - vec2(mStep.x, 0.0)).r;
+        float mN = SampleMask(alphaUv + vec2(0.0, mStep.y));
+        float mS = SampleMask(alphaUv - vec2(0.0, mStep.y));
+        float mE = SampleMask(alphaUv + vec2(mStep.x, 0.0));
+        float mW = SampleMask(alphaUv - vec2(mStep.x, 0.0));
         float eroded = min(rawMask, min(min(mN, mS), min(mE, mW)));
 
         // Aplica o encolhimento de borda

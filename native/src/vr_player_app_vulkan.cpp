@@ -1395,6 +1395,7 @@ struct AppState {
     VkPipeline photoStereoPipeline = VK_NULL_HANDLE;     // TRIANGLE_LIST — esfera 360/180
     VkPipeline photoStereoFlatPipeline = VK_NULL_HANDLE; // TRIANGLE_STRIP — quad plano SBS/OU/Flat
     VkDescriptorSetLayout photoDescriptorSetLayout = VK_NULL_HANDLE;
+    VkSampler photoSampler = VK_NULL_HANDLE;
     VkDescriptorPool photoDescriptorPool = VK_NULL_HANDLE;
     VkDescriptorSet photoDescriptorSet = VK_NULL_HANDLE;
     VkImage photoImage = VK_NULL_HANDLE;
@@ -1404,6 +1405,7 @@ struct AppState {
     bool photoActive = false;
     uint32_t photoTexWidth = 0;
     uint32_t photoTexHeight = 0;
+    uint32_t photoMipLevels = 1;
     uint32_t photoWidth = 0;
     uint32_t photoHeight = 0;
     ScreenMode photoScreenMode = ScreenMode::Flat2D;
@@ -5837,15 +5839,30 @@ static void DestroyPhotoTexture(AppState& state) {
     }
     state.photoTexWidth = 0;
     state.photoTexHeight = 0;
+    state.photoMipLevels = 1;
     state.photoWidth = 0;
     state.photoHeight = 0;
     state.photoTextureReady = false;
 }
 
-static void EnsurePhotoTexture(AppState& state, uint32_t width, uint32_t height) {
+static bool FormatSupportsLinearBlitMipmaps(AppState& state, VkFormat format);
+
+// Returns false, leaving no photo texture, when the photo is larger than the device can create.
+static bool EnsurePhotoTexture(AppState& state, uint32_t width, uint32_t height) {
     if (!state.photoTextureReady || state.photoTexWidth != width || state.photoTexHeight != height) {
         DestroyPhotoTexture(state);
-        CreateUiImage(state, width, height, state.photoImage, state.photoImageMemory, state.photoImageView);
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(state.vkPhysicalDevice, &props);
+        if (width > props.limits.maxImageDimension2D || height > props.limits.maxImageDimension2D) {
+            LOGW("Photo: %ux%u exceeds maxImageDimension2D %u", width, height, props.limits.maxImageDimension2D);
+            return false;
+        }
+        // The photo pipelines' stereo.frag samples this through the mips in linear light (kMipmappedSrgbSource).
+        state.photoMipLevels = FormatSupportsLinearBlitMipmaps(state, VK_FORMAT_R8G8B8A8_SRGB)
+                                   ? ComputeEnvironmentTextureMipLevels(width, height, false)
+                                   : 1;
+        CreateUiImage(state, width, height, state.photoImage, state.photoImageMemory, state.photoImageView,
+                      VK_FORMAT_R8G8B8A8_SRGB, state.photoMipLevels);
         state.photoTexWidth = width;
         state.photoTexHeight = height;
         state.photoWidth = width;
@@ -5853,7 +5870,7 @@ static void EnsurePhotoTexture(AppState& state, uint32_t width, uint32_t height)
         state.photoTextureReady = true;
 
         VkDescriptorImageInfo imgInfo{};
-        imgInfo.sampler     = state.uiSampler;
+        imgInfo.sampler     = state.photoSampler;
         imgInfo.imageView   = state.photoImageView;
         imgInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -5878,16 +5895,30 @@ static void EnsurePhotoTexture(AppState& state, uint32_t width, uint32_t height)
         writes[1].pImageInfo      = &lutDsInfo;
         vkUpdateDescriptorSets(state.vkDevice, 2, writes, 0, nullptr);
     }
+    return true;
 }
 
 static void CreatePhotoPipeline(AppState& state) {
-    // Descriptor set layout com sampler imutável uiSampler (RGBA) e sampler 3D lut
+    // Trilinear through the photo's mips, unlike uiSampler (maxLod 0), so a minified photo does not alias.
+    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    samplerInfo.magFilter = VK_FILTER_LINEAR;
+    samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.anisotropyEnable = state.supportsAnisotropy ? VK_TRUE : VK_FALSE;
+    samplerInfo.maxAnisotropy = state.supportsAnisotropy ? 4.0f : 1.0f;
+    samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
+    VKR(vkCreateSampler(state.vkDevice, &samplerInfo, nullptr, &state.photoSampler));
+
+    // Descriptor set layout: immutable photoSampler (RGBA) and the 3D LUT sampler
     VkDescriptorSetLayoutBinding bindings[2]{};
     bindings[0].binding         = 0;
     bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[0].descriptorCount = 1;
     bindings[0].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-    bindings[0].pImmutableSamplers = &state.uiSampler;
+    bindings[0].pImmutableSamplers = &state.photoSampler;
 
     bindings[1].binding         = 1;
     bindings[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5954,6 +5985,15 @@ static void CreatePhotoPipeline(AppState& state) {
     stages[1].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragMod; stages[1].pName = "main";
+    // stereo.frag kMipmappedSrgbSource (constant_id 0); the video pipelines keep the default.
+    const VkBool32 mipmappedSrgbSource = VK_TRUE;
+    const VkSpecializationMapEntry specEntry{0, 0, sizeof(VkBool32)};
+    VkSpecializationInfo specInfo{};
+    specInfo.mapEntryCount = 1;
+    specInfo.pMapEntries = &specEntry;
+    specInfo.dataSize = sizeof(mipmappedSrgbSource);
+    specInfo.pData = &mipmappedSrgbSource;
+    stages[1].pSpecializationInfo = &specInfo;
 
     VkVertexInputBindingDescription bindDesc{0, 5 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attrs[2] = {
@@ -9838,7 +9878,8 @@ void RecordPhotoFrame(
     spc.projectionType = sp.projectionType;
     // Sem decode HDR de foto estatica — sempre SDR.
     spc.isHdr          = 0;
-    spc.texelWidth     = 0.0f;
+    spc.texelWidth     = 1.0f / static_cast<float>(state.photoTexWidth);
+    spc.texelHeight    = 1.0f / static_cast<float>(state.photoTexHeight);
     const int rawChromaMode = static_cast<int>(get_chroma_key_enabled());
     const bool allowPackedAlpha = (state.screenMode == ScreenMode::Vr180SBS ||
                                    state.screenMode == ScreenMode::Fisheye190SBS ||
@@ -10713,9 +10754,9 @@ void RenderFrame(AppState& state) {
                     h = g_photoHeight;
                     sm = g_photoScreenMode;
                 }
-                if (!rgba.empty() && w > 0 && h > 0 && rgba.size() >= (size_t)w * h * 4) {
-                    EnsurePhotoTexture(state, w, h);
-                    UpdateUiImageFromBytes(state, rgba.data(), w, h, state.photoImage);
+                if (!rgba.empty() && w > 0 && h > 0 && rgba.size() >= (size_t)w * h * 4 &&
+                    EnsurePhotoTexture(state, w, h)) {
+                    UpdateUiImageFromBytes(state, rgba.data(), w, h, state.photoImage, 0, state.photoMipLevels);
                     state.photoActive = true;
                     state.photoScreenMode = static_cast<ScreenMode>(sm);
                     state.photoWidth = w;
@@ -11744,6 +11785,10 @@ void DestroyAppResources(AppState& state) {
     if (state.photoDescriptorSetLayout != VK_NULL_HANDLE) {
         vkDestroyDescriptorSetLayout(state.vkDevice, state.photoDescriptorSetLayout, nullptr);
         state.photoDescriptorSetLayout = VK_NULL_HANDLE;
+    }
+    if (state.photoSampler != VK_NULL_HANDLE) {
+        vkDestroySampler(state.vkDevice, state.photoSampler, nullptr);
+        state.photoSampler = VK_NULL_HANDLE;
     }
     if (state.sphereIndexBuffer != VK_NULL_HANDLE) {
         vkDestroyBuffer(state.vkDevice, state.sphereIndexBuffer, nullptr);
