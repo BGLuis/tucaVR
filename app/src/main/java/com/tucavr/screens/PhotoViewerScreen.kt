@@ -368,9 +368,17 @@ class PhotoViewerScreen(
                     activity.loadPhoto(rgba, photo.width, photo.height, screenMode)
 
                     // Atualizar labels informativos
-                    dimensionsLabel?.text = context.getString(
-                        R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
-                    ) + if (photo.width != photo.originalWidth) " (downscale ${photo.width}×${photo.height})" else ""
+                    dimensionsLabel?.text =
+                        if (photo.isDownscaled) {
+                            context.getString(
+                                R.string.photo_viewer_downscale_format,
+                                photo.originalWidth, photo.originalHeight, photo.width, photo.height,
+                            )
+                        } else {
+                            context.getString(
+                                R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
+                            )
+                        }
 
                     val projLabel =
                         when (photo.format.projection) {
