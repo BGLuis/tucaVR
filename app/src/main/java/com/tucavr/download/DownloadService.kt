@@ -30,6 +30,19 @@ class DownloadService : Service() {
     companion object {
         const val CHANNEL_ID = "tucavr_downloads_channel"
         const val NOTIFICATION_ID = 1001
+
+        internal fun progressText(
+            displayName: String,
+            percent: Int,
+            speedBps: Long?,
+            localizedString: (resId: Int, formatArgs: Array<out Any>) -> String,
+        ): String {
+            if (speedBps == null) {
+                return localizedString(R.string.downloads_notification_progress_format, arrayOf(displayName, percent))
+            }
+            val speed = localizedString(R.string.downloads_speed_mbps_format, arrayOf(speedBps / (1024.0 * 1024.0)))
+            return localizedString(R.string.downloads_notification_progress_speed_format, arrayOf(displayName, percent, speed))
+        }
     }
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -111,23 +124,13 @@ class DownloadService : Service() {
                                 0
                             }
 
-                        val speedStr =
-                            stats?.let {
-                                val mb = it.speedBps.toDouble() / (1024.0 * 1024.0)
-                                String.format(Locale.US, "%.1f MB/s", mb)
-                            } ?: ""
-
-                        val text =
-                            if (speedStr.isNotEmpty()) {
-                                "${first.displayName} ($percent% • $speedStr)"
-                            } else {
-                                "${first.displayName} ($percent%)"
-                            }
-
                         val updatedNotification =
                             buildNotification(
                                 title = localizedStrings().getString(R.string.downloads_notification_title),
-                                text = text,
+                                text =
+                                    progressText(first.displayName, percent, stats?.speedBps) { id, args ->
+                                        localizedStrings().getString(id, *args)
+                                    },
                                 progress = percent,
                             )
                         notificationManager.notify(NOTIFICATION_ID, updatedNotification)
