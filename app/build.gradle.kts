@@ -187,10 +187,10 @@ ktlint {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.63")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    implementation("com.google.android.material:material:1.14.0")
+    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.65")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // T6.4: EncryptedSharedPreferences for SMB server credentials —
     // NEVER store a password in plain text (doc, section 6, "Credentials" warning).
     implementation("androidx.security:security-crypto:1.1.0")
@@ -200,9 +200,9 @@ dependencies {
     // 1.9.0 / KSP 1.9.0-1.0.13 (see the root build.gradle.kts) — we deliberately do not use the
     // 2.8.x line (newer), so as not to risk requiring a newer AGP/
     // Kotlin than the rest of the project already uses.
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
+    implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.room:room-ktx:2.8.5")
+    ksp("androidx.room:room-compiler:2.8.5")
 
     // T8.1 / T8.2: ExifInterface for photo metadata (EXIF orientation and XMP GPano 360)
     implementation("androidx.exifinterface:exifinterface:1.4.0")
@@ -229,15 +229,15 @@ dependencies {
     // because none of those classes touches real Android APIs in the
     // tested paths. See docs/TESTING-PLAN.md.
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // Android's org.json is a stub on the JVM unit-test classpath.
-    testImplementation("org.json:json:20250517")
+    testImplementation("org.json:json:20260814")
 
     // Pure-JVM SQLite driver (no Android dependency) to exercise the raw SQL of the
     // Room migrations (AppDatabase.MIGRATION_*_SQL) directly on the JVM, without Robolectric —
     // the same logic as the other testImplementation entries above: it runs without an
     // emulator because the migrations' SQL touches no real Android API.
-    testImplementation("org.xerial:sqlite-jdbc:3.44.1.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
 }
 
 val localProperties =
