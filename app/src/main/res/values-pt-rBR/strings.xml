@@ -745,6 +745,9 @@
     <string name="downloads_title">Downloads</string>
     <string name="downloads_notification_title">Downloads do tucaVR</string>
     <string name="downloads_notification_channel_desc">Progresso de downloads offline</string>
+    <string name="downloads_notification_progress_format">%1$s (%2$d%%)</string>
+    <string name="downloads_notification_progress_speed_format">%1$s (%2$d%% • %3$s)</string>
+    <string name="downloads_speed_mbps_format">%1$.1f MB/s</string>
     <string name="downloads_storage_format">%1$s livres de %2$s</string>
     <string name="downloads_storage_low_warning">Aviso: Pouco espaço disponível (&lt; 2 GB restantes)</string>
     <string name="downloads_empty">Nenhum download no momento</string>
