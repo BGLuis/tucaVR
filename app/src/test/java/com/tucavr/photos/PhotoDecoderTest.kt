@@ -2,6 +2,7 @@ package com.tucavr.photos
 
 import androidx.exifinterface.media.ExifInterface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +67,20 @@ class PhotoDecoderTest {
             assertTrue((w / s).toLong() * (h / s) <= PhotoDecoder.MAX_TEXTURE_PIXELS)
             assertTrue(w / s <= PhotoDecoder.MAX_TEXTURE_WIDTH && h / s <= PhotoDecoder.MAX_TEXTURE_HEIGHT)
         }
+    }
+
+    @Test
+    fun exifRotatedPhotoDecodedAtFullResolutionIsNotDownscaled() {
+        // A portrait phone photo is stored as 4000x3000 with ORIENTATION_ROTATE_90 and shown as 3000x4000.
+        assertFalse(PhotoDecoder.isDownscaled(4000, 3000, 3000, 4000))
+        assertFalse(PhotoDecoder.isDownscaled(4000, 3000, 4000, 3000))
+    }
+
+    @Test
+    fun subsampledPhotoIsDownscaledWhetherRotatedOrNot() {
+        val inSampleSize = 2
+        assertTrue(PhotoDecoder.isDownscaled(8192, 8192, 8192 / inSampleSize, 8192 / inSampleSize))
+        assertTrue(PhotoDecoder.isDownscaled(12000, 9000, 9000 / inSampleSize, 12000 / inSampleSize))
     }
 
     @Test

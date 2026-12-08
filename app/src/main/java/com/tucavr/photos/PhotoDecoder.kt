@@ -20,6 +20,9 @@ data class DecodedPhoto(
     val originalHeight: Int,
     val format: PhotoFormat,
 ) {
+    val isDownscaled: Boolean
+        get() = PhotoDecoder.isDownscaled(originalWidth, originalHeight, width, height)
+
     /**
      * Converte os pixels do Bitmap (ARGB_8888) em um array de bytes RGBA cru
      * pronto para upload direto via JNI em buffers Vulkan / GLES.
@@ -74,6 +77,17 @@ object PhotoDecoder {
 
         return inSampleSize
     }
+
+    /**
+     * Whether the decode reduced the photo. The decoded size is after the EXIF rotation and the stored size before
+     * it, so the pixel counts are compared: a 90° rotation swaps the axes but keeps the count.
+     */
+    fun isDownscaled(
+        storedWidth: Int,
+        storedHeight: Int,
+        decodedWidth: Int,
+        decodedHeight: Int,
+    ): Boolean = decodedWidth.toLong() * decodedHeight < storedWidth.toLong() * storedHeight
 
     /**
      * Converte a orientação EXIF em graus de rotação (0°, 90°, 180°, 270°).

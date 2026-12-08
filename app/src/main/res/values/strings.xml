@@ -746,6 +746,7 @@
     <string name="photo_viewer_stereo_sbs">3D SBS</string>
     <string name="photo_viewer_stereo_ou">3D OU</string>
     <string name="photo_viewer_dimensions_format">%1$d × %2$d</string>
+    <string name="photo_viewer_downscale_format">%1$d × %2$d (downscaled to %3$d × %4$d)</string>
     <string name="photo_viewer_loading">Loading photo…</string>
     <string name="photo_viewer_error">Unable to load photo</string>
 
