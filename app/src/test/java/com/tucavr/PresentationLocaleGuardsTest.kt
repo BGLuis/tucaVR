@@ -54,16 +54,42 @@ class PresentationLocaleGuardsTest {
             screen.contains("rememberUpdatedState(LocalContext.current)"),
         )
 
-        val activity = read(VR_ACTIVITY)
-        val rebuild =
-            activity
-                .substringAfter("private fun rebuildPresentationsOnSettings(")
-                .substringBefore("\n    override fun ")
-                .substringBefore("\n    private fun ")
-                .substringBefore("\n    fun ")
+        val rebuild = functionBody(read(VR_ACTIVITY), "private fun rebuildPresentations(")
         assertTrue(
-            "rebuildPresentationsOnSettings must refresh the browser presentation (#296)",
+            "rebuildPresentations must refresh the browser presentation (#296)",
             rebuild.contains("browserPresentation?.refreshLocalization()"),
+        )
+    }
+
+    @Test
+    fun `activity follows a system locale change only when the UI language changes`() {
+        val onConfigurationChanged = functionBody(stripComments(read(VR_ACTIVITY)), "override fun onConfigurationChanged(")
+        val previousLocale = onConfigurationChanged.indexOf("val previousLocale = languageStore.resolveLocale(startupSystemLocale)")
+        assertTrue(
+            "previousLocale must be read before startupSystemLocale takes the new locale, or the comparison never sees a change (#328)",
+            previousLocale in 0 until onConfigurationChanged.indexOf("startupSystemLocale = newConfig.locales[0]"),
+        )
+        val unchangedReturn = onConfigurationChanged.indexOf("resolveLocale(startupSystemLocale) == previousLocale) return")
+        val subtitle = onConfigurationChanged.indexOf("nativeSetPreferredSubtitleLanguage(")
+        val rebuild = onConfigurationChanged.indexOf("rebuildPresentations(")
+        assertTrue(
+            "onConfigurationChanged must update the subtitle language and rebuild the panels when AUTO follows a new system locale (#328)",
+            subtitle >= 0 && rebuild >= 0,
+        )
+        assertTrue(
+            "configChanges also routes density, orientation and uiMode here, so only a new UI language may rebuild the panels (#328)",
+            unchangedReturn in 0 until minOf(subtitle, rebuild),
+        )
+        assertTrue(
+            "the rebuild after a system locale change must keep the screen the user is on (#328)",
+            onConfigurationChanged.contains("currentDestination"),
+        )
+
+        val rebuildBody = functionBody(stripComments(read(VR_ACTIVITY)), "private fun rebuildPresentations(")
+        val hideModal = rebuildBody.indexOf("if (debugStatsMode != DebugStatsDisplayMode.COMPACT) modalPresentation?.dismissModal()")
+        assertTrue(
+            "the rebuild must hide the native modal panel before dropping the modal presentation, unless compact stats keep it (#328)",
+            hideModal >= 0 && hideModal < rebuildBody.indexOf("modalPresentation?.dismiss()"),
         )
     }
 
@@ -92,9 +118,16 @@ class PresentationLocaleGuardsTest {
         val localizedStrings = source.substringAfter("private fun localizedStrings(): Context {").substringBefore("\n    }\n")
         assertTrue(
             "DownloadService must re-read the app language for each notification and rename the channel on a change (#296)",
-            localizedStrings.contains("store.get()") &&
-                localizedStrings.contains("createLocalizedContext(") &&
+            localizedStrings.contains("createLocalizedContext(") &&
                 localizedStrings.contains("createNotificationChannel("),
+        )
+        assertTrue(
+            "DownloadService must key its strings on the resolved locale, which under AUTO follows a system locale change (#328)",
+            localizedStrings.contains("store.resolveLocale(systemLocale)") && !localizedStrings.contains("stringsLanguage"),
+        )
+        assertTrue(
+            "DownloadService must rebuild its strings whenever the resolved locale differs from the cached one (#328)",
+            localizedStrings.contains("if (locale != stringsLocale)") && localizedStrings.contains("stringsLocale = locale"),
         )
         val bareLookups = BARE_GET_STRING.findAll(source).map { lineOf(source, it.range.first) }.toList()
         assertEquals(
@@ -113,6 +146,16 @@ class PresentationLocaleGuardsTest {
         assertTrue("File must exist: ${file.path}", file.exists())
         return file.readText()
     }
+
+    private fun functionBody(
+        source: String,
+        signature: String,
+    ): String =
+        source
+            .substringAfter(signature)
+            .substringBefore("\n    override fun ")
+            .substringBefore("\n    private fun ")
+            .substringBefore("\n    fun ")
 
     private fun stripComments(source: String): String =
         source

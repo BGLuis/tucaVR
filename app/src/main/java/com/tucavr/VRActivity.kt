@@ -473,8 +473,17 @@ class VRActivity : NativeActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val previousLocale = languageStore.resolveLocale(startupSystemLocale)
         if (!newConfig.locales.isEmpty) startupSystemLocale = newConfig.locales[0]
         applyLanguagePreference()
+        // configChanges also routes density, orientation and uiMode changes here; only a new UI
+        // language, which under AUTO follows the system locale, is worth rebuilding the panels for.
+        if (languageStore.resolveLocale(startupSystemLocale) == previousLocale) return
+        nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
+        rebuildPresentations(
+            destination = presentation?.currentDestination ?: com.tucavr.navigation.Destination.Home,
+            settingsCategory = presentation?.currentSettingsCategory ?: com.tucavr.screens.SettingsScreen.Category.VIDEO,
+        )
     }
 
     override fun onTrimMemory(level: Int) {
@@ -699,7 +708,7 @@ class VRActivity : NativeActivity() {
         applyLanguagePreference()
         nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
         runOnUiThread {
-            rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.LANGUAGE)
+            rebuildPresentations(com.tucavr.navigation.Destination.Settings, com.tucavr.screens.SettingsScreen.Category.LANGUAGE)
         }
     }
 
@@ -720,11 +729,14 @@ class VRActivity : NativeActivity() {
         nativeResetScreenPosition()
         applyPersistedSettingsToNative()
         runOnUiThread {
-            rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.ABOUT)
+            rebuildPresentations(com.tucavr.navigation.Destination.Settings, com.tucavr.screens.SettingsScreen.Category.ABOUT)
         }
     }
 
-    private fun rebuildPresentationsOnSettings(category: com.tucavr.screens.SettingsScreen.Category) {
+    private fun rebuildPresentations(
+        destination: com.tucavr.navigation.Destination,
+        settingsCategory: com.tucavr.screens.SettingsScreen.Category,
+    ) {
         val controlsSnapshot = controlsPresentation?.snapshotUiState()
 
         virtualDisplay?.display?.let { display ->
@@ -736,14 +748,15 @@ class VRActivity : NativeActivity() {
                 VRPresentation(
                     display = display,
                     activity = this,
-                    initialDestination = com.tucavr.navigation.Destination.Settings,
-                    initialSettingsCategory = category,
+                    initialDestination = destination,
+                    initialSettingsCategory = settingsCategory,
                 ).also { p ->
                     p.show()
                     if (xrSessionFocused) p.onXrSessionFocused()
                     if (currentPlaybackSource != null) {
                         p.updateMediaState(lastKnownMediaIsLoading, lastKnownMediaIsPlaying)
                     }
+                    if (modalStatsCoordinator.isFullStatsActive) p.showFullDebugStats()
                 }
         }
 
@@ -766,6 +779,11 @@ class VRActivity : NativeActivity() {
         }
 
         modalVirtualDisplay?.display?.let { display ->
+            // Presentation.dismiss() does not hide the native modal quad, which would stay up empty
+            // and swallow the next outside click. Compact stats keep the quad up instead: native
+            // applies a pending show before a pending hide, so hiding and re-showing them below in
+            // the same frame would leave the quad hidden.
+            if (debugStatsMode != DebugStatsDisplayMode.COMPACT) modalPresentation?.dismissModal()
             try {
                 modalPresentation?.dismiss()
             } catch (_: Exception) {
@@ -773,6 +791,7 @@ class VRActivity : NativeActivity() {
             modalPresentation =
                 VRModalPresentation(this, display).also { mp ->
                     mp.show()
+                    if (debugStatsMode == DebugStatsDisplayMode.COMPACT) mp.showCompactDebugStats()
                 }
         }
 

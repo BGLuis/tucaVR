@@ -95,6 +95,12 @@ class VRPresentation(
 
     private val appNav = AppNavigator()
 
+    val currentDestination: Destination
+        get() = appNav.current
+
+    val currentSettingsCategory: SettingsScreen.Category
+        get() = if (::settingsScreen.isInitialized) settingsScreen.selectedCategory else initialSettingsCategory
+
     // ---- Coroutine scope ----
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
