@@ -49,20 +49,21 @@ class DownloadService : Service() {
     private var syncJob: Job? = null
     private lateinit var repository: DownloadRepository
     private lateinit var notificationManager: NotificationManager
-    private var stringsLanguage: LanguagePreferenceStore.AppLanguage? = null
+    private var stringsLocale: Locale? = null
     private lateinit var strings: Context
 
     // The service outlives a language switch made during a download, so every notification re-reads
-    // the language and, when it changed, renames the channel too.
+    // the language and, when it changed, renames the channel too. Keyed on the resolved locale
+    // because under AUTO the language stays the same while the system locale changes (#328).
     @Synchronized
     private fun localizedStrings(): Context {
         val store = LanguagePreferenceStore(this)
-        val language = store.get()
-        if (language != stringsLanguage) {
-            val locales = resources.configuration.locales
-            val systemLocale = if (!locales.isEmpty) locales[0] else Locale.getDefault()
+        val locales = resources.configuration.locales
+        val systemLocale = if (!locales.isEmpty) locales[0] else Locale.getDefault()
+        val locale = store.resolveLocale(systemLocale)
+        if (locale != stringsLocale) {
             strings = store.createLocalizedContext(this, systemLocale = systemLocale, forceOverride = true)
-            stringsLanguage = language
+            stringsLocale = locale
             createNotificationChannel(strings)
         }
         return strings

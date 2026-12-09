@@ -62,7 +62,8 @@ class SettingsScreen(
         ABOUT(R.string.settings_section_about, R.string.settings_about_description),
     }
 
-    private var selectedCategory = initialCategory
+    var selectedCategory = initialCategory
+        private set
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private lateinit var categoryViews: Map<Category, LinearLayout>
     private lateinit var optionsContainer: FrameLayout
