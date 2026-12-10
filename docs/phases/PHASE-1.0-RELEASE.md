@@ -88,7 +88,7 @@ Enable community localization contributions with CI verification and translator 
 - [ ] **T5.2** — Configure release `AndroidManifest.xml` (VR-only flags, permission cleanup)
 - [ ] **T5.3** — APK size and binary optimization (strip symbols, enable ProGuard/R8)
 - [ ] **T5.4** — Store visual assets (app icon, banner, panoramic screenshots)
-- [ ] **T5.5** — Privacy policy documentation
+- [x] **T5.5** — Privacy policy documentation (`docs/PRIVACY.md`; store-listing preparation notes in `docs/STORE-LISTING.md`)
 - [ ] **T5.6** — Complete IARC age rating questionnaire
 
 ---
