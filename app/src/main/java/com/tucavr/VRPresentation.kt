@@ -893,6 +893,9 @@ class VRPresentation(
 
     @Suppress("DEPRECATION")
     private fun render() {
+        if (appNav.current !is Destination.PhotoViewer && ::photoViewerScreen.isInitialized) {
+            photoViewerScreen.cleanup()
+        }
         if (::sidebarView.isInitialized) {
             sidebarView.updateActiveDestination(appNav.current)
         }

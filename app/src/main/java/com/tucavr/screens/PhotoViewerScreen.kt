@@ -56,6 +56,7 @@ class PhotoViewerScreen(
     private var slideshowIntervalSec: Int = 5
     private var slideshowJob: Job? = null
     private var loadingJob: Job? = null
+    private var isShown: Boolean = false
     private val decodeLock = Mutex()
 
     // UI elements
@@ -77,6 +78,7 @@ class PhotoViewerScreen(
         entries: List<MediaEntry>,
         initialIndex: Int = 0,
     ) {
+        isShown = true
         photoList = if (entries.isNotEmpty()) entries else listOf(initialEntry)
         currentIndex =
             if (initialIndex in photoList.indices) {
@@ -101,7 +103,7 @@ class PhotoViewerScreen(
                 context,
                 title = context.getString(R.string.photo_viewer_title),
                 subtitle = photoList.getOrNull(currentIndex)?.name ?: "",
-                onBack = { exitViewer() },
+                onBack = onBack,
             )
         titleHeaderView = header.findViewById(VoidPanelChrome.ID_SUBTITLE)
         root.addView(header)
@@ -510,15 +512,18 @@ class PhotoViewerScreen(
     }
 
     /**
-     * Encerra a visualização, descarrega a textura estática da GPU e retorna à tela anterior.
+     * Stops the slideshow and any load, unloads the photo from native and frees its Bitmap. VRPresentation calls it
+     * whenever it renders a screen other than the viewer, so every way out (header back, controller Back, the
+     * sidebar, a pop) unloads the photo; a no-op when the viewer is not shown.
      */
-    fun exitViewer() {
+    fun cleanup() {
+        if (!isShown) return
+        isShown = false
         isSlideshowRunning = false
         slideshowJob?.cancel()
         loadingJob?.cancel()
         activity.clearPhoto()
         currentPhoto?.bitmap?.recycle()
         currentPhoto = null
-        onBack()
     }
 }
