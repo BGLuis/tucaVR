@@ -27,12 +27,22 @@ import com.tucavr.photos.PhotoStereoMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * Runs [block] on IO and returns its result even when the calling job was cancelled meanwhile. A plain
+ * withContext(Dispatchers.IO) drops the result of a cancelled caller (prompt cancellation), which would lose a
+ * Bitmap already handed to native. The inner switch resumes into the NonCancellable context, and the outer
+ * withContext(NonCancellable) keeps the dispatcher, so neither drops the result.
+ */
+internal suspend fun <T> withIoUncancelled(block: () -> T): T = withContext(NonCancellable) { withContext(Dispatchers.IO) { block() } }
 
 /**
  * Visualizador imersivo de fotos 360° e 3D estereoscópicas para Meta Quest 3 (T8.5).
@@ -57,7 +67,20 @@ class PhotoViewerScreen(
     private var slideshowJob: Job? = null
     private var loadingJob: Job? = null
     private var isShown: Boolean = false
+
+    /**
+     * One decode at a time: cancelling loadingJob does not stop a running BitmapFactory decode, so rapid Next presses
+     * would otherwise decode several 256 MiB stills at once. Kept apart from [photoLock] so that [cleanup] and a
+     * format change do not wait for a decode.
+     */
     private val decodeLock = Mutex()
+
+    /**
+     * Orders the work on the photo native shows: the copy into native runs on IO, so a format change or [cleanup]
+     * must wait for it, or it would recycle a Bitmap native is reading or be overwritten by that load. Every native
+     * photo load and clear, [currentPhoto] change and recycle of a Bitmap native took happens while holding it.
+     */
+    private val photoLock = Mutex()
 
     // UI elements
     private var counterView: TextView? = null
@@ -358,67 +381,83 @@ class PhotoViewerScreen(
         loadingJob?.cancel()
         loadingJob =
             scope.launch {
-                // One decode at a time: cancelling loadingJob does not stop a running BitmapFactory decode, so rapid
-                // Next presses would otherwise decode several 256 MiB stills at once. withContext drops the result
-                // of a cancelled job, so the decode recycles it while it still holds it.
+                val loadJob = coroutineContext.job
                 val photo =
                     decodeLock.withLock {
-                        withContext(Dispatchers.IO) {
-                            PhotoDecoder.decodePhoto(entry.path)?.also { if (!isActive) it.bitmap.recycle() }
+                        if (!loadJob.isActive) return@withLock null
+                        val decoded = withIoUncancelled { PhotoDecoder.decodePhoto(entry.path) }
+                        // Freed before the next queued decode starts, not after this job resumes.
+                        if (!loadJob.isActive) decoded?.bitmap?.recycle()
+                        decoded
+                    }
+                // NonCancellable while waiting too: a load cancelled there still frees the Bitmap it decoded.
+                withContext(NonCancellable) {
+                    photoLock.withLock {
+                        if (!loadJob.isActive) {
+                            photo?.bitmap?.recycle()
+                            return@withLock
                         }
+                        loadingSpinner?.visibility = View.GONE
+                        if (photo == null) {
+                            showLoadError()
+                            return@withLock
+                        }
+                        // The previous still's pixels were copied into native when it loaded, so its Bitmap
+                        // (256 MiB at 8192x8192) is freed now rather than at a later GC, before the next copy into
+                        // native is allocated.
+                        currentPhoto?.bitmap?.recycle()
+                        currentPhoto = null
+                        if (!withIoUncancelled { activity.loadPhoto(photo.bitmap, photo.format.toScreenMode()) }) {
+                            photo.bitmap.recycle()
+                            if (loadJob.isActive) showLoadError() else dropPhoto()
+                            return@withLock
+                        }
+                        // Native shows this photo now, so it is currentPhoto even if the load was cancelled meanwhile:
+                        // the next load or cleanup then finds it and frees it.
+                        currentPhoto = photo
+                        if (!loadJob.isActive) return@withLock
+
+                        // Atualizar labels informativos
+                        dimensionsLabel?.text =
+                            if (photo.isDownscaled) {
+                                context.getString(
+                                    R.string.photo_viewer_downscale_format,
+                                    photo.originalWidth, photo.originalHeight, photo.width, photo.height,
+                                )
+                            } else {
+                                context.getString(
+                                    R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
+                                )
+                            }
+
+                        val projLabel =
+                            when (photo.format.projection) {
+                                PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
+                                PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
+                                PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                            }
+                        val stereoLabel =
+                            when (photo.format.stereoMode) {
+                                PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
+                                PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
+                                PhotoStereoMode.MONO -> ""
+                            }
+                        projectionLabel?.text = projLabel + stereoLabel
                     }
-
-                loadingSpinner?.visibility = View.GONE
-
-                if (photo == null) {
-                    showLoadError()
-                    return@launch
                 }
-                // The previous still's pixels were copied into native when it loaded, so its Bitmap (256 MiB at
-                // 8192x8192) is freed now rather than at a later GC, before the next copy into native is allocated.
-                currentPhoto?.bitmap?.recycle()
-                currentPhoto = null
-                if (!activity.loadPhoto(photo.bitmap, photo.format.toScreenMode())) {
-                    photo.bitmap.recycle()
-                    showLoadError()
-                    return@launch
-                }
-                currentPhoto = photo
-
-                // Atualizar labels informativos
-                dimensionsLabel?.text =
-                    if (photo.isDownscaled) {
-                        context.getString(
-                            R.string.photo_viewer_downscale_format,
-                            photo.originalWidth, photo.originalHeight, photo.width, photo.height,
-                        )
-                    } else {
-                        context.getString(
-                            R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
-                        )
-                    }
-
-                val projLabel =
-                    when (photo.format.projection) {
-                        PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
-                        PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
-                        PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
-                    }
-                val stereoLabel =
-                    when (photo.format.stereoMode) {
-                        PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
-                        PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
-                        PhotoStereoMode.MONO -> ""
-                    }
-                projectionLabel?.text = projLabel + stereoLabel
             }
+    }
+
+    /** Unloads the photo from native and frees its Bitmap. Called holding [photoLock]. */
+    private fun dropPhoto() {
+        activity.clearPhoto()
+        currentPhoto?.bitmap?.recycle()
+        currentPhoto = null
     }
 
     /** Clears the still native is showing: it is the previous photo, not the one that failed to load. */
     private fun showLoadError() {
-        activity.clearPhoto()
-        currentPhoto?.bitmap?.recycle()
-        currentPhoto = null
+        dropPhoto()
         dimensionsLabel?.text = null
         projectionLabel?.text = context.getString(R.string.photo_viewer_error)
     }
@@ -489,26 +528,32 @@ class PhotoViewerScreen(
 
     private fun applyManualFormat(format: PhotoFormat) {
         val photo = currentPhoto ?: return
-        val updatedPhoto = photo.copy(format = format)
-        if (!activity.loadPhoto(updatedPhoto.bitmap, format.toScreenMode())) {
-            showLoadError()
-            return
-        }
-        currentPhoto = updatedPhoto
+        scope.launch {
+            photoLock.withLock {
+                // The tap was for the photo shown then; if a load replaced it while this waited, leave the new one.
+                if (currentPhoto !== photo) return@withLock
+                val updatedPhoto = photo.copy(format = format)
+                if (!withIoUncancelled { activity.loadPhoto(updatedPhoto.bitmap, format.toScreenMode()) }) {
+                    showLoadError()
+                    return@withLock
+                }
+                currentPhoto = updatedPhoto
 
-        val projLabel =
-            when (format.projection) {
-                PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
-                PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
-                PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                val projLabel =
+                    when (format.projection) {
+                        PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
+                        PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
+                        PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                    }
+                val stereoLabel =
+                    when (format.stereoMode) {
+                        PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
+                        PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
+                        PhotoStereoMode.MONO -> ""
+                    }
+                projectionLabel?.text = projLabel + stereoLabel
             }
-        val stereoLabel =
-            when (format.stereoMode) {
-                PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
-                PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
-                PhotoStereoMode.MONO -> ""
-            }
-        projectionLabel?.text = projLabel + stereoLabel
+        }
     }
 
     /**
@@ -522,8 +567,6 @@ class PhotoViewerScreen(
         isSlideshowRunning = false
         slideshowJob?.cancel()
         loadingJob?.cancel()
-        activity.clearPhoto()
-        currentPhoto?.bitmap?.recycle()
-        currentPhoto = null
+        scope.launch { photoLock.withLock { dropPhoto() } }
     }
 }
