@@ -385,6 +385,10 @@ std::atomic<int32_t> g_dominantHandMode{0};
 std::atomic<bool> g_recenterRequested{false};
 std::atomic<float> g_screenCurvature{0.0f};
 std::atomic<bool> g_screenCurvatureDirty{false};
+// Forced screen aspect as width << 32 | height (0 = follow the content), packed so the render thread never reads a
+// width from one request with the height of another.
+std::atomic<uint64_t> g_screenAspect{0};
+std::atomic<bool> g_screenAspectDirty{false};
 std::atomic<bool> g_setScreenTransformRequested{false};
 std::atomic<float> g_requestedScreenPosX{0.0f};
 std::atomic<float> g_requestedScreenPosY{1.5f};
@@ -1511,6 +1515,7 @@ struct AppState {
     ScreenMode lastAspectScreenMode = ScreenMode::Flat2D;
     uint64_t lastAspectSarPacked = 0;
     vrplayer::SampleAspectRatio videoSar;
+    vrplayer::ScreenAspect screenAspect;
     bool userCustomScreenScale = false;
     // Width of the user-chosen 16:9 bounding box; screenScaleX/Y are the content fitted inside it.
     float userScreenBoundWidth = 2.8f;
@@ -10701,6 +10706,16 @@ void RenderFrame(AppState& state) {
         if (::g_screenCurvatureDirty.exchange(false)) {
             state.screenCurvature = ::g_screenCurvature.load();
             LOGI("Screen: Curvature updated via JNI -> %.2f", state.screenCurvature);
+        }
+        if (::g_screenAspectDirty.exchange(false)) {
+            const uint64_t packed = ::g_screenAspect.load();
+            state.screenAspect = {static_cast<uint32_t>(packed >> 32), static_cast<uint32_t>(packed & 0xFFFFFFFFu)};
+            LOGI("Screen: aspect updated via JNI -> %u:%u", state.screenAspect.width, state.screenAspect.height);
+            // A photo keeps its own aspect; the video screen takes the new shape when the photo closes.
+            if (!state.photoActive) {
+                state.lastAspectVideoWidth = 0;
+                ApplyDynamicAspectRatio(state);
+            }
         }
         UpdateCurvedScreenVertexBuffer(state);
 
