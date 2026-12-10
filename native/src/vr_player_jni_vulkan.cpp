@@ -390,31 +390,31 @@ extern std::atomic<float> g_photoPanY;
 extern std::mutex g_photoMutex;
 
 // Reads the Bitmap's pixels in place, so the image is copied once (into g_photoRgba) instead of first into a
-// Java-heap byte[] that an 8192x8192 still (256 MiB) would not fit in.
-extern "C" JNIEXPORT void JNICALL
+// Java-heap byte[] that an 8192x8192 still (256 MiB) would not fit in. Returns false when the photo was not taken.
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_tucavr_VRActivity_nativeLoadPhotoBitmap(JNIEnv* env, jobject, jobject bitmap, jint screenMode) {
     AndroidBitmapInfo info{};
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
         LOGE("nativeLoadPhotoBitmap: AndroidBitmap_getInfo failed");
-        return;
+        return JNI_FALSE;
     }
     if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || (info.flags & ANDROID_BITMAP_FLAGS_IS_HARDWARE) != 0 ||
         info.width == 0 || info.height == 0 || info.stride < info.width * 4) {
         LOGE("nativeLoadPhotoBitmap: unsupported bitmap %ux%u format=%d flags=0x%x stride=%u",
              info.width, info.height, info.format, info.flags, info.stride);
-        return;
+        return JNI_FALSE;
     }
     const size_t rowBytes = static_cast<size_t>(info.width) * 4;
     std::vector<uint8_t> buf(rowBytes * info.height);
     void* pixels = nullptr;
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
         LOGE("nativeLoadPhotoBitmap: AndroidBitmap_lockPixels failed");
-        return;
+        return JNI_FALSE;
     }
     if (pixels == nullptr) {
         AndroidBitmap_unlockPixels(env, bitmap);
         LOGE("nativeLoadPhotoBitmap: AndroidBitmap_lockPixels returned no pixels");
-        return;
+        return JNI_FALSE;
     }
     const auto* src = static_cast<const uint8_t*>(pixels);
     if (info.stride == rowBytes) {
@@ -435,6 +435,7 @@ Java_com_tucavr_VRActivity_nativeLoadPhotoBitmap(JNIEnv* env, jobject, jobject b
     g_photoActive.store(true);
     g_photoDirty.store(true);
     LOGI("nativeLoadPhotoBitmap: photo %ux%u loaded, screenMode=%d", info.width, info.height, screenMode);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -2092,7 +2092,7 @@ class VRActivity : NativeActivity() {
     external fun nativeLoadPhotoBitmap(
         bitmap: Bitmap,
         screenMode: Int,
-    )
+    ): Boolean
 
     external fun nativeClearPhoto()
 
@@ -2103,12 +2103,13 @@ class VRActivity : NativeActivity() {
         panY: Float,
     )
 
+    /**
+     * Hands [bitmap] to native; false when native did not take it (always on the GLES backend, which shows no photos).
+     */
     fun loadPhoto(
         bitmap: Bitmap,
         screenMode: Int,
-    ) {
-        nativeLoadPhotoBitmap(bitmap, screenMode)
-    }
+    ): Boolean = nativeLoadPhotoBitmap(bitmap, screenMode)
 
     fun clearPhoto() {
         nativeClearPhoto()

@@ -368,43 +368,57 @@ class PhotoViewerScreen(
 
                 loadingSpinner?.visibility = View.GONE
 
-                if (photo != null) {
-                    // The previous still's pixels were copied into native when it loaded, so its Bitmap (256 MiB at
-                    // 8192x8192) is freed now rather than at a later GC, before the next copy into native is allocated.
-                    currentPhoto?.bitmap?.recycle()
-                    currentPhoto = photo
-                    activity.loadPhoto(photo.bitmap, photo.format.toScreenMode())
-
-                    // Atualizar labels informativos
-                    dimensionsLabel?.text =
-                        if (photo.isDownscaled) {
-                            context.getString(
-                                R.string.photo_viewer_downscale_format,
-                                photo.originalWidth, photo.originalHeight, photo.width, photo.height,
-                            )
-                        } else {
-                            context.getString(
-                                R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
-                            )
-                        }
-
-                    val projLabel =
-                        when (photo.format.projection) {
-                            PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
-                            PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
-                            PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
-                        }
-                    val stereoLabel =
-                        when (photo.format.stereoMode) {
-                            PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
-                            PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
-                            PhotoStereoMode.MONO -> ""
-                        }
-                    projectionLabel?.text = projLabel + stereoLabel
-                } else {
-                    projectionLabel?.text = context.getString(R.string.photo_viewer_error)
+                if (photo == null) {
+                    showLoadError()
+                    return@launch
                 }
+                // The previous still's pixels were copied into native when it loaded, so its Bitmap (256 MiB at
+                // 8192x8192) is freed now rather than at a later GC, before the next copy into native is allocated.
+                currentPhoto?.bitmap?.recycle()
+                currentPhoto = null
+                if (!activity.loadPhoto(photo.bitmap, photo.format.toScreenMode())) {
+                    photo.bitmap.recycle()
+                    showLoadError()
+                    return@launch
+                }
+                currentPhoto = photo
+
+                // Atualizar labels informativos
+                dimensionsLabel?.text =
+                    if (photo.isDownscaled) {
+                        context.getString(
+                            R.string.photo_viewer_downscale_format,
+                            photo.originalWidth, photo.originalHeight, photo.width, photo.height,
+                        )
+                    } else {
+                        context.getString(
+                            R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
+                        )
+                    }
+
+                val projLabel =
+                    when (photo.format.projection) {
+                        PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
+                        PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
+                        PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                    }
+                val stereoLabel =
+                    when (photo.format.stereoMode) {
+                        PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
+                        PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
+                        PhotoStereoMode.MONO -> ""
+                    }
+                projectionLabel?.text = projLabel + stereoLabel
             }
+    }
+
+    /** Clears the still native is showing: it is the previous photo, not the one that failed to load. */
+    private fun showLoadError() {
+        activity.clearPhoto()
+        currentPhoto?.bitmap?.recycle()
+        currentPhoto = null
+        dimensionsLabel?.text = null
+        projectionLabel?.text = context.getString(R.string.photo_viewer_error)
     }
 
     private fun showNextPhoto() {
@@ -474,8 +488,11 @@ class PhotoViewerScreen(
     private fun applyManualFormat(format: PhotoFormat) {
         val photo = currentPhoto ?: return
         val updatedPhoto = photo.copy(format = format)
+        if (!activity.loadPhoto(updatedPhoto.bitmap, format.toScreenMode())) {
+            showLoadError()
+            return
+        }
         currentPhoto = updatedPhoto
-        activity.loadPhoto(updatedPhoto.bitmap, format.toScreenMode())
 
         val projLabel =
             when (format.projection) {
