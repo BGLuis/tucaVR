@@ -3,6 +3,7 @@ package com.tucavr.screens
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -385,7 +386,7 @@ class PhotoViewerScreen(
                 val photo =
                     decodeLock.withLock {
                         if (!loadJob.isActive) return@withLock null
-                        val decoded = withIoUncancelled { PhotoDecoder.decodePhoto(entry.path) }
+                        val decoded = withIoUncancelled { decodeOrNull(entry.path) }
                         // Freed before the next queued decode starts, not after this job resumes.
                         if (!loadJob.isActive) decoded?.bitmap?.recycle()
                         decoded
@@ -447,6 +448,19 @@ class PhotoViewerScreen(
                 }
             }
     }
+
+    /**
+     * An 8192x8192 still needs 256 MiB of native heap per copy, so a decode can run out of memory. Thrown out of
+     * loadingJob, the error would reach VRPresentation's scope, which has no exception handler, and crash the app;
+     * the viewer shows its load error instead.
+     */
+    private fun decodeOrNull(path: String): DecodedPhoto? =
+        try {
+            PhotoDecoder.decodePhoto(path)
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "Out of memory decoding $path", e)
+            null
+        }
 
     /** Unloads the photo from native and frees its Bitmap. Called holding [photoLock]. */
     private fun dropPhoto() {
@@ -568,5 +582,9 @@ class PhotoViewerScreen(
         slideshowJob?.cancel()
         loadingJob?.cancel()
         scope.launch { photoLock.withLock { dropPhoto() } }
+    }
+
+    private companion object {
+        const val TAG = "PhotoViewerScreen"
     }
 }
