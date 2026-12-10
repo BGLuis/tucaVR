@@ -420,6 +420,9 @@ class VRPresentation(
         if (::settingsScreen.isInitialized) {
             settingsScreen.cleanup()
         }
+        if (::photoViewerScreen.isInitialized) {
+            photoViewerScreen.cleanup()
+        }
         disposeIntro()
         scope.cancel()
         super.dismiss()

@@ -26,6 +26,7 @@ import com.tucavr.photos.PhotoFormat
 import com.tucavr.photos.PhotoProjection
 import com.tucavr.photos.PhotoStereoMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -598,7 +599,11 @@ class PhotoViewerScreen(
         isSlideshowRunning = false
         slideshowJob?.cancel()
         loadingJob?.cancel()
-        scope.launch { photoLock.withLock { dropPhoto() } }
+        // Undispatched, it unloads the photo before returning unless a load holds photoLock; NonCancellable, it still
+        // unloads it once that load ends when VRPresentation.dismiss cancels the scope right after this call.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { photoLock.withLock { dropPhoto() } }
+        }
     }
 
     private companion object {
