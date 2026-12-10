@@ -166,6 +166,7 @@ find_library(gles3-lib GLESv3)
 find_library(vulkan-lib vulkan)
 find_library(mediandk-lib mediandk)
 find_library(nativewindow-lib nativewindow)
+find_library(jnigraphics-lib jnigraphics)
 
 set(OPENXR_SDK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../sdk/meta-openxr-sdk)
 if(EXISTS ${OPENXR_SDK_DIR}/Samples/3rdParty AND EXISTS ${OPENXR_SDK_DIR}/Samples/SampleXrFramework)
@@ -185,6 +186,7 @@ if(VRPLAYER_GRAPHICS_API STREQUAL "VULKAN")
         ${android-lib}
         ${vulkan-lib}
         ${nativewindow-lib}
+        ${jnigraphics-lib}
         ${mediandk-lib}
         native_app_glue
         OpenXR::openxr_loader
@@ -201,6 +203,7 @@ else()
         ${vulkan-lib}
         ${mediandk-lib}
         ${nativewindow-lib}
+        ${jnigraphics-lib}
         native_app_glue
         # OpenXR library from prefab
         OpenXR::openxr_loader

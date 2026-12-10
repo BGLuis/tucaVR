@@ -500,7 +500,7 @@ void ResetGlobalState() {
     g_photoActive.store(false);
     {
         std::lock_guard<std::mutex> lock(g_photoMutex);
-        g_photoRgba.clear();
+        std::vector<uint8_t>().swap(g_photoRgba);  // clear() would keep the still's capacity (256 MiB at 8K)
         g_photoWidth = 0;
         g_photoHeight = 0;
         g_photoScreenMode = 0;
@@ -10749,7 +10749,7 @@ void RenderFrame(AppState& state) {
                 uint32_t w = 0, h = 0, sm = 0;
                 {
                     std::lock_guard<std::mutex> lock(g_photoMutex);
-                    rgba = g_photoRgba;
+                    rgba = std::move(g_photoRgba);
                     w = g_photoWidth;
                     h = g_photoHeight;
                     sm = g_photoScreenMode;

@@ -357,7 +357,7 @@ Java_com_tucavr_VRActivity_nativeSetScrubOverlayVisible(JNIEnv* env, jobject thi
 
 // Fase 0.3 Seção 8: Fotos 360° e 3D estéreo (stubs para GLES)
 extern "C" JNIEXPORT void JNICALL
-Java_com_tucavr_VRActivity_nativeLoadPhoto(JNIEnv*, jobject, jbyteArray, jint, jint, jint) {}
+Java_com_tucavr_VRActivity_nativeLoadPhotoBitmap(JNIEnv*, jobject, jobject, jint) {}
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeClearPhoto(JNIEnv*, jobject) {}

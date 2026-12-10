@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -2088,10 +2089,8 @@ class VRActivity : NativeActivity() {
     external fun nativeTakeLastPlaybackError(): String?
 
     // Fase 0.3 Seção 8: Fotos 360° e Fotos 3D estéreo (T8.3, T8.4)
-    external fun nativeLoadPhoto(
-        rgba: ByteArray,
-        width: Int,
-        height: Int,
+    external fun nativeLoadPhotoBitmap(
+        bitmap: Bitmap,
         screenMode: Int,
     )
 
@@ -2105,12 +2104,10 @@ class VRActivity : NativeActivity() {
     )
 
     fun loadPhoto(
-        rgba: ByteArray,
-        width: Int,
-        height: Int,
+        bitmap: Bitmap,
         screenMode: Int,
     ) {
-        nativeLoadPhoto(rgba, width, height, screenMode)
+        nativeLoadPhotoBitmap(bitmap, screenMode)
     }
 
     fun clearPhoto() {

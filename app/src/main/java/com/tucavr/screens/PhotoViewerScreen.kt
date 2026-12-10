@@ -30,6 +30,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -54,6 +56,7 @@ class PhotoViewerScreen(
     private var slideshowIntervalSec: Int = 5
     private var slideshowJob: Job? = null
     private var loadingJob: Job? = null
+    private val decodeLock = Mutex()
 
     // UI elements
     private var counterView: TextView? = null
@@ -353,19 +356,24 @@ class PhotoViewerScreen(
         loadingJob?.cancel()
         loadingJob =
             scope.launch {
+                // One decode at a time: cancelling loadingJob does not stop a running BitmapFactory decode, so rapid
+                // Next presses would otherwise decode several 256 MiB stills at once. withContext drops the result
+                // of a cancelled job, so the decode recycles it while it still holds it.
                 val photo =
-                    withContext(Dispatchers.IO) {
-                        PhotoDecoder.decodePhoto(entry.path)
+                    decodeLock.withLock {
+                        withContext(Dispatchers.IO) {
+                            PhotoDecoder.decodePhoto(entry.path)?.also { if (!isActive) it.bitmap.recycle() }
+                        }
                     }
 
                 loadingSpinner?.visibility = View.GONE
 
                 if (photo != null) {
+                    // The previous still's pixels were copied into native when it loaded, so its Bitmap (256 MiB at
+                    // 8192x8192) is freed now rather than at a later GC, before the next copy into native is allocated.
+                    currentPhoto?.bitmap?.recycle()
                     currentPhoto = photo
-                    val rgba = photo.toRgbaByteArray()
-                    val screenMode = photo.format.toScreenMode()
-
-                    activity.loadPhoto(rgba, photo.width, photo.height, screenMode)
+                    activity.loadPhoto(photo.bitmap, photo.format.toScreenMode())
 
                     // Atualizar labels informativos
                     dimensionsLabel?.text =
@@ -467,8 +475,7 @@ class PhotoViewerScreen(
         val photo = currentPhoto ?: return
         val updatedPhoto = photo.copy(format = format)
         currentPhoto = updatedPhoto
-        val rgba = updatedPhoto.toRgbaByteArray()
-        activity.loadPhoto(rgba, updatedPhoto.width, updatedPhoto.height, format.toScreenMode())
+        activity.loadPhoto(updatedPhoto.bitmap, format.toScreenMode())
 
         val projLabel =
             when (format.projection) {
@@ -493,6 +500,8 @@ class PhotoViewerScreen(
         slideshowJob?.cancel()
         loadingJob?.cancel()
         activity.clearPhoto()
+        currentPhoto?.bitmap?.recycle()
+        currentPhoto = null
         onBack()
     }
 }

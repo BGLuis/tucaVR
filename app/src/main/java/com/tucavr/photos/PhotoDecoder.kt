@@ -7,7 +7,6 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
-import java.nio.ByteBuffer
 
 /**
  * Representação de uma foto decodificada pronta para consumo em VR e renderização (T8.2).
@@ -22,16 +21,6 @@ data class DecodedPhoto(
 ) {
     val isDownscaled: Boolean
         get() = PhotoDecoder.isDownscaled(originalWidth, originalHeight, width, height)
-
-    /**
-     * Converte os pixels do Bitmap (ARGB_8888) em um array de bytes RGBA cru
-     * pronto para upload direto via JNI em buffers Vulkan / GLES.
-     */
-    fun toRgbaByteArray(): ByteArray {
-        val byteBuffer = ByteBuffer.allocate(bitmap.byteCount)
-        bitmap.copyPixelsToBuffer(byteBuffer)
-        return byteBuffer.array()
-    }
 }
 
 /**
@@ -44,11 +33,11 @@ object PhotoDecoder {
     const val MAX_TEXTURE_HEIGHT = 8192
 
     /**
-     * [DecodedPhoto.toRgbaByteArray] copies the whole image into one Java-heap array, and a Quest 3 app without
-     * largeHeap grows its heap to 256 MiB at most. 8192x4096 (128 MiB) is the size that already fit; 8192x8192 would
-     * take the whole heap.
+     * The Bitmap's pixels live in the native heap (API 26+) and reach the renderer through JNI without a Java-heap
+     * copy, so the 256 MiB heap growth limit of a Quest 3 does not bound them. Each RGBA copy of an 8192x8192 still
+     * is 256 MiB: the Bitmap, the native buffer and the Vulkan staging buffer.
      */
-    const val MAX_TEXTURE_PIXELS = 8192L * 4096L
+    const val MAX_TEXTURE_PIXELS = 8192L * 8192L
 
     /**
      * Power-of-two inSampleSize that brings the image within [maxWidth] x [maxHeight] and [maxPixels].
