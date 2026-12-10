@@ -160,7 +160,10 @@ class PhotoViewerScreen(
             VoidButton(context, VoidButtonStyle.SECONDARY).apply {
                 text = "◀  " + context.getString(R.string.photo_viewer_prev)
                 minHeight = VoidTheme.dpToPx(context, 48f)
-                setOnClickListener { showPreviousPhoto() }
+                setOnClickListener {
+                    showPreviousPhoto()
+                    restartRunningSlideshow()
+                }
             }
         navRow.addView(prevButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -179,7 +182,10 @@ class PhotoViewerScreen(
             VoidButton(context, VoidButtonStyle.SECONDARY).apply {
                 text = context.getString(R.string.photo_viewer_next) + "  ▶"
                 minHeight = VoidTheme.dpToPx(context, 48f)
-                setOnClickListener { showNextPhoto() }
+                setOnClickListener {
+                    showNextPhoto()
+                    restartRunningSlideshow()
+                }
             }
         navRow.addView(nextButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         content.addView(navRow)
@@ -514,11 +520,22 @@ class PhotoViewerScreen(
         }
     }
 
+    /**
+     * After a manual Next or Prev, the slideshow loop would still tick on its old schedule and could cancel the photo
+     * the user picked before it shows; restarted, it waits for that load and counts a whole interval from there.
+     */
+    private fun restartRunningSlideshow() {
+        if (isSlideshowRunning) startSlideshow()
+    }
+
     private fun startSlideshow() {
         slideshowJob?.cancel()
         slideshowJob =
             scope.launch {
                 while (isActive && isSlideshowRunning) {
+                    // Each photo shows for the whole interval: counted from a tick, a decode longer than the interval
+                    // would be cancelled by the next tick every time, and no photo would ever show.
+                    loadingJob?.join()
                     delay(slideshowIntervalSec * 1000L)
                     if (!isActive || !isSlideshowRunning) break
                     showNextPhoto()
