@@ -232,6 +232,10 @@ Anything that needs actual OpenXR rendering, controller haptics or hardware `Med
 
 Released under the [MIT License](LICENSE).
 
+# 🔒 Privacy
+
+tucaVR has no analytics or tracking and sends nothing to the developer. See the [Privacy Policy](docs/PRIVACY.md).
+
 # 🤝 Contributors
 
 Contributions are welcome — start with [`CONTRIBUTING.md`](CONTRIBUTING.md).

@@ -230,3 +230,7 @@ Contribuições são bem-vindas — comece pelo [`CONTRIBUTING.md`](CONTRIBUTING
 # 📄 Licença
 
 Distribuído sob a Licença MIT. Veja [`LICENSE`](LICENSE) para os detalhes.
+
+# 🔒 Privacidade
+
+O tucaVR não tem analytics nem rastreamento e não envia nada ao desenvolvedor. Veja a [Política de Privacidade](docs/PRIVACY.md) (em inglês).
