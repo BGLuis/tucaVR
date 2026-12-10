@@ -2,6 +2,7 @@ package com.tucavr.photos
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
@@ -146,10 +147,14 @@ object PhotoDecoder {
         val sampleSize = calculateInSampleSize(effectiveW, effectiveH, MAX_TEXTURE_WIDTH, MAX_TEXTURE_HEIGHT)
 
         // 4. Decodificação completa com subsample
+        // Native uploads the pixels as sRGB. With no preferred colour space BitmapFactory keeps the image's own, so a
+        // Display P3 photo would reach native as P3 values; with sRGB the codec converts them while decoding
+        // (SkAndroidCodec::computeOutputColorSpace returns the preferred space).
         val decodeOptions =
             BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
         val rawBitmap = toArgb8888(BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null) ?: return null
 
@@ -202,10 +207,12 @@ object PhotoDecoder {
         val effectiveH = if (degrees == 90f || degrees == 270f) origW else origH
 
         val sampleSize = calculateInSampleSize(effectiveW, effectiveH, MAX_TEXTURE_WIDTH, MAX_TEXTURE_HEIGHT)
+        // sRGB for the same reason as in decodePhoto(filePath).
         val decodeOptions =
             BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
         val rawBitmap =
             toArgb8888(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null) ?: return null
