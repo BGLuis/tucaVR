@@ -151,7 +151,7 @@ object PhotoDecoder {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-        val rawBitmap = BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null
+        val rawBitmap = toArgb8888(BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null) ?: return null
 
         // 5. Aplicar rotação EXIF se necessário
         val finalBitmap =
@@ -207,7 +207,8 @@ object PhotoDecoder {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null
+        val rawBitmap =
+            toArgb8888(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null) ?: return null
 
         val finalBitmap =
             if (degrees != 0f) {
@@ -229,6 +230,18 @@ object PhotoDecoder {
             originalHeight = origH,
             format = format,
         )
+    }
+
+    /**
+     * The native photo loader takes RGBA_8888 only, but BitmapFactory does not honour an ARGB_8888 request for a
+     * high-precision source: Skia's SkAndroidCodec::computeOutputColorType decodes a 16-bit PNG as RGBA_F16 (and a
+     * 10-bit image as RGBA_1010102) whatever the preferred config. Returns null when the copy cannot be allocated.
+     */
+    private fun toArgb8888(bitmap: Bitmap): Bitmap? {
+        if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+        val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        bitmap.recycle()
+        return converted
     }
 
     /**
