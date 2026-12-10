@@ -16,6 +16,7 @@ class SettingsResetterTest {
         val upscalingPrefs = FakeSharedPreferences()
         val lutPrefs = FakeSharedPreferences()
         val transformPrefs = FakeSharedPreferences()
+        val screenPrefs = FakeSharedPreferences()
         val languagePrefs = FakeSharedPreferences()
         val networkPrefs = FakeSharedPreferences()
         val envPrefs = FakeSharedPreferences()
@@ -37,6 +38,12 @@ class SettingsResetterTest {
                 save(EnvironmentStore.ENV_VOID, 0.5f, 1.8f, -3.0f, 4.0f, 2.25f)
                 save(EnvironmentStore.ENV_CINEMA, 0.2f, 2.7f, -7.0f, 6.2f, 3.4875f)
             }
+        val screenPreferencesStore =
+            ScreenPreferencesStore(screenPrefs).apply {
+                setCurvature(ScreenPreferencesStore.Curvature.STRONG)
+                setAspect(9, 16)
+                setBedMode(true)
+            }
         val languageStore = LanguagePreferenceStore(languagePrefs).apply { set(LanguagePreferenceStore.AppLanguage.ES) }
         val networkStore = NetworkPreferenceStore(networkPrefs).apply { setConnectTimeoutSeconds(30) }
         val environmentStore = EnvironmentStore(envPrefs).apply { setActiveEnvironment(EnvironmentStore.ENV_PASSTHROUGH) }
@@ -48,6 +55,7 @@ class SettingsResetterTest {
             upscalingModeStore = upscalingStore,
             lutStore = lutStore,
             screenTransformStore = screenTransformStore,
+            screenPreferencesStore = screenPreferencesStore,
             languagePreferenceStore = languageStore,
             networkPreferenceStore = networkStore,
             environmentStore = environmentStore,
@@ -61,6 +69,9 @@ class SettingsResetterTest {
         assertNull(lutStore.getActiveLutName())
         assertFalse(screenTransformStore.get(EnvironmentStore.ENV_VOID).isCustomized)
         assertFalse(screenTransformStore.get(EnvironmentStore.ENV_CINEMA).isCustomized)
+        assertEquals(ScreenPreferencesStore.Curvature.FLAT, screenPreferencesStore.getCurvature())
+        assertEquals(ScreenPreferencesStore.Aspect.DEFAULT, screenPreferencesStore.getAspect())
+        assertFalse(screenPreferencesStore.isBedMode())
         assertEquals(LanguagePreferenceStore.AppLanguage.AUTO, languageStore.get())
         assertEquals(NetworkPreferenceStore.DEFAULT_TIMEOUT_SECONDS, networkStore.getConnectTimeoutSeconds())
         assertEquals(EnvironmentStore.DEFAULT_ENV, environmentStore.getActiveEnvironment())

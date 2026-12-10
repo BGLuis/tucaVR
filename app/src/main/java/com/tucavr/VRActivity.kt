@@ -146,6 +146,7 @@ class VRActivity : NativeActivity() {
     val upscalingStore: UpscalingModeStore by lazy { UpscalingModeStore(this) }
     val thermalMonitor: ThermalMonitor by lazy { ThermalMonitor(this) }
     val screenTransformStore: ScreenTransformStore by lazy { ScreenTransformStore(this) }
+    val screenPreferencesStore: ScreenPreferencesStore by lazy { ScreenPreferencesStore(this) }
     val environmentStore: EnvironmentStore by lazy { EnvironmentStore(this) }
     val lutStore: LutStore by lazy { LutStore(this) }
     val languageStore: LanguagePreferenceStore by lazy { LanguagePreferenceStore(this) }
@@ -679,6 +680,17 @@ class VRActivity : NativeActivity() {
         nativeSetMatchContentFrameRate(FeatureFlags.isEnabled(this, FeatureFlags.Flag.MATCH_CONTENT_FRAME_RATE))
         nativeSetNetworkConnectTimeoutSecs(networkPreferenceStore.getConnectTimeoutSeconds())
         nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
+        applyScreenPreferencesToNative()
+    }
+
+    private fun applyScreenPreferencesToNative() {
+        val curvature = screenPreferencesStore.getCurvature()
+        nativeSetScreenCurvature(curvature.value)
+        // The browser panel is left flat: its toolbar always starts showing flat geometry, so curving it here
+        // would make the first press of its geometry toggle do nothing.
+        val aspect = screenPreferencesStore.getAspect()
+        nativeSetScreenAspect(aspect.width, aspect.height)
+        nativeSetBedMode(screenPreferencesStore.isBedMode())
     }
 
     // The Activity's own resources keep the language it was launched in, so its string lookups go
@@ -2998,6 +3010,12 @@ class VRActivity : NativeActivity() {
     external fun nativeSetScreenCurvature(curvature: Float)
 
     external fun nativeGetScreenCurvature(): Float
+
+    /** Forces the video screen to [width]:[height]; 0 for either follows the content's aspect. Vulkan only. */
+    external fun nativeSetScreenAspect(
+        width: Int,
+        height: Int,
+    )
 
     external fun nativeSetEnvironment(environmentId: String)
 

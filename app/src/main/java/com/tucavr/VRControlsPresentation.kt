@@ -62,7 +62,6 @@ class VRControlsPresentation(
     private var currentPopupView: View? = null
     private var currentSpeed: Float = 1.0f
     private var currentVolume: Float = 1.0f
-    private var isScreenCurved: Boolean = false
 
     private lateinit var popupContainer: FrameLayout
     private lateinit var seekBar: SeekBar
@@ -284,13 +283,14 @@ class VRControlsPresentation(
     private fun createScreenModal(): View {
         val currentEnv = activity.environmentStore.getActiveEnvironment()
         val currentT = activity.screenTransformStore.get(currentEnv)
-        isScreenCurved = activity.nativeGetScreenCurvature() > 0.05f
+        val screenPrefs = activity.screenPreferencesStore
         return ScreenSettingsModal(
             context = uiContext,
             currentScaleX = currentT.scaleX,
             currentDistanceZ = currentT.posZ,
-            isCurved = isScreenCurved,
-            isBedMode = activity.nativeGetBedMode(),
+            curvature = screenPrefs.getCurvature(),
+            aspect = screenPrefs.getAspect(),
+            isBedMode = screenPrefs.isBedMode(),
             onScaleSelected = { scaleX ->
                 val t = activity.screenTransformStore.get(currentEnv)
                 val scaleY = scaleX * (9.0f / 16.0f)
@@ -302,12 +302,18 @@ class VRControlsPresentation(
                 activity.nativeSetScreenTransform(t.posX, t.posY, posZ, t.scaleX, t.scaleY)
                 activity.screenTransformStore.save(currentEnv, t.posX, t.posY, posZ, t.scaleX, t.scaleY)
             },
-            onCurvedToggled = { curved ->
-                isScreenCurved = curved
-                activity.nativeSetScreenCurvature(if (curved) 0.5f else 0.0f)
-                activity.setBrowserGeometryMode(curved)
+            onCurvatureSelected = { curvature ->
+                screenPrefs.setCurvature(curvature)
+                activity.nativeSetScreenCurvature(curvature.value)
+                activity.setBrowserGeometryMode(curvature != ScreenPreferencesStore.Curvature.FLAT)
+            },
+            onAspectSelected = { width, height ->
+                screenPrefs.setAspect(width, height).also { aspect ->
+                    activity.nativeSetScreenAspect(aspect.width, aspect.height)
+                }
             },
             onBedModeToggled = { bedMode ->
+                screenPrefs.setBedMode(bedMode)
                 activity.nativeSetBedMode(bedMode)
             },
             onRecenter = {
