@@ -153,6 +153,69 @@ pub fn adaptive_format_keys(
     keys
 }
 
+/// One decoder of the device's `MediaCodecList`, as the Kotlin side reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecoderEntry {
+    pub mime: String,
+    pub name: String,
+    pub hardware: bool,
+}
+
+/// Parses the decoder list sent from Kotlin: one `mime<TAB>name<TAB>hardware(0|1)` line per
+/// decoder and MIME type, in `MediaCodecList` order. Malformed lines are skipped.
+pub fn parse_decoder_list(wire: &str) -> Vec<DecoderEntry> {
+    wire.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let (mime, name, hardware) = (fields.next()?, fields.next()?, fields.next()?);
+            // A NUL would make the name unusable as a C string for AMediaCodec_createCodecByName.
+            if mime.is_empty() || name.is_empty() || name.contains('\0') {
+                return None;
+            }
+            Some(DecoderEntry {
+                mime: mime.to_ascii_lowercase(),
+                name: name.to_string(),
+                hardware: hardware == "1",
+            })
+        })
+        .collect()
+}
+
+/// Names of the hardware decoders for `mime`, in list order, without duplicates. Software
+/// decoders are never candidates: they cannot keep up with the 4K/8K content this player targets.
+pub fn hardware_candidates<'a>(list: &'a [DecoderEntry], mime: &str) -> Vec<&'a str> {
+    let mut names: Vec<&str> = Vec::new();
+    for entry in list {
+        if entry.hardware
+            && entry.mime.eq_ignore_ascii_case(mime)
+            && !names.contains(&entry.name.as_str())
+        {
+            names.push(&entry.name);
+        }
+    }
+    names
+}
+
+/// Opens the first candidate `open` accepts, trying the next one when it fails (Media3's decoder
+/// fallback). Returns the value and the index of the candidate that opened, or every failure.
+pub fn open_with_fallback<T>(
+    candidates: &[&str],
+    mut open: impl FnMut(&str) -> Result<T, String>,
+) -> Result<(T, usize), String> {
+    let mut failures = Vec::new();
+    for (index, name) in candidates.iter().enumerate() {
+        match open(name) {
+            Ok(value) => return Ok((value, index)),
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    if failures.is_empty() {
+        Err("no decoder candidate".to_string())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +336,65 @@ mod tests {
         assert_eq!(key(&keys, "frame-rate"), None);
         assert_eq!(operating_rate(f32::NAN, 1.0), None);
         assert_eq!(operating_rate(30.0, 0.0), None);
+    }
+
+    const DEVICE_LIST: &str = "video/hevc\tc2.qti.hevc.decoder\t1\n\
+        video/hevc\tc2.android.hevc.decoder\t0\n\
+        video/avc\tc2.qti.avc.decoder\t1\n\
+        video/hevc\tc2.qti.hevc.decoder.low_latency\t1\n\
+        malformed line\n\
+        video/hevc\tc2.qti.hevc.decoder\t1\n";
+
+    #[test]
+    fn decoder_list_parses_and_skips_malformed_lines() {
+        let list = parse_decoder_list(DEVICE_LIST);
+        assert_eq!(list.len(), 5);
+        assert_eq!(
+            list[1],
+            DecoderEntry {
+                mime: MIME_HEVC.to_string(),
+                name: "c2.android.hevc.decoder".to_string(),
+                hardware: false,
+            }
+        );
+        assert!(parse_decoder_list("video/avc\tbad\0name\t1").is_empty());
+    }
+
+    #[test]
+    fn hardware_candidates_exclude_software_and_other_mimes() {
+        let list = parse_decoder_list(DEVICE_LIST);
+        assert_eq!(
+            hardware_candidates(&list, MIME_HEVC),
+            vec!["c2.qti.hevc.decoder", "c2.qti.hevc.decoder.low_latency"]
+        );
+        assert!(hardware_candidates(&list, MIME_AV1).is_empty());
+    }
+
+    #[test]
+    fn fallback_picks_the_second_hardware_decoder_when_the_first_fails() {
+        let list = parse_decoder_list(DEVICE_LIST);
+        let candidates = hardware_candidates(&list, MIME_HEVC);
+        let mut tried = Vec::new();
+        let (opened, index) = open_with_fallback(&candidates, |name| {
+            tried.push(name.to_string());
+            if name == "c2.qti.hevc.decoder" {
+                Err("configure failed".to_string())
+            } else {
+                Ok(name.to_string())
+            }
+        })
+        .expect("the second hardware decoder should open");
+        assert_eq!(opened, "c2.qti.hevc.decoder.low_latency");
+        assert_eq!(index, 1);
+        assert!(!tried.iter().any(|n| n == "c2.android.hevc.decoder"));
+    }
+
+    #[test]
+    fn fallback_reports_every_failure_when_no_decoder_opens() {
+        let err =
+            open_with_fallback::<()>(&["a", "b"], |name| Err(format!("{name} broke"))).unwrap_err();
+        assert_eq!(err, "a: a broke; b: b broke");
+        assert!(open_with_fallback::<()>(&[], |_| Ok(())).is_err());
     }
 
     #[test]

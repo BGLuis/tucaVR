@@ -36,6 +36,7 @@ import com.tucavr.browser.engine.VRBrowserController
 import com.tucavr.browser.presentation.VRWebBrowserPresentation
 import com.tucavr.chroma.PackedAlphaDetector
 import com.tucavr.chroma.PassthroughMaskMode
+import com.tucavr.codec.CodecCapabilityManager
 import com.tucavr.debug.DebugTelemetryExporter
 import com.tucavr.debug.VRLog
 import com.tucavr.designsystem.KeyboardBinding
@@ -576,6 +577,11 @@ class VRActivity : NativeActivity() {
         val memoryInfo = ActivityManager.MemoryInfo()
         (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memoryInfo)
         nativeSetDeviceTotalMemoryBytes(memoryInfo.totalMem)
+        // MediaCodecList is read off the main thread; until the list arrives, the native side
+        // creates decoders by MIME type.
+        CoroutineScope(Dispatchers.IO).launch {
+            nativeSetVideoDecoders(CodecCapabilityManager.nativeDecoderList())
+        }
 
         // Set before the first XR frame so the environment never shows behind the intro; VRPresentation clears it.
         nativeSetIntroActive(!IntroSequenceController.hasCompletedIntroOnce)
@@ -3119,6 +3125,10 @@ class VRActivity : NativeActivity() {
     // buffer profundo pausado pelo dispositivo real em vez de um número
     // fixo cravado pro Quest 3.
     external fun nativeSetDeviceTotalMemoryBytes(bytes: Long)
+
+    // The device's video decoders for the native hardware-decoder fallback (#178), see
+    // CodecCapabilityManager.nativeDecoderList.
+    external fun nativeSetVideoDecoders(list: String)
 
     // Painel de Estatísticas Técnicas / Stats for Nerds (ver docs/DEBUGGING.md)
     external fun nativeSetDebugStatsEnabled(enabled: Boolean)

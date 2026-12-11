@@ -104,6 +104,7 @@ extern "C" {
     // aparelho, pra escalar o teto do buffer profundo pausado por dispositivo
     // em vez de um numero fixo cravado pro Quest 3.
     extern void set_device_total_memory_bytes(uint64_t bytes);
+    extern void set_video_decoders(const char* list);
     extern void set_spatial_audio_mode(uint32_t mode);
     extern uint32_t get_spatial_audio_mode();
     extern void set_spatial_audio_head_tracking(uint32_t enabled);
@@ -1069,6 +1070,15 @@ Java_com_tucavr_VRActivity_nativeSetThermalLevel(JNIEnv*, jobject, jint level) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeSetDeviceTotalMemoryBytes(JNIEnv*, jobject, jlong bytes) {
     set_device_total_memory_bytes(static_cast<uint64_t>(bytes));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeSetVideoDecoders(JNIEnv* env, jobject, jstring list) {
+    if (list == nullptr) return;
+    const char* s = env->GetStringUTFChars(list, nullptr);
+    if (s == nullptr) return;
+    set_video_decoders(s);
+    env->ReleaseStringUTFChars(list, s);
 }
 
 extern "C" JNIEXPORT void JNICALL
