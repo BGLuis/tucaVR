@@ -94,4 +94,68 @@ class BrowserMediaDetectorTest {
         assertEquals("2:05", BrowserMediaDetector.formatMediaTime(125.0))
         assertEquals("1:01:05", BrowserMediaDetector.formatMediaTime(3665.0))
     }
+
+    @Test
+    fun `master HLS manifest is not overwritten by a subsequent low-bitrate variant playlist`() {
+        val json =
+            """{"hasVideo":true,"src":"blob:https://site.test/abc","hasMediaKeys":false,""" +
+                """"paused":false,"muted":false,"currentTime":1.0,"duration":60.0}"""
+        val media =
+            BrowserMediaDetector.parseMediaStateJson(
+                json = json,
+                interceptedStreamUrls =
+                    listOf(
+                        "https://cdn.site.test/video/master.m3u8?token=1",
+                        "https://cdn.site.test/video/360p/index.m3u8?token=1",
+                        "https://cdn.site.test/video/chunklist_b400000.m3u8?token=1",
+                    ),
+            )
+
+        assertTrue(media.isPlayableInNativePlayer)
+        assertEquals("https://cdn.site.test/video/master.m3u8?token=1", media.directUrl)
+        assertEquals("HLS", media.sources.first().label)
+    }
+
+    @Test
+    fun `multi-source progressive video defaults to highest quality instead of startup 720p source`() {
+        val json =
+            """{"hasVideo":true,"src":"https://cdn.site.test/clip/720P.mp4?token=abc",""" +
+                """"sources":[""" +
+                """{"url":"https://cdn.site.test/clip/720P.mp4?token=abc","label":"720P"},""" +
+                """{"url":"https://cdn.site.test/clip/1080P.mp4?token=abc","label":"1080P"},""" +
+                """{"url":"https://cdn.site.test/clip/2160P.mp4?token=abc","label":"2160"}""" +
+                """],"hasMediaKeys":false,"paused":false,"muted":false,"currentTime":0.0,"duration":120.0}"""
+
+        val media = BrowserMediaDetector.parseMediaStateJson(json, interceptedStreamUrls = emptyList())
+
+        assertEquals("https://cdn.site.test/clip/2160P.mp4?token=abc", media.directUrl)
+        assertEquals(listOf("4K", "1080p", "720p"), media.sources.map { it.label })
+    }
+
+    @Test
+    fun `intercepted higher-resolution mp4 overrides initial lower-resolution video src`() {
+        val json =
+            """{"hasVideo":true,"src":"https://cdn.site.test/v/720P.mp4","hasMediaKeys":false,""" +
+                """"paused":false,"muted":false,"currentTime":2.0,"duration":90.0}"""
+        val media =
+            BrowserMediaDetector.parseMediaStateJson(
+                json = json,
+                interceptedStreamUrls =
+                    listOf(
+                        "https://cdn.site.test/v/720P.mp4",
+                        "https://cdn.site.test/v/4K.mp4",
+                    ),
+            )
+
+        assertEquals("https://cdn.site.test/v/4K.mp4", media.directUrl)
+        assertEquals(listOf("4K", "720p"), media.sources.map { it.label })
+    }
+
+    @Test
+    fun `pauseAllScript pauses all media elements cleanly`() {
+        val script = BrowserMediaScript.pauseAllScript()
+        assertFalse(script.startsWith("javascript:"))
+        assertTrue(script.contains("video,audio"))
+        assertTrue(script.contains("m.pause()"))
+    }
 }

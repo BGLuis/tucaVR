@@ -778,7 +778,7 @@
     <string name="webbrowser_btn_forward">Adelante</string>
     <string name="webbrowser_btn_reload">Recargar</string>
     <string name="webbrowser_btn_home">Inicio</string>
-    <string name="webbrowser_hint_url">Introduce una URL...</string>
+    <string name="webbrowser_hint_url">Buscar o escribir URL...</string>
     <string name="webbrowser_btn_add_bookmark">Añadir marcador</string>
     <string name="webbrowser_btn_remove_bookmark">Quitar marcador</string>
     <string name="webbrowser_btn_toggle_curved">Alternar pantalla curva en VR</string>
@@ -819,6 +819,9 @@
     <string name="webbrowser_media_time_format">%1$s / %2$s</string>
     <string name="webbrowser_status_media_protected">Los videos protegidos o con DRM no se pueden abrir en el reproductor nativo. Prueba Abrir en Meta Browser.</string>
     <string name="webbrowser_status_open_meta_browser_failed">No se pudo abrir Meta Browser en este dispositivo.</string>
+    <string name="webbrowser_btn_open_in_player_quality">Abrir en el reproductor (%1$s)</string>
+    <string name="webbrowser_btn_switch_quality">Cambiar calidad del video</string>
+    <string name="webbrowser_search_engine_label">Buscador</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Inicio</string>
@@ -944,6 +947,8 @@
     <string name="settings_network_desc">Tiempo de espera predeterminado de conexión para fuentes remotas y servidores SFTP de confianza.</string>
     <string name="settings_network_timeout_label">Tiempo de Espera de Conexión</string>
     <string name="settings_network_timeout_desc">Tiempo máximo de espera al conectar con servidores SMB, SFTP, FTP, NFS, WebDAV y HTTP(S).</string>
+    <string name="settings_network_search_engine_label">Motor de búsqueda del navegador</string>
+    <string name="settings_network_search_engine_desc">Motor de búsqueda usado al escribir consultas en la barra de direcciones del navegador.</string>
     <string name="settings_network_timeout_seconds_format">%1$ds</string>
     <string name="settings_network_trusted_sftp_title">Servidores SFTP de Confianza</string>
     <string name="settings_network_trusted_sftp_desc">Servidores cuya huella de clave SSH fue verificada y fijada en la primera conexión.</string>

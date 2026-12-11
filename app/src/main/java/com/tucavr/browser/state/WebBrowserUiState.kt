@@ -1,6 +1,7 @@
 package com.tucavr.browser.state
 
 import com.tucavr.browser.data.BrowserBookmark
+import com.tucavr.browser.domain.BrowserSearchEngine
 import com.tucavr.browser.engine.DetectedPageMedia
 
 /**
@@ -21,6 +22,7 @@ data class WebBrowserUiState(
     val showEditBookmarkModal: Boolean = false,
     val editingBookmark: BrowserBookmark? = null,
     val pageMedia: DetectedPageMedia = DetectedPageMedia(),
+    val searchEngine: BrowserSearchEngine = BrowserSearchEngine.DEFAULT,
 ) {
     fun isLoadingUrl(target: String): Boolean = isLoading && url.trimEnd('/') == target.trimEnd('/')
 }

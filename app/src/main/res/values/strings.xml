@@ -787,7 +787,7 @@
     <string name="webbrowser_btn_forward">Forward</string>
     <string name="webbrowser_btn_reload">Reload</string>
     <string name="webbrowser_btn_home">Home</string>
-    <string name="webbrowser_hint_url">Enter a URL...</string>
+    <string name="webbrowser_hint_url">Search or enter URL...</string>
     <string name="webbrowser_btn_add_bookmark">Add bookmark</string>
     <string name="webbrowser_btn_remove_bookmark">Remove bookmark</string>
     <string name="webbrowser_btn_toggle_curved">Toggle curved VR geometry</string>
@@ -828,6 +828,9 @@
     <string name="webbrowser_media_time_format">%1$s / %2$s</string>
     <string name="webbrowser_status_media_protected">Protected or DRM video cannot be opened in the native player. Try Open in Meta Browser.</string>
     <string name="webbrowser_status_open_meta_browser_failed">Could not open Meta Browser on this device.</string>
+    <string name="webbrowser_btn_open_in_player_quality">Open in Player (%1$s)</string>
+    <string name="webbrowser_btn_switch_quality">Switch video quality</string>
+    <string name="webbrowser_search_engine_label">Search engine</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Home</string>
@@ -953,6 +956,8 @@
     <string name="settings_network_desc">Default connection timeout for remote sources and trusted SFTP server fingerprints.</string>
     <string name="settings_network_timeout_label">Connection Timeout</string>
     <string name="settings_network_timeout_desc">Maximum wait time when connecting to SMB, SFTP, FTP, NFS, WebDAV and HTTP(S) servers.</string>
+    <string name="settings_network_search_engine_label">Browser search engine</string>
+    <string name="settings_network_search_engine_desc">Search engine used when typing queries in the browser address bar.</string>
     <string name="settings_network_timeout_seconds_format">%1$ds</string>
     <string name="settings_network_trusted_sftp_title">Trusted SFTP Servers</string>
     <string name="settings_network_trusted_sftp_desc">Servers whose SSH host key fingerprint was verified and pinned on first connection.</string>

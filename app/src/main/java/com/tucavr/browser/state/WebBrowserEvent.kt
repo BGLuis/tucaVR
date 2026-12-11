@@ -1,12 +1,15 @@
 package com.tucavr.browser.state
 
 import com.tucavr.browser.data.BrowserBookmark
+import com.tucavr.browser.domain.BrowserSearchEngine
 
 /**
  * Events emitted by the web browser UI.
  */
 sealed interface WebBrowserEvent {
     data class OnUrlSubmitted(val url: String) : WebBrowserEvent
+
+    data class SelectSearchEngine(val engine: BrowserSearchEngine) : WebBrowserEvent
 
     data object GoBack : WebBrowserEvent
 

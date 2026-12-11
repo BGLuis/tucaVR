@@ -775,7 +775,7 @@
     <string name="webbrowser_btn_forward">Avançar</string>
     <string name="webbrowser_btn_reload">Recarregar</string>
     <string name="webbrowser_btn_home">Início</string>
-    <string name="webbrowser_hint_url">Digite uma URL...</string>
+    <string name="webbrowser_hint_url">Pesquisar ou digitar URL...</string>
     <string name="webbrowser_btn_add_bookmark">Adicionar favorito</string>
     <string name="webbrowser_btn_remove_bookmark">Remover favorito</string>
     <string name="webbrowser_btn_toggle_curved">Alternar tela curva em VR</string>
@@ -816,6 +816,9 @@
     <string name="webbrowser_media_time_format">%1$s / %2$s</string>
     <string name="webbrowser_status_media_protected">Vídeo protegido ou com DRM não pode ser aberto no player nativo. Tente Abrir no Meta Browser.</string>
     <string name="webbrowser_status_open_meta_browser_failed">Não foi possível abrir o Meta Browser neste dispositivo.</string>
+    <string name="webbrowser_btn_open_in_player_quality">Abrir no Player (%1$s)</string>
+    <string name="webbrowser_btn_switch_quality">Alternar qualidade do vídeo</string>
+    <string name="webbrowser_search_engine_label">Buscador</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Início</string>
@@ -941,6 +944,8 @@
     <string name="settings_network_desc">Tempo limite padrão de conexão para fontes remotas e servidores SFTP confiáveis.</string>
     <string name="settings_network_timeout_label">Tempo Limite de Conexão</string>
     <string name="settings_network_timeout_desc">Tempo máximo de espera ao conectar em servidores SMB, SFTP, FTP, NFS, WebDAV e HTTP(S).</string>
+    <string name="settings_network_search_engine_label">Mecanismo de busca do navegador</string>
+    <string name="settings_network_search_engine_desc">Mecanismo de busca usado ao pesquisar na barra de endereço do navegador.</string>
     <string name="settings_network_timeout_seconds_format">%1$ds</string>
     <string name="settings_network_trusted_sftp_title">Servidores SFTP Confiáveis</string>
     <string name="settings_network_trusted_sftp_desc">Servidores cuja impressão digital da chave SSH foi verificada e fixada na primeira conexão.</string>

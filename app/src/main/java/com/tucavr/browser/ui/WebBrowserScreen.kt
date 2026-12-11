@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.tucavr.R
 import com.tucavr.browser.data.BrowserBookmark
+import com.tucavr.browser.domain.BrowserAddressResolver
 import com.tucavr.browser.engine.BrowserErrorPage
 import com.tucavr.browser.engine.BrowserInputScript
 import com.tucavr.browser.engine.BrowserMediaDetector
@@ -71,10 +72,12 @@ import com.tucavr.designsystem.KeyboardBinding
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 private const val ERROR_PAGE_BASE_URL = "about:tucavr-error"
+private const val MAX_INTERCEPTED_STREAMS = 24
 
 @Composable
 fun WebBrowserScreen(
@@ -111,7 +114,7 @@ fun WebBrowserScreen(
     val latestOnPageMediaUpdated by rememberUpdatedState(onPageMediaUpdated)
     val errorPageServed = remember { AtomicBoolean(false) }
     val userStopped = remember { AtomicBoolean(false) }
-    val interceptedStreamUrl = remember { AtomicReference<String?>(null) }
+    val interceptedStreamUrls = remember { Collections.synchronizedList(ArrayList<String>()) }
     val lastMediaJson = remember { AtomicReference<String?>(null) }
     val webView = browserController?.webView
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
@@ -184,7 +187,8 @@ fun WebBrowserScreen(
 
         controller.onPageMediaStateChanged = { json ->
             lastMediaJson.set(json)
-            val parsed = BrowserMediaDetector.parseMediaStateJson(json, interceptedStreamUrl.get())
+            val snapshot = synchronized(interceptedStreamUrls) { interceptedStreamUrls.toList() }
+            val parsed = BrowserMediaDetector.parseMediaStateJson(json, snapshot)
             latestOnPageMediaUpdated?.invoke(parsed)
         }
 
@@ -195,16 +199,34 @@ fun WebBrowserScreen(
                     request: WebResourceRequest,
                 ): WebResourceResponse? {
                     val reqUrl = request.url?.toString()
-                    if (BrowserMediaDetector.isDirectMediaStreamUrl(reqUrl)) {
-                        val previous = interceptedStreamUrl.getAndSet(reqUrl)
-                        if (previous != reqUrl) {
+                    if (BrowserMediaDetector.isDirectMediaStreamUrl(reqUrl) && reqUrl != null) {
+                        val added =
+                            synchronized(interceptedStreamUrls) {
+                                if (reqUrl !in interceptedStreamUrls && interceptedStreamUrls.size < MAX_INTERCEPTED_STREAMS) {
+                                    interceptedStreamUrls.add(reqUrl)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        if (added) {
                             view.post {
                                 val rawJson = lastMediaJson.get()
+                                val snapshot = synchronized(interceptedStreamUrls) { interceptedStreamUrls.toList() }
                                 val updated =
                                     if (rawJson != null) {
-                                        BrowserMediaDetector.parseMediaStateJson(rawJson, reqUrl)
+                                        BrowserMediaDetector.parseMediaStateJson(rawJson, snapshot)
                                     } else {
-                                        DetectedPageMedia(directUrl = reqUrl)
+                                        val ranked =
+                                            BrowserMediaDetector.rankMediaSources(
+                                                domSources = emptyList(),
+                                                interceptedStreamUrls = snapshot,
+                                                hasMediaKeys = false,
+                                            )
+                                        DetectedPageMedia(
+                                            directUrl = ranked.firstOrNull()?.url,
+                                            sources = ranked,
+                                        )
                                     }
                                 latestOnPageMediaUpdated?.invoke(updated)
                             }
@@ -222,7 +244,7 @@ fun WebBrowserScreen(
                     if (!isErrorPage) {
                         errorPageServed.set(false)
                         userStopped.set(false)
-                        interceptedStreamUrl.set(null)
+                        synchronized(interceptedStreamUrls) { interceptedStreamUrls.clear() }
                         lastMediaJson.set(null)
                         latestOnPageMediaUpdated?.invoke(DetectedPageMedia())
                     }
@@ -436,18 +458,9 @@ fun WebBrowserScreen(
                                 onEvent(event)
                             }
                             is WebBrowserEvent.OnUrlSubmitted -> {
-                                val submitted = event.url.trim()
-                                val targetUrl =
-                                    if (submitted.startsWith("http://") ||
-                                        submitted.startsWith("https://") ||
-                                        submitted.startsWith("about:")
-                                    ) {
-                                        submitted
-                                    } else {
-                                        "https://$submitted"
-                                    }
-                                if (!state.isLoadingUrl(targetUrl)) {
-                                    onEvent(event)
+                                val targetUrl = BrowserAddressResolver.resolve(event.url, state.searchEngine)
+                                if (targetUrl.isNotEmpty() && !state.isLoadingUrl(targetUrl)) {
+                                    onEvent(WebBrowserEvent.OnUrlSubmitted(targetUrl))
                                     webView?.loadUrl(targetUrl)
                                 }
                             }
@@ -493,6 +506,10 @@ fun WebBrowserScreen(
                 if (state.url == "about:blank" || state.url.isBlank()) {
                     ShortcutsPanel(
                         bookmarks = state.bookmarks,
+                        searchEngine = state.searchEngine,
+                        onSelectSearchEngine = { engine ->
+                            onEvent(WebBrowserEvent.SelectSearchEngine(engine))
+                        },
                         onBookmarkClick = { bookmark ->
                             onEvent(WebBrowserEvent.OnUrlSubmitted(bookmark.url))
                             webView?.loadUrl(bookmark.url)
@@ -593,12 +610,11 @@ fun WebBrowserScreen(
                 BrowserMediaBar(
                     media = state.pageMedia,
                     onMediaCommand = { cmd -> onEvent(WebBrowserEvent.SendMediaCommand(cmd)) },
-                    onOpenInPlayer = {
-                        val directUrl = state.pageMedia.directUrl
-                        if (state.pageMedia.isPlayableInNativePlayer && directUrl != null) {
+                    onOpenInPlayer = { selectedUrl ->
+                        if (state.pageMedia.isPlayableInNativePlayer && selectedUrl != null) {
                             onEvent(WebBrowserEvent.SendMediaCommand(MediaCommand.Pause))
                             onEvent(WebBrowserEvent.OpenMediaInPlayer)
-                            onOpenMediaInPlayer?.invoke(directUrl)
+                            onOpenMediaInPlayer?.invoke(selectedUrl)
                         } else {
                             updateWebViewState(null, null, null, null, null, null, null, protectedMediaMessage)
                         }
@@ -626,8 +642,16 @@ fun WebBrowserScreen(
 private fun BrowserMediaBar(
     media: DetectedPageMedia,
     onMediaCommand: (MediaCommand) -> Unit,
-    onOpenInPlayer: () -> Unit,
+    onOpenInPlayer: (String?) -> Unit,
 ) {
+    // Default to the highest-ranked source; preserve a manual pick while it remains in media.sources.
+    var manualSelectedUrl by remember { mutableStateOf<String?>(null) }
+    val activeSource =
+        media.sources.firstOrNull { it.url == manualSelectedUrl }
+            ?: media.sources.firstOrNull()
+    val targetUrl = activeSource?.url ?: media.directUrl
+    val activeLabel = activeSource?.label
+
     Surface(
         color = BrowserColors.surface,
         modifier = Modifier.fillMaxWidth(),
@@ -695,8 +719,26 @@ private fun BrowserMediaBar(
 
             Spacer(modifier = Modifier.weight(1f))
 
+            if (media.isPlayableInNativePlayer && media.sources.size > 1) {
+                val currentIdx = media.sources.indexOfFirst { it.url == targetUrl }.coerceAtLeast(0)
+                val chipLabel = activeLabel ?: stringResource(R.string.webbrowser_btn_switch_quality)
+                Button(
+                    onClick = {
+                        val nextIdx = (currentIdx + 1) % media.sources.size
+                        manualSelectedUrl = media.sources[nextIdx].url
+                    },
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = BrowserColors.surfaceAlt,
+                            contentColor = BrowserColors.text,
+                        ),
+                ) {
+                    Text(text = chipLabel)
+                }
+            }
+
             Button(
-                onClick = onOpenInPlayer,
+                onClick = { onOpenInPlayer(targetUrl) },
                 colors =
                     ButtonDefaults.buttonColors(
                         containerColor = if (media.isPlayableInNativePlayer) BrowserColors.accent else BrowserColors.surfaceAlt,
@@ -708,7 +750,13 @@ private fun BrowserMediaBar(
                     contentDescription = null,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = stringResource(R.string.webbrowser_btn_open_in_player))
+                val buttonText =
+                    if (media.isPlayableInNativePlayer && activeLabel != null && media.sources.size <= 1) {
+                        stringResource(R.string.webbrowser_btn_open_in_player_quality, activeLabel)
+                    } else {
+                        stringResource(R.string.webbrowser_btn_open_in_player)
+                    }
+                Text(text = buttonText)
             }
         }
     }

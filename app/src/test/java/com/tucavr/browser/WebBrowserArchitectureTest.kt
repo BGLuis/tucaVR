@@ -4,6 +4,7 @@ import com.tucavr.browser.controller.BrowserMediaController
 import com.tucavr.browser.data.BrowserBookmark
 import com.tucavr.browser.data.BrowserBookmarkDao
 import com.tucavr.browser.domain.BrowserBookmarkManager
+import com.tucavr.browser.domain.BrowserSearchEngine
 import com.tucavr.browser.engine.DetectedPageMedia
 import com.tucavr.browser.state.MediaCommand
 import com.tucavr.browser.state.WebBrowserEvent
@@ -249,5 +250,20 @@ class WebBrowserArchitectureTest {
             assertFalse(viewModel.uiState.value.pageMedia.hasVideo)
             assertNull(viewModel.uiState.value.pageMedia.directUrl)
             job.cancel()
+        }
+
+    @Test
+    fun `non-URL submission uses active configurable search engine`() =
+        runTest {
+            val viewModel = WebBrowserViewModel(BrowserMediaController(), bookmarkManager)
+
+            viewModel.handleEvent(WebBrowserEvent.OnUrlSubmitted("vr cinema 3d"))
+            assertEquals("https://www.google.com/search?q=vr%20cinema%203d", viewModel.uiState.value.url)
+
+            viewModel.handleEvent(WebBrowserEvent.SelectSearchEngine(BrowserSearchEngine.DUCKDUCKGO))
+            assertEquals(BrowserSearchEngine.DUCKDUCKGO, viewModel.uiState.value.searchEngine)
+
+            viewModel.handleEvent(WebBrowserEvent.OnUrlSubmitted("openxr quest 3"))
+            assertEquals("https://duckduckgo.com/?q=openxr%20quest%203", viewModel.uiState.value.url)
         }
 }

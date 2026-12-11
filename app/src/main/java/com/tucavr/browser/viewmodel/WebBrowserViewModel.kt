@@ -4,7 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tucavr.browser.controller.BrowserMediaController
 import com.tucavr.browser.data.BrowserBookmark
+import com.tucavr.browser.domain.BrowserAddressResolver
 import com.tucavr.browser.domain.BrowserBookmarkManager
+import com.tucavr.browser.domain.BrowserSearchEngine
+import com.tucavr.browser.domain.BrowserSearchEngineStore
 import com.tucavr.browser.engine.DetectedPageMedia
 import com.tucavr.browser.state.MediaCommand
 import com.tucavr.browser.state.WebBrowserEvent
@@ -25,14 +28,30 @@ import kotlinx.coroutines.launch
 class WebBrowserViewModel(
     private val mediaController: BrowserMediaController,
     private val bookmarkManager: BrowserBookmarkManager,
+    private val searchEngineStore: BrowserSearchEngineStore? = null,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(WebBrowserUiState())
+    private val _uiState =
+        MutableStateFlow(
+            WebBrowserUiState(
+                searchEngine = searchEngineStore?.getSearchEngine() ?: BrowserSearchEngine.DEFAULT,
+            ),
+        )
     val uiState: StateFlow<WebBrowserUiState> = _uiState.asStateFlow()
 
     val mediaCommands: SharedFlow<MediaCommand> = mediaController.commands
 
     init {
         observeBookmarks()
+        observeSearchEngine()
+    }
+
+    private fun observeSearchEngine() {
+        val store = searchEngineStore ?: return
+        viewModelScope.launch {
+            store.searchEngine.collectLatest { engine ->
+                _uiState.update { current -> current.copy(searchEngine = engine) }
+            }
+        }
     }
 
     private fun observeBookmarks() {
@@ -53,15 +72,21 @@ class WebBrowserViewModel(
         VRLog.i("[WEB-Browser] Handling event: $event")
         when (event) {
             is WebBrowserEvent.OnUrlSubmitted -> {
-                val formattedUrl = bookmarkManager.normalizeUrl(event.url)
-                _uiState.update { current ->
-                    current.copy(
-                        url = formattedUrl,
-                        errorMessage = null,
-                        isBookmarked = checkIfBookmarked(formattedUrl, current.bookmarks),
-                        pageMedia = DetectedPageMedia(),
-                    )
+                val resolvedUrl = BrowserAddressResolver.resolve(event.url, _uiState.value.searchEngine)
+                if (resolvedUrl.isNotEmpty()) {
+                    _uiState.update { current ->
+                        current.copy(
+                            url = resolvedUrl,
+                            errorMessage = null,
+                            isBookmarked = checkIfBookmarked(resolvedUrl, current.bookmarks),
+                            pageMedia = DetectedPageMedia(),
+                        )
+                    }
                 }
+            }
+            is WebBrowserEvent.SelectSearchEngine -> {
+                searchEngineStore?.setSearchEngine(event.engine)
+                _uiState.update { current -> current.copy(searchEngine = event.engine) }
             }
             is WebBrowserEvent.GoBack -> { /* Handled by WebView */ }
             is WebBrowserEvent.GoForward -> { /* Handled by WebView */ }
