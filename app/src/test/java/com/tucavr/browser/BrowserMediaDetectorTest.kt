@@ -158,4 +158,22 @@ class BrowserMediaDetectorTest {
         assertTrue(script.contains("video,audio"))
         assertTrue(script.contains("m.pause()"))
     }
+
+    @Test
+    fun `observerScript reads DelightVR quality attribute and ranks 4K 2048P stream as 4K`() {
+        val observer = BrowserMediaScript.observerScript("__tucaMedia")
+        assertTrue(observer.contains("getAttribute('quality')"))
+
+        val json =
+            """{"hasVideo":true,"src":"https://cdn.site.test/clip/720P.mp4",""" +
+                """"sources":[""" +
+                """{"url":"https://cdn.site.test/clip/720P.mp4","label":"720P"},""" +
+                """{"url":"https://cdn.site.test/clip/1440P.mp4","label":"1440P"},""" +
+                """{"url":"https://cdn.site.test/clip/2048P.mp4","label":"4K"}""" +
+                """],"hasMediaKeys":false,"paused":false,"muted":false,"currentTime":0.0,"duration":120.0}"""
+        val media = BrowserMediaDetector.parseMediaStateJson(json, interceptedStreamUrls = emptyList())
+
+        assertEquals("https://cdn.site.test/clip/2048P.mp4", media.directUrl)
+        assertEquals(listOf("4K", "1440p", "720p"), media.sources.map { it.label })
+    }
 }

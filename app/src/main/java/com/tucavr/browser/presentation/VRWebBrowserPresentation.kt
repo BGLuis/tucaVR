@@ -167,6 +167,7 @@ class VRWebBrowserPresentation(
     fun resumeFromPlayback() {
         VRLog.d("[WEB-Browser] Resuming suspended browser page")
         browserController.webView.onResume()
+        browserController.webView.evaluateJavascript(BrowserMediaScript.pauseAllScript(), null)
         browserController.webView.invalidate()
         window?.decorView?.let { decor ->
             decor.invalidate()

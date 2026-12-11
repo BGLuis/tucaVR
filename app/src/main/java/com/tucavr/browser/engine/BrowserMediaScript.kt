@@ -86,10 +86,10 @@ object BrowserMediaScript {
             if (!v) return list;
             var labelFor = function(el) {
               if (!el || !el.getAttribute) return '';
-              return el.getAttribute('label') || el.getAttribute('data-quality') ||
-                el.getAttribute('data-res') || el.getAttribute('res') ||
-                el.getAttribute('size') || el.getAttribute('data-label') ||
-                el.getAttribute('title') || '';
+              return el.getAttribute('label') || el.getAttribute('quality') ||
+                el.getAttribute('data-quality') || el.getAttribute('data-res') ||
+                el.getAttribute('res') || el.getAttribute('size') ||
+                el.getAttribute('data-label') || el.getAttribute('title') || '';
             };
             var nodes = v.querySelectorAll('source');
             for (var i = 0; i < nodes.length; i++) {
