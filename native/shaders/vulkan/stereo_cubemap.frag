@@ -20,6 +20,7 @@ layout(location = 8) in vec3 vWorldDirection;
 layout(location = 9) flat in int vIsHdr;
 layout(location = 10) flat in vec2 vTexelSize;
 layout(location = 11) flat in float vColorTemperature;
+layout(location = 12) flat in vec4 vVideoCrop;
 
 layout(location = 0) out vec4 outColor;
 
@@ -137,6 +138,7 @@ vec4 GetFaceRectAndRotation(int face, int cbLayout, out int rotation) {
 }
 
 void main() {
+    videoCrop = vVideoCrop;
     int eye = vEye;
     if (vSwapEyes != 0) {
         eye = 1 - eye;
@@ -174,9 +176,10 @@ void main() {
         // OU: olho esquerdo = metade superior (0.0..0.5), olho direito = metade inferior (0.5..1.0)
         texUV.y = texUV.y * 0.5 + float(eye) * 0.5;
     }
+    texUV = CropVideoUv(texUV);
 
     vec3 color = (vSharpness <= 0.01 || vTexelSize.x <= 0.0 || vTexelSize.y <= 0.0)
-        ? texture(videoTexture, texUV).rgb
+        ? SampleVideoTexel(texUV)
         : ApplySGSR1(texUV, vSharpness, vTexelSize);
     if (vIsHdr != 0) {
         color = TonemapHdrToSdr(color, vIsHdr, vHdrLuminance);

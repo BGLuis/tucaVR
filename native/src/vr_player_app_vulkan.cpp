@@ -41,6 +41,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +64,7 @@
 #include "frame_time_histogram.h"
 #include "hand_tracking.h"
 #include "polar_mode.h"
+#include "stereo_layout_bits.h"
 #include "screen_mode.h"
 #include "vr_player_feedback_overlay.h"
 #include "debug_stats.h"
@@ -215,7 +217,7 @@ static inline std::string get_current_session_id_vk_app() {
 
 // Bridge Rust: fornece o AHardwareBuffer do frame de video atual e controle de 3D mode.
 extern "C" {
-    extern AHardwareBuffer* get_current_video_frame();
+    extern AHardwareBuffer* get_current_video_frame_with_crop(uint64_t* crop);
     extern void get_video_progress(float* current, float* total);
     extern uint32_t get_3d_mode();
     extern uint32_t get_swap_eyes();
@@ -811,8 +813,17 @@ struct VideoFrame {
     uint64_t lastUsedFrame = 0;
 };
 
+// Writes a crop into a push constant's `videoCrop` (vec4: offset u, v, scale u, v).
+static void CopyVideoCrop(const vrplayer::VideoCropUv& crop, float (&out)[4]) {
+    out[0] = crop.offsetU;
+    out[1] = crop.offsetV;
+    out[2] = crop.scaleU;
+    out[3] = crop.scaleV;
+}
+
 // Push constants of video_layer.vert/frag.
 struct VideoLayerPushConstants {
+    float videoCrop[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     float uvOffset[2];
     float uvScale[2];
     float sharpness;
@@ -822,6 +833,7 @@ struct VideoLayerPushConstants {
     float colorTemperature;
     float hdrLuminance;
 };
+static_assert(offsetof(VideoLayerPushConstants, uvOffset) == 16, "must match video_layer.vert/frag");
 
 // Everything the conversion into the layer swapchains depends on: when it changes, the layers must be redrawn.
 struct VideoLayerConversionKey {
@@ -1515,6 +1527,9 @@ struct AppState {
     ScreenMode lastAspectScreenMode = ScreenMode::Flat2D;
     uint64_t lastAspectSarPacked = 0;
     vrplayer::SampleAspectRatio videoSar;
+    // Visible area of the active frame; videoWidth/videoHeight are its size, not the buffer's (#176).
+    vrplayer::VideoCropRect videoCrop;
+    vrplayer::VideoCropUv videoCropUv;
     vrplayer::ScreenAspect screenAspect;
     bool userCustomScreenScale = false;
     // Width of the user-chosen 16:9 bounding box; screenScaleX/Y are the content fitted inside it.
@@ -1682,6 +1697,8 @@ struct QuadPushConstants {
 
 struct VideoPushConstants {
     Mat4  mvp;
+    // Visible area of the decoded frame: UV offset (u, v) and scale (u, v), see vrplayer::ComputeVideoCropUv.
+    float videoCrop[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     float sharpness;
     float hdrLuminance;
     // T-HDR: 1 se o video atual e HDR (PQ/HLG) — o fragment shader aplica
@@ -1706,14 +1723,12 @@ struct UiPushConstants {
 // Estagio 5: push constant para estereo/esfera (MVP + parametros de olho + upscaling + cubemap/EAC)
 struct StereoPushConstants {
     Mat4  mvp;
-    int   eyeIndex;
-    int   swapEyes;
-    int   stereoLayout;
+    // Same as VideoPushConstants::videoCrop. Photos keep the whole texture.
+    float videoCrop[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    int   layoutBits; // EncodeStereoLayoutBits
     int   polar180;
     float sharpness;
     float hdrLuminance;
-    int   cubemapLayout;
-    int   projectionType;
     // T-HDR: mesmo significado de VideoPushConstants::isHdr, ver stereo.frag/
     // stereo_cubemap.frag. Sempre 0 no pipeline de foto (photoPipelineLayout,
     // ver ponto de uso) — nao existe decode HDR de foto estatica.
@@ -1727,6 +1742,11 @@ struct StereoPushConstants {
     float colorTemperature;
 };
 static_assert(sizeof(StereoPushConstants) == 128, "StereoPushConstants must be 128 bytes");
+// The vec4 sits at a 16-byte offset in the shaders' push constant block; the C++ struct has no implicit padding.
+static_assert(offsetof(StereoPushConstants, videoCrop) == 64 && offsetof(StereoPushConstants, layoutBits) == 80,
+              "StereoPushConstants must match stereo.vert and stereo_cubemap.vert");
+static_assert(offsetof(VideoPushConstants, videoCrop) == 64 && offsetof(VideoPushConstants, sharpness) == 80,
+              "VideoPushConstants must match video.vert");
 
 struct BeamPushConstants {
     Mat4  mvp;
@@ -4232,8 +4252,8 @@ static bool PrepareVideoLayerChains(
     VideoLayerState& layer = state.videoLayer;
     if (!layer.available) return false;
 
-    const vrplayer::VideoLayerExtent full =
-        vrplayer::ComputeVideoLayerExtent(frame.width, frame.height, layout, layer.maxWidth, layer.maxHeight);
+    const vrplayer::VideoLayerExtent full = vrplayer::ComputeVideoLayerExtent(
+        state.videoCrop.Width(), state.videoCrop.Height(), layout, layer.maxWidth, layer.maxHeight);
     vrplayer::VideoLayerExtent extent = full;
     if (!vrplayer::IsEquirectVideoLayerMode(state.screenMode)) {
         // The screen as shown now, the same size the quad/cylinder layer is submitted with: the user can resize it and
@@ -4241,8 +4261,8 @@ static bool PrepareVideoLayerChains(
         const float distance = std::fabs(state.screenPosition.z) > 0.1f ? std::fabs(state.screenPosition.z) : 2.4f;
         const float screenW = state.screenScaleX > 0.1f ? state.screenScaleX : vrplayer::kDefaultBaseScreenWidth;
         const float screenH = state.screenScaleY > 0.1f ? state.screenScaleY : vrplayer::kDefaultBaseScreenHeight;
-        extent = vrplayer::ComputeFlatVideoLayerExtent(frame.width, frame.height, layout, layer.maxWidth,
-                                                       layer.maxHeight, screenW, screenH, distance,
+        extent = vrplayer::ComputeFlatVideoLayerExtent(state.videoCrop.Width(), state.videoCrop.Height(), layout,
+                                                       layer.maxWidth, layer.maxHeight, screenW, screenH, distance,
                                                        VideoContentAspect(state));
     }
     if (extent.width == 0 || extent.height == 0) return false;
@@ -4363,8 +4383,9 @@ static bool UpdateVideoLayerImages(AppState& state, const VideoFrame& frame, vrp
         // The mono view forces the left half to both eyes; GetStereoParams already folds that in.
         const StereoParams eyeParams = GetStereoParams(state.screenMode, static_cast<int>(i));
         const vrplayer::VideoLayerCrop crop =
-            vrplayer::ComputeEyeCrop(layout, eyeParams.eyeIndex, eyeParams.swapEyes != 0);
+            vrplayer::ComputeEyeCrop(layout, eyeParams.eyeIndex, eyeParams.swapEyes != 0, state.videoCropUv);
         VideoLayerPushConstants pc{};
+        CopyVideoCrop(state.videoCropUv, pc.videoCrop);
         pc.uvOffset[0] = crop.offsetU;
         pc.uvOffset[1] = crop.offsetV;
         pc.uvScale[0] = crop.scaleU;
@@ -8577,8 +8598,10 @@ static void DrawEnvironmentIfLoaded(
 // relatorio original).
 
 struct AmbientDownsamplePushConstants {
-    float blend;
+    float videoCrop[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    float blend = 0.0f;
 };
+static_assert(offsetof(AmbientDownsamplePushConstants, blend) == 16, "must match ambient_downsample.frag");
 
 struct AmbientHaloPushConstants {
     Mat4 mvp;
@@ -9016,7 +9039,9 @@ static void RecordAmbientDownsample(AppState& state, VkCommandBuffer cmd) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.ambientDownsamplePipelineLayout,
         0, static_cast<uint32_t>(sets.size()), sets.data(), 0, nullptr);
 
-    AmbientDownsamplePushConstants pc{blend};
+    AmbientDownsamplePushConstants pc{};
+    CopyVideoCrop(state.videoCropUv, pc.videoCrop);
+    pc.blend = blend;
     vkCmdPushConstants(cmd, state.ambientDownsamplePipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -9376,8 +9401,6 @@ VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
     VideoFrame frame{};
     frame.width = hwbDesc.width;
     frame.height = hwbDesc.height;
-    state.videoWidth = hwbDesc.width;
-    state.videoHeight = hwbDesc.height;
     VkResult createResult =
         vkCreateImage(state.vkDevice, &imageCreateInfo, nullptr, &frame.image);
     if (createResult != VK_SUCCESS) {
@@ -9574,11 +9597,13 @@ void RecordVideoFlat(
 
     VideoPushConstants pc{};
     pc.mvp = mvp;
+    CopyVideoCrop(state.videoCropUv, pc.videoCrop);
     pc.sharpness = state.upscalingSharpness;
     pc.hdrLuminance = get_hdr_luminance();
     pc.isHdr = state.isHdr;
-    float vw = (state.videoWidth > 0) ? static_cast<float>(state.videoWidth) : 1920.0f;
-    float vh = (state.videoHeight > 0) ? static_cast<float>(state.videoHeight) : 1080.0f;
+    // Texel size of the whole buffer: the shader offsets its taps in texture UV, which spans the padding too.
+    float vw = (videoFrame->width > 0) ? static_cast<float>(videoFrame->width) : 1920.0f;
+    float vh = (videoFrame->height > 0) ? static_cast<float>(videoFrame->height) : 1080.0f;
     pc.texelWidth = 1.0f / vw;
     pc.texelHeight = 1.0f / vh;
     const int rawChromaMode = static_cast<int>(get_chroma_key_enabled());
@@ -9748,17 +9773,17 @@ void RecordStereoFrame(
 
     StereoPushConstants spc{};
     spc.mvp            = sphereMode ? sphereMvp : mvp;
-    spc.eyeIndex       = sp.eyeIndex;
-    spc.swapEyes       = sp.swapEyes;
-    spc.stereoLayout   = sp.stereoLayout;
+    CopyVideoCrop(state.videoCropUv, spc.videoCrop);
+    spc.layoutBits     = EncodeStereoLayoutBits(sp.eyeIndex, sp.swapEyes, sp.stereoLayout, sp.cubemapLayout,
+                                                sp.projectionType);
     spc.polar180       = sp.polar180;
     spc.sharpness      = state.upscalingSharpness;
     spc.hdrLuminance   = get_hdr_luminance();
-    spc.cubemapLayout  = sp.cubemapLayout;
-    spc.projectionType = sp.projectionType;
     spc.isHdr          = state.isHdr;
-    float vw = (state.videoWidth > 0) ? static_cast<float>(state.videoWidth) : 3840.0f;
-    float vh = (state.videoHeight > 0) ? static_cast<float>(state.videoHeight) : 1920.0f;
+    // Texel size of the whole buffer, as in RecordVideoFlat.
+    const VideoFrame* frame = state.activeVideoFrame;
+    float vw = (frame != nullptr && frame->width > 0) ? static_cast<float>(frame->width) : 3840.0f;
+    float vh = (frame != nullptr && frame->height > 0) ? static_cast<float>(frame->height) : 1920.0f;
     spc.texelWidth     = 1.0f / vw;
     spc.texelHeight    = 1.0f / vh;
     const int rawChromaMode = static_cast<int>(get_chroma_key_enabled());
@@ -9873,14 +9898,11 @@ void RecordPhotoFrame(
 
     StereoPushConstants spc{};
     spc.mvp          = mvp;
-    spc.eyeIndex     = sp.eyeIndex;
-    spc.swapEyes       = sp.swapEyes;
-    spc.stereoLayout   = sp.stereoLayout;
+    spc.layoutBits     = EncodeStereoLayoutBits(sp.eyeIndex, sp.swapEyes, sp.stereoLayout, sp.cubemapLayout,
+                                                sp.projectionType);
     spc.polar180       = sp.polar180;
     spc.sharpness      = 0.0f;
     spc.hdrLuminance   = 1.0f;
-    spc.cubemapLayout  = sp.cubemapLayout;
-    spc.projectionType = sp.projectionType;
     // Sem decode HDR de foto estatica — sempre SDR.
     spc.isHdr          = 0;
     spc.texelWidth     = 1.0f / static_cast<float>(state.photoTexWidth);
@@ -10007,6 +10029,23 @@ void ApplyDynamicAspectRatio(AppState& state) {
          state.screenScaleX, state.screenScaleY, state.defaultScreenScaleX, state.defaultScreenScaleY);
 }
 
+// Takes the active frame's visible area from the bridge's packed crop. Logged on change only: it changes with the
+// decoder's output format, not per frame.
+static void ApplyVideoCrop(AppState& state, const VideoFrame& frame, uint64_t packedCrop) {
+    const vrplayer::VideoCropRect crop = vrplayer::UnpackVideoCrop(packedCrop, frame.width, frame.height);
+    const vrplayer::VideoCropUv uv = vrplayer::ComputeVideoCropUv(crop, frame.width, frame.height);
+    if (crop != state.videoCrop || uv != state.videoCropUv) {
+        LOGI("Video crop: buffer %ux%u visible %ux%u at (%u,%u) -> push constant videoCrop offset=(%.5f,%.5f) "
+             "scale=(%.5f,%.5f)",
+             frame.width, frame.height, crop.Width(), crop.Height(), crop.left, crop.top, uv.offsetU, uv.offsetV,
+             uv.scaleU, uv.scaleV);
+    }
+    state.videoCrop = crop;
+    state.videoCropUv = uv;
+    state.videoWidth = crop.Width();
+    state.videoHeight = crop.Height();
+}
+
 // Estagio 3: atualiza o frame de video ativo a partir do bridge Rust.
 // Chamado uma vez por loop de frame, antes de RenderFrame.
 // Equivale ao bloco vr_player_app.cpp:1354-1400 (m_eglImageCache).
@@ -10029,6 +10068,8 @@ void UpdateVideoFrame(AppState& state) {
         ClearVideoImageCache(state);
         state.lastAspectVideoWidth = 0;
         state.lastAspectVideoHeight = 0;
+        state.videoCrop = {};
+        state.videoCropUv = {};
         if (newSessionRequested) {
             state.hasActiveMedia = true;
             state.mediaStoppedExplicitly = false;
@@ -10064,7 +10105,8 @@ void UpdateVideoFrame(AppState& state) {
         ApplyDynamicAspectRatio(state);
     }
 
-    AHardwareBuffer* buffer = get_current_video_frame();
+    uint64_t packedCrop = 0;
+    AHardwareBuffer* buffer = get_current_video_frame_with_crop(&packedCrop);
     if (state.mediaStoppedExplicitly) {
         if (buffer == nullptr) {
             state.mediaStoppedExplicitly = false;
@@ -10132,10 +10174,8 @@ void UpdateVideoFrame(AppState& state) {
     if (state.activeVideoFrame == nullptr) {
         LOGE("Video: GetOrImportVideoFrame falhou para o buffer %p — frame sera ignorado (fallback quad solido)", (void*)buffer);
     } else {
-        // Content aspect ratio comes from the AHardwareBuffer dimensions plus the stream's sample
-        // aspect ratio. Container crop rectangles are not applied yet: Issue #176.
-        state.videoWidth = state.activeVideoFrame->width;
-        state.videoHeight = state.activeVideoFrame->height;
+        // The content aspect ratio is the visible area's, times the stream's sample aspect ratio.
+        ApplyVideoCrop(state, *state.activeVideoFrame, packedCrop);
         ApplyDynamicAspectRatio(state);
     }
 }
@@ -10931,7 +10971,7 @@ void RenderFrame(AppState& state) {
         directInputs.equirectSupported = state.supportsEquirect2;
         directInputs.contentFitsLayer =
             directInputs.hasVideoFrame &&
-            vrplayer::FitsVideoLayerWithoutDownscale(state.activeVideoFrame->width, state.activeVideoFrame->height,
+            vrplayer::FitsVideoLayerWithoutDownscale(state.videoCrop.Width(), state.videoCrop.Height(),
                                                      videoLayerLayout, state.videoLayer.maxWidth, state.videoLayer.maxHeight);
         directInputs.swapchainsReady =
             vrplayer::IsVideoLayerCandidate(directInputs) &&

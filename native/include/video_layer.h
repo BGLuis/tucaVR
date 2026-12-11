@@ -2,6 +2,7 @@
 
 #include "screen_layout.h"
 #include "screen_mode.h"
+#include "video_crop.h"
 
 #include <algorithm>
 #include <cmath>
@@ -227,8 +228,10 @@ struct VideoLayerCrop {
     float scaleV = 1.0f;
 };
 
-// `eyeIndex` 0 is the left eye. `swapEyes` exchanges which half each eye receives.
-inline VideoLayerCrop ComputeEyeCrop(VideoLayerLayout layout, int eyeIndex, bool swapEyes) {
+// `eyeIndex` 0 is the left eye. `swapEyes` exchanges which half each eye receives. The halves are split inside the
+// frame's visible area `frameCrop`, so decoder padding never shifts the boundary between the eyes.
+inline VideoLayerCrop ComputeEyeCrop(VideoLayerLayout layout, int eyeIndex, bool swapEyes,
+                                     const VideoCropUv &frameCrop = {}) {
     const int half = (swapEyes ? 1 - eyeIndex : eyeIndex) != 0 ? 1 : 0;
     VideoLayerCrop crop;
     if (layout == VideoLayerLayout::SideBySide) {
@@ -238,6 +241,10 @@ inline VideoLayerCrop ComputeEyeCrop(VideoLayerLayout layout, int eyeIndex, bool
         crop.scaleV = 0.5f;
         crop.offsetV = 0.5f * static_cast<float>(half);
     }
+    crop.offsetU = frameCrop.offsetU + crop.offsetU * frameCrop.scaleU;
+    crop.offsetV = frameCrop.offsetV + crop.offsetV * frameCrop.scaleV;
+    crop.scaleU *= frameCrop.scaleU;
+    crop.scaleV *= frameCrop.scaleV;
     return crop;
 }
 

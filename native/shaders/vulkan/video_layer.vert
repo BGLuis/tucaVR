@@ -4,6 +4,7 @@
 // vertex buffer. Texture row 0 is the top of the swapchain image, so the video is written upright.
 
 layout(push_constant) uniform PushConstants {
+    vec4  videoCrop;        // visible area of the decoded frame: UV offset (xy) and scale (zw), bounds every tap
     vec2  uvOffset;         // top-left of the eye's crop in the decoded frame
     vec2  uvScale;          // size of the crop relative to the decoded frame
     float sharpness;        // 0.0 = direct sampling, > 0.0 = SGSR1 strength
