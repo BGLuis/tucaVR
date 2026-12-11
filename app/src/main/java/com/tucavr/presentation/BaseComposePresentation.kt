@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -104,6 +105,7 @@ abstract class BaseComposePresentation(
                     CompositionLocalProvider(
                         LocalContext provides localized,
                         LocalConfiguration provides configuration,
+                        LocalResources provides localized.resources,
                     ) {
                         PresentationContent()
                     }
