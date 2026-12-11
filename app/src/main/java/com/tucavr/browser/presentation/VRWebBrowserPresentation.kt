@@ -16,6 +16,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import com.tucavr.VRActivity
 import com.tucavr.browser.controller.BrowserMediaController
 import com.tucavr.browser.domain.BrowserBookmarkManager
+import com.tucavr.browser.engine.BrowserMediaScript
 import com.tucavr.browser.engine.BrowserScroll
 import com.tucavr.browser.engine.VRBrowserController
 import com.tucavr.browser.state.WebBrowserEvent
@@ -66,7 +67,12 @@ class VRWebBrowserPresentation(
         val bookmarkDao = db.browserBookmarkDao()
         val bookmarkManager = BrowserBookmarkManager(bookmarkDao)
         val mediaController = BrowserMediaController()
-        val factory = WebBrowserViewModelFactory(mediaController, bookmarkManager)
+        val factory =
+            WebBrowserViewModelFactory(
+                mediaController = mediaController,
+                bookmarkManager = bookmarkManager,
+                searchEngineStore = activity?.browserSearchEngineStore,
+            )
         return ViewModelProvider(this, factory)[WebBrowserViewModel::class.java]
     }
 
@@ -82,6 +88,10 @@ class VRWebBrowserPresentation(
             state = state,
             mediaCommands = viewModel.mediaCommands,
             browserController = browserController,
+            canOpenInMetaBrowser = activity?.canOpenInMetaBrowser() ?: false,
+            onOpenInMetaBrowser = { url -> activity?.openUrlInMetaBrowser(url) ?: false },
+            onOpenMediaInPlayer = { mediaUrl -> activity?.playBrowserMedia(mediaUrl) },
+            onPageMediaUpdated = { media -> viewModel.updatePageMedia(media) },
             onShowNativeKeyboard = { binding -> activity?.showNativeKeyboardFor(binding) },
             onHideNativeKeyboard = { activity?.hideNativeKeyboard() },
             onCloseBrowser = { activity?.closeBrowserSession() },
@@ -135,8 +145,34 @@ class VRWebBrowserPresentation(
 
     fun navigateToHome() {
         VRLog.d("[WEB-Browser] Navigating to home")
+        browserController.webView.onResume()
         viewModel.handleEvent(WebBrowserEvent.GoHome)
         browserController.loadUrl("about:blank")
+    }
+
+    /**
+     * Pauses page media and WebView timers while preserving the current URL, DOM state, and
+     * navigation history so exiting the native player returns to the exact page the user was on.
+     */
+    fun suspendForPlayback() {
+        VRLog.d("[WEB-Browser] Suspending browser page for native playback")
+        browserController.webView.evaluateJavascript(BrowserMediaScript.pauseAllScript(), null)
+        browserController.webView.onPause()
+    }
+
+    /**
+     * Resumes a suspended browser page and triggers a frame redraw so the native VR surface
+     * immediately receives an updated buffer when the browser panel becomes active again.
+     */
+    fun resumeFromPlayback() {
+        VRLog.d("[WEB-Browser] Resuming suspended browser page")
+        browserController.webView.onResume()
+        browserController.webView.evaluateJavascript(BrowserMediaScript.pauseAllScript(), null)
+        browserController.webView.invalidate()
+        window?.decorView?.let { decor ->
+            decor.invalidate()
+            decor.postInvalidateOnAnimation()
+        }
     }
 
     override fun dismiss() {

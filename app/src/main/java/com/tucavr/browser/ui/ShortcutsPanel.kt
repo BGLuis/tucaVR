@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tucavr.R
 import com.tucavr.browser.data.BrowserBookmark
+import com.tucavr.browser.domain.BrowserSearchEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URI
@@ -65,6 +68,8 @@ private val faviconCache = ConcurrentHashMap<String, ImageBitmap>()
 @Composable
 fun ShortcutsPanel(
     bookmarks: List<BrowserBookmark>,
+    searchEngine: BrowserSearchEngine = BrowserSearchEngine.DEFAULT,
+    onSelectSearchEngine: (BrowserSearchEngine) -> Unit = {},
     onBookmarkClick: (BrowserBookmark) -> Unit,
     onAddBookmarkClick: () -> Unit,
     onEditBookmarkClick: (BrowserBookmark) -> Unit,
@@ -77,13 +82,50 @@ fun ShortcutsPanel(
                 .background(BrowserColors.background)
                 .padding(24.dp),
     ) {
-        Text(
-            text = stringResource(R.string.webbrowser_title_shortcuts),
-            style = MaterialTheme.typography.headlineMedium,
-            color = BrowserColors.text,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 16.dp),
-        )
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.webbrowser_title_shortcuts),
+                style = MaterialTheme.typography.headlineMedium,
+                color = BrowserColors.text,
+                fontWeight = FontWeight.Bold,
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.webbrowser_search_engine_label),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BrowserColors.textSecondary,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+                BrowserSearchEngine.entries.forEach { engine ->
+                    val isSelected = engine == searchEngine
+                    Button(
+                        onClick = { onSelectSearchEngine(engine) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) BrowserColors.accent else BrowserColors.surface,
+                                contentColor = if (isSelected) BrowserColors.text else BrowserColors.textSecondary,
+                            ),
+                    ) {
+                        Text(
+                            text = engine.displayName,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
 
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 240.dp),

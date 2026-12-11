@@ -153,6 +153,9 @@ class VRActivity : NativeActivity() {
     val lutStore: LutStore by lazy { LutStore(this) }
     val languageStore: LanguagePreferenceStore by lazy { LanguagePreferenceStore(this) }
     val networkPreferenceStore: NetworkPreferenceStore by lazy { NetworkPreferenceStore(this) }
+    val browserSearchEngineStore: com.tucavr.browser.domain.BrowserSearchEngineStore by lazy {
+        com.tucavr.browser.domain.BrowserSearchEngineStore(this)
+    }
 
     fun applySavedScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
         val t = screenTransformStore.get(environmentId)
@@ -931,7 +934,12 @@ class VRActivity : NativeActivity() {
         nativeKeyboardProxy.postDelayed({
             nativeKeyboardProxy.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            val shown = imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            VRLog.d(
+                "showNativeKeyboardFor: shown=$shown " +
+                    "proxyDisplay=${nativeKeyboardProxy.display?.displayId} " +
+                    "hasFocus=${nativeKeyboardProxy.hasFocus()}",
+            )
         }, 300L)
     }
 
@@ -1395,7 +1403,11 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.browserVirtualDisplay?.display?.let { display ->
-                    val controller = VRBrowserController(activity, width, height, dpi)
+                    // Isolate WebView onto the VirtualDisplay's own DisplayContext so Chromium
+                    // never mutates VRActivity's displayId (which would break InputMethodManager
+                    // for nativeKeyboardProxy on display 0 with b/117267690).
+                    val browserContext = activity.createDisplayContext(display)
+                    val controller = VRBrowserController(browserContext, width, height, dpi)
                     activity.browserController = controller
                     activity.browserPresentation =
                         VRWebBrowserPresentation(
@@ -1694,6 +1706,11 @@ class VRActivity : NativeActivity() {
     // controls are hidden, so the queue only gets there by advancing on its own (#298).
     private var queueDrivenStart = false
 
+    // Set while playback is launched from the in-app browser (#115) so startSession preserves the
+    // suspended browser page and stopPlayback returns directly to it instead of Home.
+    private var browserDrivenStart = false
+    private var returnToBrowserOnPlaybackExit = false
+
     private fun startSession(source: PlaybackSource) {
         val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         currentSessionId = sessionId
@@ -1705,8 +1722,11 @@ class VRActivity : NativeActivity() {
         ambientAudioManager.setDucked(true)
         // The browser and Full Stats would otherwise stay up over the video. A playlist advancing
         // on its own leaves them alone: the user is reading the page or watching the stats (#298).
-        if (!queueDrivenStart) {
+        if (!queueDrivenStart && !browserDrivenStart) {
+            returnToBrowserOnPlaybackExit = false
             closeBrowserSession()
+            runOnUiThread { dismissFullStats() }
+        } else if (browserDrivenStart) {
             runOnUiThread { dismissFullStats() }
         }
         // T7.6: informa o idioma ativo para a auto-selecao de faixa de
@@ -2001,12 +2021,18 @@ class VRActivity : NativeActivity() {
             lastMediaProgressTotal = 0f
             nativeStopVideo()
             controlsPresentation?.resetPlaybackState()
+            val shouldReturnToBrowser = returnToBrowserOnPlaybackExit
+            returnToBrowserOnPlaybackExit = false
             // Se a Activity estiver finalizando ou destruída, não tenta recarregar painéis
             if (!isFinishing && !isDestroyed) {
-                nativeRequestUiPanelVisible()
-                presentation?.popPlayer()
-                presentation?.loadFiles()
-                presentation?.onPlaybackStopped()
+                if (shouldReturnToBrowser) {
+                    resumeBrowserSession()
+                } else {
+                    nativeRequestUiPanelVisible()
+                    presentation?.popPlayer()
+                    presentation?.loadFiles()
+                    presentation?.onPlaybackStopped()
+                }
             }
         }
     }
@@ -2325,6 +2351,7 @@ class VRActivity : NativeActivity() {
 
     fun openBrowserSession() {
         runOnUiThread {
+            returnToBrowserOnPlaybackExit = false
             browserPresentation?.navigateToHome()
             nativeSetBrowserActive(true)
         }
@@ -2332,13 +2359,44 @@ class VRActivity : NativeActivity() {
 
     fun closeBrowserSession() {
         runOnUiThread {
+            returnToBrowserOnPlaybackExit = false
             nativeSetBrowserActive(false)
             browserPresentation?.navigateToHome()
+            if (currentPlaybackSource == null && !isFinishing && !isDestroyed) {
+                nativeRequestUiPanelVisible()
+            }
         }
+    }
+
+    private fun suspendBrowserForPlayback() {
+        nativeSetBrowserActive(false)
+        browserPresentation?.suspendForPlayback()
+    }
+
+    private fun resumeBrowserSession() {
+        browserPresentation?.resumeFromPlayback()
+        nativeSetBrowserActive(true)
     }
 
     fun setBrowserGeometryMode(isCurved: Boolean) {
         nativeSetBrowserGeometryMode(isCurved)
+    }
+
+    fun canOpenInMetaBrowser(): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.isMetaBrowserInstalled(this)
+
+    fun openUrlInMetaBrowser(url: String): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.openInMetaBrowser(this, url)
+
+    fun playBrowserMedia(url: String) {
+        runOnUiThread {
+            returnToBrowserOnPlaybackExit = true
+            suspendBrowserForPlayback()
+            browserDrivenStart = true
+            try {
+                playUrl(url)
+            } finally {
+                browserDrivenStart = false
+            }
+        }
     }
 
     val modalStatsCoordinator = ModalStatsCoordinator()

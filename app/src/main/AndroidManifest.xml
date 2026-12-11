@@ -43,6 +43,12 @@
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
 
+    <!-- Issue #114: Package visibility for launching the current URL in Meta Quest Browser -->
+    <queries>
+        <package android:name="com.oculus.browser" />
+        <package android:name="com.oculus.vrshell" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
