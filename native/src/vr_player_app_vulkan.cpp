@@ -10758,6 +10758,9 @@ void RenderFrame(AppState& state) {
 
         // Process static photo upload or cleanup (Phase 0.3 Section 8)
         if (g_photoDirty.exchange(false)) {
+            // The other frame in flight may still sample photoImage through photoDescriptorSet: the
+            // re-upload, the destroy, and the descriptor rewrite below must wait for it to finish.
+            WaitForAllFences(state);
             bool active = g_photoActive.load();
             if (active) {
                 std::vector<uint8_t> rgba;
