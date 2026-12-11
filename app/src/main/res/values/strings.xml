@@ -64,7 +64,7 @@
     <string name="settings_foveated_mode_high">High</string>
     <string name="settings_foveated_mode_auto">Auto (Adaptive)</string>
     <string name="settings_direct_video_layer_label">Direct video layer</string>
-    <string name="settings_direct_video_layer_description">Shows flat 2D, SBS and OU video as its own layer for a sharper picture. Turn off to compare with the previous rendering. Vulkan only.</string>
+    <string name="settings_direct_video_layer_description">Shows video and photos in 2D, SBS, OU, 360 and 180 as their own layer for a sharper picture. Turn off to compare with the previous rendering. Vulkan only.</string>
     <string name="settings_lut_label">3D Color LUT (.cube)</string>
     <string name="settings_lut_description">Apply a creative color grading LUT to video playback.</string>
     <string name="settings_lut_none">None</string>

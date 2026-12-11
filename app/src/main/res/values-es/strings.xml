@@ -55,7 +55,7 @@
     <string name="settings_foveated_mode_high">Alto</string>
     <string name="settings_foveated_mode_auto">Automático (adaptativo)</string>
     <string name="settings_direct_video_layer_label">Capa de video directa</string>
-    <string name="settings_direct_video_layer_description">Muestra el video 2D, SBS y OU plano como una capa propia para una imagen más nítida. Desactívala para comparar con el renderizado anterior. Solo Vulkan.</string>
+    <string name="settings_direct_video_layer_description">Muestra videos y fotos en 2D, SBS, OU, 360 y 180 como una capa propia para una imagen más nítida. Desactívala para comparar con el renderizado anterior. Solo Vulkan.</string>
     <string name="settings_lut_label">LUT de color 3D (.cube)</string>
     <string name="settings_lut_description">Aplica un LUT creativo de gradación de color a la reproducción de video.</string>
     <string name="settings_lut_none">Ninguno</string>
