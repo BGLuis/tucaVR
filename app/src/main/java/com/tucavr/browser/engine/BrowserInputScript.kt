@@ -34,6 +34,12 @@ object BrowserInputScript {
               window.$bridgeName.onFocusChanged(true, readValue(e.target));
             }
           }, true);
+          document.addEventListener('click', function(e) {
+            var target = isEditable(e.target) ? e.target : (isEditable(document.activeElement) ? document.activeElement : null);
+            if (target && window.$bridgeName) {
+              window.$bridgeName.onFocusChanged(true, readValue(target));
+            }
+          }, true);
           document.addEventListener('focusout', function(e) {
             if (isEditable(e.target) && window.$bridgeName) {
               window.$bridgeName.onFocusChanged(false, '');

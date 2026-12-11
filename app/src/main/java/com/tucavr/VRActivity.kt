@@ -931,7 +931,12 @@ class VRActivity : NativeActivity() {
         nativeKeyboardProxy.postDelayed({
             nativeKeyboardProxy.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            val shown = imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            VRLog.d(
+                "showNativeKeyboardFor: shown=$shown " +
+                    "proxyDisplay=${nativeKeyboardProxy.display?.displayId} " +
+                    "hasFocus=${nativeKeyboardProxy.hasFocus()}",
+            )
         }, 300L)
     }
 
@@ -1395,7 +1400,11 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.browserVirtualDisplay?.display?.let { display ->
-                    val controller = VRBrowserController(activity, width, height, dpi)
+                    // Isolate WebView onto the VirtualDisplay's own DisplayContext so Chromium
+                    // never mutates VRActivity's displayId (which would break InputMethodManager
+                    // for nativeKeyboardProxy on display 0 with b/117267690).
+                    val browserContext = activity.createDisplayContext(display)
+                    val controller = VRBrowserController(browserContext, width, height, dpi)
                     activity.browserController = controller
                     activity.browserPresentation =
                         VRWebBrowserPresentation(

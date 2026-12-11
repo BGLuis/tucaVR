@@ -129,11 +129,26 @@ fun WebBrowserScreen(
                     selection: Int,
                 ) {
                     val view = webView ?: return
+                    val previous = webKeyboardText.value
                     val newStr = text.toString()
-                    val script = BrowserInputScript.diffEditScript(webKeyboardText.value, newStr)
+                    val script = BrowserInputScript.diffEditScript(previous, newStr)
                     webKeyboardText.value = newStr
                     if (script != null) {
-                        view.evaluateJavascript(script, null)
+                        view.evaluateJavascript(script) { result ->
+                            if (result == "false") {
+                                val ic = browserController.activeInputConnection ?: return@evaluateJavascript
+                                when {
+                                    newStr.startsWith(previous) ->
+                                        ic.commitText(newStr.substring(previous.length), 1)
+                                    previous.startsWith(newStr) ->
+                                        ic.deleteSurroundingText(previous.length - newStr.length, 0)
+                                    else -> {
+                                        ic.deleteSurroundingText(previous.length, 0)
+                                        ic.commitText(newStr, 1)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -161,6 +176,10 @@ fun WebBrowserScreen(
             } else {
                 onHideNativeKeyboard?.invoke()
             }
+        }
+
+        controller.onWebInputConnectionCreated = {
+            onShowNativeKeyboard?.invoke(webKeyboardBinding)
         }
 
         controller.onPageMediaStateChanged = { json ->
@@ -360,6 +379,7 @@ fun WebBrowserScreen(
 
         onDispose {
             controller.onWebInputFocusChanged = null
+            controller.onWebInputConnectionCreated = null
             controller.onPageMediaStateChanged = null
         }
     }

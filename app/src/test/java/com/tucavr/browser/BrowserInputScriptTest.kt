@@ -37,8 +37,9 @@ class BrowserInputScriptTest {
     }
 
     @Test
-    fun `focusBridgeScript references the provided JavascriptInterface name`() {
+    fun `focusBridgeScript references the provided JavascriptInterface name and reopens on click`() {
         val script = BrowserInputScript.focusBridgeScript("__tucaIme")
         assertTrue(script.contains("window.__tucaIme.onFocusChanged"))
+        assertTrue(script.contains("addEventListener('click'"))
     }
 }
