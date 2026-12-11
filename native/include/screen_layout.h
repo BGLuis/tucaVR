@@ -13,6 +13,9 @@ namespace vrplayer {
 constexpr float kDefaultBaseScreenWidth = 2.8f;
 constexpr float kDefaultBaseScreenHeight = 1.575f;
 constexpr float kDefaultAspectRatio = 16.0f / 9.0f;
+// Tallest and widest aspect the screen is drawn with, for content and forced shapes alike.
+constexpr float kMinScreenAspect = 0.05f;
+constexpr float kMaxScreenAspect = 20.0f;
 
 // Curved cylindrical video screen constants & parameters
 constexpr float kMaxScreenCurvatureAngle = 120.0f * (3.14159265358979323846f / 180.0f); // ~2.0943951 rad (120 deg)
@@ -38,6 +41,26 @@ struct CurvedScreenParams {
     float sagitta = 0.0f;      // Sagitta / depth offset at the edges: R * (1 - cos(theta/2))
     bool isCurved = false;     // True if curvature > 1e-4f
 };
+
+// A screen shape forced by the viewer, as integer width:height. {0, 0} means none: the screen follows the content.
+struct ScreenAspect {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// Aspect presets offered by the Screen menu, in menu order. ScreenPreferencesStore.ASPECT_PRESETS mirrors this
+// list (ScreenPreferencesStoreTest checks the two stay equal).
+constexpr ScreenAspect kScreenAspectPresets[] = {{0, 0}, {16, 9}, {2, 1}, {4, 3}, {12, 5}, {1, 1}, {9, 16}};
+
+// Aspect the video screen is shown with: the forced shape when one is set, otherwise the content's own aspect.
+// A forced shape stretches the picture to it, so it is clamped like a content aspect.
+inline float ResolveScreenAspect(float contentAspect, ScreenAspect forced) {
+    if (forced.width == 0 || forced.height == 0) {
+        return contentAspect;
+    }
+    return std::clamp(static_cast<float>(forced.width) / static_cast<float>(forced.height), kMinScreenAspect,
+                      kMaxScreenAspect);
+}
 
 struct ScreenScale {
     float x = kDefaultBaseScreenWidth;
@@ -109,7 +132,7 @@ inline float CalculateContentAspectRatio(uint32_t videoWidth, uint32_t videoHeig
     }
 
     // Clamp to reasonable bounds to prevent rendering anomalies on degenerate video metadata
-    return std::clamp(aspect, 0.05f, 20.0f);
+    return std::clamp(aspect, kMinScreenAspect, kMaxScreenAspect);
 }
 
 // Computes proportional fit bounds for a given content aspect ratio,

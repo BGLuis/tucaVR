@@ -4,27 +4,35 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.tucavr.R
+import com.tucavr.ScreenPreferencesStore
+import com.tucavr.ScreenPreferencesStore.Aspect
+import com.tucavr.ScreenPreferencesStore.Curvature
 
 /**
- * Floating popup modal for Screen geometry, scale, distance, and curvature settings.
+ * Floating popup modal for Screen geometry, scale, distance, curvature, aspect, and bed mode settings.
  *
  * Placed above the controls bar in [com.tucavr.VRControlsPresentation].
- * Matches Figma specification (Player menu Tela #125:836).
+ * Matches Figma specification (Player menu Tela #125:836). The aspect sections sit in a second column so the
+ * panel still fits the 540 dp popup area without scrolling.
  */
 class ScreenSettingsModal(
     context: Context,
     private var currentScaleX: Float,
     private var currentDistanceZ: Float,
-    private var isCurved: Boolean,
+    private var curvature: Curvature,
+    private var aspect: Aspect,
     private var isBedMode: Boolean = false,
     private val onScaleSelected: (scaleX: Float) -> Unit,
     private val onDistanceSelected: (posZ: Float) -> Unit,
-    private val onCurvedToggled: (curved: Boolean) -> Unit,
+    private val onCurvatureSelected: (curvature: Curvature) -> Unit,
+    // Returns the aspect actually applied (manual terms are clamped by the store).
+    private val onAspectSelected: (width: Int, height: Int) -> Aspect,
     private val onBedModeToggled: ((bedMode: Boolean) -> Unit)? = null,
     private val onRecenter: () -> Unit,
     private val onDismiss: () -> Unit,
@@ -33,7 +41,7 @@ class ScreenSettingsModal(
 
     private data class DistanceOption(val posZ: Float, val labelResId: Int)
 
-    private data class CurveOption(val isCurved: Boolean, val labelResId: Int)
+    private data class CurveOption(val curvature: Curvature, val labelResId: Int)
 
     private data class BedModeOption(val isBedMode: Boolean, val labelResId: Int)
 
@@ -54,8 +62,10 @@ class ScreenSettingsModal(
 
     private val curveOptions =
         listOf(
-            CurveOption(false, R.string.player_menu_screen_curve_flat),
-            CurveOption(true, R.string.player_menu_screen_curve_curved),
+            CurveOption(Curvature.FLAT, R.string.player_menu_screen_curve_flat),
+            CurveOption(Curvature.MILD, R.string.player_menu_screen_curve_mild),
+            CurveOption(Curvature.MODERATE, R.string.player_menu_screen_curve_moderate),
+            CurveOption(Curvature.STRONG, R.string.player_menu_screen_curve_strong),
         )
 
     private val bedModeOptions =
@@ -66,8 +76,11 @@ class ScreenSettingsModal(
 
     private val scaleButtons = mutableListOf<Pair<Float, VoidButton>>()
     private val distanceButtons = mutableListOf<Pair<Float, VoidButton>>()
-    private val curveButtons = mutableListOf<Pair<Boolean, VoidButton>>()
+    private val curveButtons = mutableListOf<Pair<Curvature, VoidButton>>()
     private val bedModeButtons = mutableListOf<Pair<Boolean, VoidButton>>()
+    private val aspectButtons = mutableListOf<Pair<Aspect, VoidButton>>()
+    private lateinit var customWidthText: TextView
+    private lateinit var customHeightText: TextView
 
     init {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -75,7 +88,7 @@ class ScreenSettingsModal(
         isClickable = true
         setOnClickListener { onDismiss() }
 
-        val panelWidth = VoidTheme.dpToPx(context, 720f)
+        val panelWidth = VoidTheme.dpToPx(context, 1200f)
         val panel =
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -146,8 +159,23 @@ class ScreenSettingsModal(
         header.addView(closeBtn)
         panel.addView(header)
 
+        val columns =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams =
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    )
+            }
+        val leftColumn = createColumn(context, endMarginDp = 12f)
+        val rightColumn = createColumn(context, endMarginDp = 0f)
+        columns.addView(leftColumn)
+        columns.addView(rightColumn)
+        panel.addView(columns)
+
         // Section 1: Tamanho / Size
-        panel.addView(createSectionHeader(context.getString(R.string.player_menu_screen_size)))
+        leftColumn.addView(createSectionHeader(context.getString(R.string.player_menu_screen_size)))
         val scaleRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -181,10 +209,10 @@ class ScreenSettingsModal(
             scaleButtons.add(opt.scaleX to btn)
             scaleRow.addView(btn)
         }
-        panel.addView(scaleRow)
+        leftColumn.addView(scaleRow)
 
         // Section 2: Distância / Distance
-        panel.addView(createSectionHeader(context.getString(R.string.player_menu_screen_distance)))
+        leftColumn.addView(createSectionHeader(context.getString(R.string.player_menu_screen_distance)))
         val distRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -218,10 +246,10 @@ class ScreenSettingsModal(
             distanceButtons.add(opt.posZ to btn)
             distRow.addView(btn)
         }
-        panel.addView(distRow)
+        leftColumn.addView(distRow)
 
         // Section 3: Curvatura / Curvature
-        panel.addView(createSectionHeader(context.getString(R.string.player_menu_screen_curve)))
+        leftColumn.addView(createSectionHeader(context.getString(R.string.player_menu_screen_curve)))
         val curveRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -234,7 +262,7 @@ class ScreenSettingsModal(
                     }
             }
         for ((idx, opt) in curveOptions.withIndex()) {
-            val isSelected = isCurved == opt.isCurved
+            val isSelected = curvature == opt.curvature
             val btn =
                 VoidButton(
                     context,
@@ -247,18 +275,20 @@ class ScreenSettingsModal(
                             if (idx > 0) leftMargin = VoidTheme.dpToPx(context, 8f)
                         }
                     setOnClickListener {
-                        isCurved = opt.isCurved
-                        onCurvedToggled(opt.isCurved)
+                        curvature = opt.curvature
+                        onCurvatureSelected(opt.curvature)
                         updateCurveButtonStyles()
                     }
                 }
-            curveButtons.add(opt.isCurved to btn)
+            curveButtons.add(opt.curvature to btn)
             curveRow.addView(btn)
         }
-        panel.addView(curveRow)
+        leftColumn.addView(curveRow)
+
+        addAspectSections(context, rightColumn)
 
         // Bed Mode (3DoF reclined playback)
-        panel.addView(createSectionHeader(context.getString(R.string.player_menu_screen_bed_mode)))
+        rightColumn.addView(createSectionHeader(context.getString(R.string.player_menu_screen_bed_mode)))
         val bedModeRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -292,7 +322,7 @@ class ScreenSettingsModal(
             bedModeButtons.add(opt.isBedMode to btn)
             bedModeRow.addView(btn)
         }
-        panel.addView(bedModeRow)
+        rightColumn.addView(bedModeRow)
 
         // Recenter Button
         val btnRecenter =
@@ -311,6 +341,164 @@ class ScreenSettingsModal(
         panel.addView(btnRecenter)
 
         addView(panel)
+    }
+
+    private fun createColumn(
+        context: Context,
+        endMarginDp: Float,
+    ): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams =
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = VoidTheme.dpToPx(context, endMarginDp)
+                }
+        }
+
+    private fun createButtonRow(
+        context: Context,
+        bottomMarginDp: Float,
+    ): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams =
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    bottomMargin = VoidTheme.dpToPx(context, bottomMarginDp)
+                }
+        }
+
+    private fun addAspectSections(
+        context: Context,
+        column: LinearLayout,
+    ) {
+        // Presets: Default plus the fixed ratios, four per row.
+        column.addView(createSectionHeader(context.getString(R.string.player_menu_screen_aspect)))
+        val presets = ScreenPreferencesStore.ASPECT_PRESETS
+        presets.chunked(ASPECT_PRESETS_PER_ROW).forEachIndexed { rowIdx, rowPresets ->
+            val isLastRow = rowIdx == (presets.size - 1) / ASPECT_PRESETS_PER_ROW
+            val row = createButtonRow(context, bottomMarginDp = if (isLastRow) 12f else 8f)
+            for (idx in 0 until ASPECT_PRESETS_PER_ROW) {
+                val params =
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) leftMargin = VoidTheme.dpToPx(context, 8f)
+                    }
+                val preset = rowPresets.getOrNull(idx)
+                if (preset == null) {
+                    // Keeps a short last row on the same grid as the rows above it.
+                    row.addView(View(context).apply { layoutParams = params })
+                    continue
+                }
+                val btn =
+                    VoidButton(context, aspectButtonStyle(preset), isCompact = true).apply {
+                        text = aspectLabel(context, preset)
+                        layoutParams = params
+                        setOnClickListener { selectAspect(preset.width, preset.height) }
+                    }
+                aspectButtons.add(preset to btn)
+                row.addView(btn)
+            }
+            column.addView(row)
+        }
+
+        // Manual width and height, stepped one unit at a time from the current shape (16:9 when following the content).
+        column.addView(createSectionHeader(context.getString(R.string.player_menu_screen_aspect_custom)))
+        val customRow = createButtonRow(context, bottomMarginDp = 16f)
+        customWidthText = createAspectTermText(context)
+        customHeightText = createAspectTermText(context)
+        addAspectStepper(context, customRow, R.string.player_menu_screen_aspect_width, customWidthText, isWidth = true)
+        addAspectStepper(context, customRow, R.string.player_menu_screen_aspect_height, customHeightText, isWidth = false)
+        column.addView(customRow)
+        updateCustomAspectTexts()
+    }
+
+    private fun addAspectStepper(
+        context: Context,
+        row: LinearLayout,
+        labelResId: Int,
+        valueText: TextView,
+        isWidth: Boolean,
+    ) {
+        row.addView(
+            TextView(context).apply {
+                text = context.getString(labelResId)
+                typeface = VoidTheme.typefaceBody
+                textSize = 14f
+                setTextColor(VoidTheme.colorTextSecondary)
+                layoutParams =
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = VoidTheme.dpToPx(context, 6f)
+                    }
+            },
+        )
+        row.addView(createAspectStepButton(context, R.string.player_menu_screen_aspect_decrease, -1, isWidth))
+        row.addView(valueText)
+        row.addView(createAspectStepButton(context, R.string.player_menu_screen_aspect_increase, +1, isWidth))
+    }
+
+    private fun createAspectStepButton(
+        context: Context,
+        labelResId: Int,
+        delta: Int,
+        isWidth: Boolean,
+    ): VoidButton =
+        VoidButton(context, VoidButtonStyle.SECONDARY, isCompact = true).apply {
+            text = context.getString(labelResId)
+            layoutParams = LinearLayout.LayoutParams(VoidTheme.dpToPx(context, 52f), LinearLayout.LayoutParams.WRAP_CONTENT)
+            setOnClickListener {
+                val base = manualBase()
+                val width = if (isWidth) (base.width + delta).coerceAtLeast(1) else base.width
+                val height = if (isWidth) base.height else (base.height + delta).coerceAtLeast(1)
+                selectAspect(width, height)
+            }
+        }
+
+    private fun createAspectTermText(context: Context): TextView =
+        TextView(context).apply {
+            typeface = VoidTheme.typefaceMono
+            textSize = 18f
+            setTextColor(VoidTheme.colorText)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(VoidTheme.dpToPx(context, 48f), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+    private fun manualBase(): Aspect = if (aspect.isDefault) Aspect(16, 9) else aspect
+
+    private fun selectAspect(
+        width: Int,
+        height: Int,
+    ) {
+        aspect = onAspectSelected(width, height)
+        updateAspectButtonStyles()
+        updateCustomAspectTexts()
+    }
+
+    private fun aspectLabel(
+        context: Context,
+        preset: Aspect,
+    ): String =
+        if (preset.isDefault) {
+            context.getString(R.string.player_menu_screen_aspect_default)
+        } else {
+            context.getString(R.string.player_menu_screen_aspect_ratio_format, preset.width, preset.height)
+        }
+
+    private fun aspectButtonStyle(preset: Aspect): VoidButtonStyle =
+        if (preset == aspect) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+
+    private fun updateAspectButtonStyles() {
+        for ((preset, btn) in aspectButtons) {
+            btn.style = aspectButtonStyle(preset)
+        }
+    }
+
+    private fun updateCustomAspectTexts() {
+        val base = manualBase()
+        customWidthText.text = base.width.toString()
+        customHeightText.text = base.height.toString()
     }
 
     private fun createSectionHeader(title: String): TextView =
@@ -343,8 +531,8 @@ class ScreenSettingsModal(
     }
 
     private fun updateCurveButtonStyles() {
-        for ((curved, btn) in curveButtons) {
-            val isSelected = isCurved == curved
+        for ((level, btn) in curveButtons) {
+            val isSelected = curvature == level
             btn.style = if (isSelected) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
         }
     }
@@ -354,5 +542,9 @@ class ScreenSettingsModal(
             val isSelected = isBedMode == bedMode
             btn.style = if (isSelected) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
         }
+    }
+
+    private companion object {
+        const val ASPECT_PRESETS_PER_ROW = 4
     }
 }

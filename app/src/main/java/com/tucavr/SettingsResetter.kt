@@ -24,6 +24,7 @@ object SettingsResetter {
         upscalingModeStore: UpscalingModeStore,
         lutStore: LutStore,
         screenTransformStore: ScreenTransformStore,
+        screenPreferencesStore: ScreenPreferencesStore,
         languagePreferenceStore: LanguagePreferenceStore,
         networkPreferenceStore: NetworkPreferenceStore,
         environmentStore: EnvironmentStore? = null,
@@ -36,6 +37,7 @@ object SettingsResetter {
         for (envId in (BUILTIN_ENVIRONMENT_IDS + environmentIds).distinct()) {
             screenTransformStore.reset(envId)
         }
+        screenPreferencesStore.reset()
         languagePreferenceStore.reset()
         networkPreferenceStore.reset()
         environmentStore?.reset()
@@ -49,6 +51,7 @@ object SettingsResetter {
             upscalingModeStore = UpscalingModeStore(context),
             lutStore = LutStore(context),
             screenTransformStore = ScreenTransformStore(context),
+            screenPreferencesStore = ScreenPreferencesStore(context),
             languagePreferenceStore = LanguagePreferenceStore(context),
             networkPreferenceStore = NetworkPreferenceStore(context),
             environmentStore = EnvironmentStore(context),

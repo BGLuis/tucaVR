@@ -525,6 +525,62 @@ static void TestUserBoundFitKeepsStable16x9Box() {
     std::cout << "[PASS] TestUserBoundFitKeepsStable16x9Box\n";
 }
 
+static void TestScreenAspectPresetsFit() {
+    using vrplayer::ComputeFitBounds;
+    using vrplayer::ComputeUserBoundFit;
+    using vrplayer::kScreenAspectPresets;
+    using vrplayer::ResolveScreenAspect;
+    using vrplayer::ScreenAspect;
+
+    struct Expected {
+        uint32_t width;
+        uint32_t height;
+        float fitX; // inside the default 2.8 x 1.575 bounds
+        float fitY;
+    };
+    // Default follows the content, so its row is checked with a 2.39:1 film below.
+    const Expected expected[] = {
+        {0, 0, 2.8f, 2.8f / 2.39f},
+        {16, 9, 2.8f, 1.575f},
+        {2, 1, 2.8f, 1.4f},
+        {4, 3, 2.1f, 1.575f},
+        {12, 5, 2.8f, 2.8f / 2.4f},
+        {1, 1, 1.575f, 1.575f},
+        {9, 16, 1.575f * 9.0f / 16.0f, 1.575f},
+    };
+    static_assert(std::size(kScreenAspectPresets) == std::size(expected));
+
+    const float film = 2.39f;
+    for (size_t i = 0; i < std::size(expected); ++i) {
+        const ScreenAspect preset = kScreenAspectPresets[i];
+        assert(preset.width == expected[i].width && preset.height == expected[i].height);
+
+        const float aspect = ResolveScreenAspect(film, preset);
+        const auto fit = ComputeFitBounds(aspect);
+        assert(Near(fit.x, expected[i].fitX));
+        assert(Near(fit.y, expected[i].fitY));
+
+        // A forced shape ignores the content: a vertical video takes the same shape as the film.
+        if (preset.width != 0) {
+            assert(Near(ResolveScreenAspect(9.0f / 16.0f, preset), aspect));
+        }
+
+        // Inside a user-chosen width the shape holds and the stable 16:9 box still bounds it.
+        const auto user = ComputeUserBoundFit(aspect, 4.0f);
+        assert(Near(user.x / user.y, aspect, aspect * 1e-3f));
+        assert(user.x <= 4.0f + 1e-4f && user.y <= 2.25f + 1e-4f);
+    }
+
+    // A half-set shape is not a shape: the content aspect is kept.
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{16, 0}), film));
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{0, 9}), film));
+    // Manual shapes are clamped like content aspects.
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{32, 1}), 20.0f));
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{21, 9}), 21.0f / 9.0f));
+
+    std::cout << "[PASS] TestScreenAspectPresetsFit\n";
+}
+
 static void TestSampleAspectRatioCompensation() {
     using vrplayer::CalculateContentAspectRatio;
     using vrplayer::SampleAspectRatio;
@@ -743,6 +799,7 @@ int main() {
     TestCalculateVideoFitBounds();
     TestAspectRatioPreservationDuringResizing();
     TestUserBoundFitKeepsStable16x9Box();
+    TestScreenAspectPresetsFit();
     TestCurvedScreenParamsCalculation();
     TestGenerateCurvedScreenVertices();
     TestProjectToCurvedScreen();

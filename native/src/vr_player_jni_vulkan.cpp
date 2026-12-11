@@ -745,6 +745,8 @@ extern std::atomic<int32_t> g_dominantHandMode;
 extern std::atomic<bool> g_recenterRequested;
 extern std::atomic<float> g_screenCurvature;
 extern std::atomic<bool> g_screenCurvatureDirty;
+extern std::atomic<uint64_t> g_screenAspect;
+extern std::atomic<bool> g_screenAspectDirty;
 extern std::atomic<bool> g_setScreenTransformRequested;
 extern std::atomic<float> g_requestedScreenPosX;
 extern std::atomic<float> g_requestedScreenPosY;
@@ -890,6 +892,15 @@ Java_com_tucavr_VRActivity_nativeSetScreenCurvature(JNIEnv*, jobject, jfloat cur
 extern "C" JNIEXPORT jfloat JNICALL
 Java_com_tucavr_VRActivity_nativeGetScreenCurvature(JNIEnv*, jobject) {
     return g_screenCurvature.load();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeSetScreenAspect(JNIEnv*, jobject, jint width, jint height) {
+    const uint64_t packed = (width > 0 && height > 0)
+                                ? (static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) | static_cast<uint32_t>(height)
+                                : 0;
+    g_screenAspect.store(packed);
+    g_screenAspectDirty.store(true);
 }
 
 extern std::atomic<bool> g_introActive;

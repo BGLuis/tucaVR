@@ -20,9 +20,12 @@ extern std::atomic<float> g_requestedScreenScaleX;
 extern std::atomic<float> g_requestedScreenScaleY;
 extern "C" bool get_hand_tracking_enabled();
 
-// Display aspect of the current video: buffer size, sample aspect ratio and stereo packing.
+// Aspect the video screen is shown with: the viewer's forced shape, else the video's display aspect (buffer size,
+// sample aspect ratio and stereo packing).
 inline float VideoContentAspect(const AppState& state) {
-    return vrplayer::CalculateContentAspectRatio(state.videoWidth, state.videoHeight, state.screenMode, state.videoSar);
+    return vrplayer::ResolveScreenAspect(
+        vrplayer::CalculateContentAspectRatio(state.videoWidth, state.videoHeight, state.screenMode, state.videoSar),
+        state.screenAspect);
 }
 
 // Aspect of the content currently on the virtual screen (photo, else video, else 16:9).
