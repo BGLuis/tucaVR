@@ -10,7 +10,7 @@
 <br/>
 
 <!-- Badges das Tecnologias Utilizadas -->
-![Kotlin](https://www.shieldcn.dev/badge/Kotlin-1.9.0-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
+![Kotlin](https://www.shieldcn.dev/badge/Kotlin-2.4.21-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
 ![Rust](https://www.shieldcn.dev/badge/Rust-stable-000000.svg?logo=rust&variant=branded&size=sm)
 ![C++](https://www.shieldcn.dev/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&variant=branded&size=sm)
 ![Vulkan](https://www.shieldcn.dev/badge/Vulkan-padr%C3%A3o-AC162C.svg?logo=vulkan&variant=branded&size=sm)
@@ -107,7 +107,7 @@ O projeto foi criado com a ideia de poder acessar os meus próprios arquivos do 
 | [Android Platform Tools (adb)](https://developer.android.com/tools/releases/platform-tools) | mais recente | developer.android.com |
 | [Docker + Compose](https://docs.docker.com/get-docker/) | *opcional* — só para os testes de integração dos protocolos de rede | docs.docker.com |
 
-> **O Gradle não está nessa lista de propósito** — o repositório já traz o Gradle Wrapper (8.7), então o `./gradlew` cuida disso pra você.
+> **O Gradle não está nessa lista de propósito** — o repositório já traz o Gradle Wrapper (9.9.3), então o `./gradlew` cuida disso pra você.
 
 **Meta OpenXR SDK**
 

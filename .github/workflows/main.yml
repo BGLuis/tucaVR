@@ -337,6 +337,13 @@ jobs:
           cache-provider: basic
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
+      - name: Ensure Android SDK 37.0 and Build Tools 36.0.0
+        run: |
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0"
+          fi
+
       - name: Lint Kotlin (ktlint)
         run: ./gradlew ktlintCheck
 
@@ -499,6 +506,13 @@ jobs:
         if: steps.cache-ndk.outputs.cache-hit != 'true'
         run: |
           echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+
+      - name: Ensure Android SDK 37.0 and Build Tools 36.0.0
+        run: |
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0"
+          fi
 
       - name: Cache FFmpeg Build
         id: cache-ffmpeg

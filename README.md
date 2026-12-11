@@ -12,7 +12,7 @@
 
 <!-- Technology badges -->
 
-![Kotlin](https://www.shieldcn.dev/badge/Kotlin-1.9.0-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
+![Kotlin](https://www.shieldcn.dev/badge/Kotlin-2.4.21-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
 ![Rust](https://www.shieldcn.dev/badge/Rust-stable-000000.svg?logo=rust&variant=branded&size=sm)
 ![C++](https://www.shieldcn.dev/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&variant=branded&size=sm)
 ![Vulkan](https://www.shieldcn.dev/badge/Vulkan-default-AC162C.svg?logo=vulkan&variant=branded&size=sm)
@@ -107,7 +107,7 @@ The project was born so I could reach my own files on my own NAS, over any netwo
 | [Android Platform Tools (adb)](https://developer.android.com/tools/releases/platform-tools) | latest                                                       | developer.android.com       |
 | [Docker + Compose](https://docs.docker.com/get-docker/)                                     | _optional_ — only for the network protocol integration tests | docs.docker.com             |
 
-> **Gradle is not in that list on purpose** — the repository ships the Gradle Wrapper (8.7), so `./gradlew` bootstraps it for you.
+> **Gradle is not in that list on purpose** — the repository ships the Gradle Wrapper (9.9.3), so `./gradlew` bootstraps it for you.
 
 **Meta OpenXR SDK**
 
