@@ -29,7 +29,7 @@ graph TB
         APP["Application Logic<br/>(Android Activity/Service)"]
         I18N["i18n / Localization"]
         PERSIST["Persistence<br/>(Room + EncryptedSharedPreferences)"]
-        BROWSER["In-app Web Browser<br/>(Compose + GeckoView)"]
+        BROWSER["In-app Web Browser<br/>(Compose + WebView)"]
         LIB["Library / Favorites / History"]
     end
 
@@ -252,7 +252,7 @@ graph TB
 | Persistence | Room + EncryptedSharedPreferences (DataStore discarded, see §5.5) | Typed SQLite with KSP for history/servers; Keystore for credentials |
 | Network discovery | Rust mDNS (`mdns-sd`) + SSDP in `protocols::discovery`, called through the bridge (Ktor discarded, see §5.5) | Pure Rust, no Kotlin networking layer |
 | UI | Android `View`s (main panels) + Jetpack Compose (BOM 2023.10.01) for the web browser panel | Rendered in `Presentation`s on `VirtualDisplay`s (see `docs/ARCHITECTURE.md` §4) |
-| Web browser | GeckoView (`geckoview-omni`) | Off-screen rendering and Widevine support for the in-app browser |
+| Web browser | Android System WebView (`TriChromeWebView`) | Off-screen `VirtualDisplay` rendering, Widevine L3 support, and OS-managed security updates (see `docs/BROWSER-ENGINE-EVALUATION.md`) |
 | i18n | Android Resources (strings.xml) | Android standard, PT-BR, EN and ES support |
 | Rust interop | Indirect through C++ (JNI → C++ → Rust C ABI) | Kotlin never calls Rust directly (see ADR-002) |
 
@@ -455,7 +455,7 @@ During the project's development, several libraries that had been preliminarily 
 
 | Item | Reason for exclusion |
 |------|----------------------|
-| DRM (Widevine) in the native player | High complexity, possible in v2 (the in-app web browser, built on GeckoView, ships Widevine support) |
+| DRM (Widevine) in the native player | High complexity, possible in v2 (the in-app web browser, built on Android System WebView, supports Widevine L3) |
 | Social / Watch Party | Focus on personal use |
 | Cloud storage (Drive/Dropbox/OneDrive) | Not needed now |
 | IPTV / IP cameras | Not needed in v1 |

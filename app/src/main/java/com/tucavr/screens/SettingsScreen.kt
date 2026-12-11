@@ -697,7 +697,6 @@ class SettingsScreen(
         val licenseEntries =
             listOf(
                 R.string.settings_about_component_ffmpeg to R.string.settings_about_license_ffmpeg,
-                R.string.settings_about_component_geckoview to R.string.settings_about_license_geckoview,
                 R.string.settings_about_component_meta_openxr to R.string.settings_about_license_meta_openxr,
                 R.string.settings_about_component_rust_crates to R.string.settings_about_license_rust,
             )

@@ -50,7 +50,7 @@ class PresentationLocaleGuardsTest {
 
         val screen = stripComments(read(WEB_BROWSER_SCREEN))
         assertTrue(
-            "WebBrowserScreen's Gecko delegates outlive a switch, so they must read the context through state (#296)",
+            "WebBrowserScreen's WebView clients outlive a switch, so they must read the context through state (#296)",
             screen.contains("rememberUpdatedState(LocalContext.current)"),
         )
 

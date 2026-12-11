@@ -207,9 +207,6 @@ dependencies {
     // T8.1 / T8.2: ExifInterface for photo metadata (EXIF orientation and XMP GPano 360)
     implementation("androidx.exifinterface:exifinterface:1.4.0")
 
-    // GeckoView Engine (Mozilla) for Widevine DRM and off-screen rendering support
-    implementation("org.mozilla.geckoview:geckoview-omni:122.0.20240205133611")
-
     // Jetpack Compose and Material 3
     implementation(platform("androidx.compose:compose-bom:2023.10.01"))
     implementation("androidx.compose.ui:ui")

@@ -77,7 +77,7 @@ As leituras remotas passam por um leitor com prefetch e chunking, que dispara *r
 
 ### Qualidade de vida
 
-Navegador web embutido (GeckoView) em um painel próprio, visualização de fotos e fotos 360°/3D, hand tracking, passthrough, ambientes 3D selecionáveis, downloads e playlists.
+Navegador web embutido (Android System WebView) em um painel próprio, visualização de fotos e fotos 360°/3D, hand tracking, passthrough, ambientes 3D selecionáveis, downloads e playlists.
 
 Histórico de reprodução com "continuar assistindo" e prompt de retomada, thumbnails geradas para arquivos locais e de rede, armazenamento criptografado de credenciais (`EncryptedSharedPreferences`), servidores salvos, ordenação e filtros no navegador de arquivos, monitoramento térmico e uma UI totalmente localizada (inglês, português-BR e espanhol; veja [`docs/i18n.md`](docs/i18n.md) para diretrizes de contribuição de tradução).
 

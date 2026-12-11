@@ -15,7 +15,6 @@
 
 # Room instantiates AppDatabase_Impl reflectively via Room.databaseBuilder.
 -keep class * extends androidx.room.RoomDatabase
--dontwarn org.mozilla.gecko.**
 # SnakeYAML references desktop java.beans APIs absent on Android runtime.
 -dontwarn java.beans.BeanInfo
 -dontwarn java.beans.FeatureDescriptor
