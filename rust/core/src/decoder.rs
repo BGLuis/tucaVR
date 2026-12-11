@@ -144,6 +144,16 @@ impl HwDecoder {
         }
     }
 
+    /// Updates `KEY_OPERATING_RATE` on the running codec, e.g. after a playback speed change.
+    pub fn set_operating_rate(&self, rate: f32) -> Result<(), String> {
+        let codec = self.codec.as_ref().ok_or("Codec not initialized")?;
+        let mut params = MediaFormat::new();
+        params.set_f32("operating-rate", rate);
+        codec
+            .set_parameters(params)
+            .map_err(|e| format!("Failed to set operating-rate: {:?}", e))
+    }
+
     /// Descarta estado de referencia interno sem destruir o codec — permite
     /// reaproveitar o mesmo MediaCodec num seek. So entre start() e stop();
     /// o proximo pacote apos o flush precisa ser uma keyframe.

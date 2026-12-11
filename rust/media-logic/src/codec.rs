@@ -43,9 +43,237 @@ pub fn mime_for_codec_name(name: &str) -> Result<CodecInfo, String> {
     }
 }
 
+/// A value of a `MediaFormat` key, so the key list can be built and tested off-device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FormatValue {
+    I32(i32),
+    F32(f32),
+}
+
+/// Decoder input buffer size for the largest dimension the decoder may receive, sized for 4K/8K
+/// so a large access unit is not truncated into a buffer sized for 1080p (F3, T1.1).
+fn max_input_size(max_dim: u32) -> i32 {
+    if max_dim >= 7000 {
+        4 * 1024 * 1024
+    } else if max_dim >= 3800 {
+        2 * 1024 * 1024
+    } else {
+        1024 * 1024
+    }
+}
+
+/// `KEY_OPERATING_RATE` for a stream at `fps` played at `speed`, or `None` when the frame rate is
+/// unknown (Media3 leaves the key unset in that case too).
+pub fn operating_rate(fps: f32, speed: f32) -> Option<f32> {
+    (fps.is_finite() && fps > 0.0 && speed.is_finite() && speed > 0.0).then_some(fps * speed)
+}
+
+/// A rendition an HLS/DASH stream may switch to mid-stream, as its playlist declares it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StreamVariant {
+    pub resolution: Option<(u32, u32)>,
+    pub frame_rate: Option<f32>,
+    /// RFC 6381 `CODECS` string, e.g. `avc1.640028,mp4a.40.2`.
+    pub codecs: Option<String>,
+}
+
+/// MediaCodec MIME of one RFC 6381 codecs entry, or `None` for audio and unknown entries.
+/// Dolby Vision entries map to the base-layer codec ffmpeg demuxes them as, which is the decoder
+/// this player opens for them.
+fn mime_for_rfc6381(entry: &str) -> Option<&'static str> {
+    let fourcc = entry.trim().split('.').next()?.to_ascii_lowercase();
+    match fourcc.as_str() {
+        "avc1" | "avc3" | "dva1" | "dvav" => Some(MIME_H264),
+        "hvc1" | "hev1" | "dvh1" | "dvhe" => Some(MIME_HEVC),
+        "vp09" => Some(MIME_VP9),
+        "av01" | "dav1" => Some(MIME_AV1),
+        "vp08" => Some("video/x-vnd.on2.vp8"),
+        _ => None,
+    }
+}
+
+/// Whether a decoder of `mime` can take this variant. Media3 only sizes the decoder for streams
+/// it can reuse the codec for, so a ladder that mixes codecs does not ask an AVC decoder for an
+/// 8K HEVC rung it may refuse to configure. A variant without a known video codec counts.
+fn decodable_by(variant: &StreamVariant, mime: &str) -> bool {
+    let Some(codecs) = &variant.codecs else {
+        return true;
+    };
+    let mut video = codecs.split(',').filter_map(mime_for_rfc6381).peekable();
+    video.peek().is_none() || video.any(|m| m == mime)
+}
+
+/// The highest frame rate among the current stream (`fps`, 0 when unknown) and the variants of
+/// `mime` it may switch to. Media3 clocks the decoder for it up front, so an adaptive switch to a
+/// faster variant does not leave the decoder under-clocked.
+pub fn max_frame_rate(mime: &str, fps: f32, variants: &[StreamVariant]) -> f32 {
+    variants
+        .iter()
+        .filter(|v| decodable_by(v, mime))
+        .filter_map(|v| v.frame_rate)
+        .filter(|f| f.is_finite())
+        .fold(fps, f32::max)
+}
+
+/// Size and rate keys of the `mime` video decoder's `configure` format.
+///
+/// `max-width` and `max-height` cover the largest of the stream and the variants of `mime`
+/// (component-wise, as Media3 does) so a decoder with adaptive playback can switch without being
+/// reconfigured, and `max-input-size` is sized for that largest resolution. `operating-rate` is
+/// [`max_frame_rate`] times `speed`.
+pub fn adaptive_format_keys(
+    mime: &str,
+    width: u32,
+    height: u32,
+    fps: f32,
+    variants: &[StreamVariant],
+    speed: f32,
+) -> Vec<(&'static str, FormatValue)> {
+    let (max_width, max_height) = variants
+        .iter()
+        .filter(|v| decodable_by(v, mime))
+        .filter_map(|v| v.resolution)
+        .fold((width, height), |(w, h), (vw, vh)| (w.max(vw), h.max(vh)));
+    let mut keys = vec![
+        ("width", FormatValue::I32(width as i32)),
+        ("height", FormatValue::I32(height as i32)),
+        ("max-width", FormatValue::I32(max_width as i32)),
+        ("max-height", FormatValue::I32(max_height as i32)),
+        (
+            "max-input-size",
+            FormatValue::I32(max_input_size(max_width.max(max_height))),
+        ),
+    ];
+    if fps.is_finite() && fps > 0.0 {
+        keys.push(("frame-rate", FormatValue::F32(fps)));
+    }
+    if let Some(rate) = operating_rate(max_frame_rate(mime, fps, variants), speed) {
+        keys.push(("operating-rate", FormatValue::F32(rate)));
+    }
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key<'a>(keys: &'a [(&'static str, FormatValue)], name: &str) -> Option<&'a FormatValue> {
+        keys.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
+    }
+
+    fn variant(w: u32, h: u32, fps: Option<f32>, codecs: Option<&str>) -> StreamVariant {
+        StreamVariant {
+            resolution: Some((w, h)),
+            frame_rate: fps,
+            codecs: codecs.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn adaptive_keys_cover_the_largest_variant() {
+        let variants = [
+            variant(1280, 720, None, None),
+            variant(3840, 2160, None, None),
+        ];
+        let keys = adaptive_format_keys(MIME_H264, 1920, 1080, 30.0, &variants, 1.0);
+        assert_eq!(key(&keys, "width"), Some(&FormatValue::I32(1920)));
+        assert_eq!(key(&keys, "height"), Some(&FormatValue::I32(1080)));
+        assert_eq!(key(&keys, "max-width"), Some(&FormatValue::I32(3840)));
+        assert_eq!(key(&keys, "max-height"), Some(&FormatValue::I32(2160)));
+        assert_eq!(key(&keys, "operating-rate"), Some(&FormatValue::F32(30.0)));
+    }
+
+    #[test]
+    fn adaptive_keys_size_input_buffers_for_the_largest_variant() {
+        let variants = [variant(3840, 2160, None, None)];
+        let switching = adaptive_format_keys(MIME_H264, 1920, 1080, 30.0, &variants, 1.0);
+        assert_eq!(
+            key(&switching, "max-input-size"),
+            Some(&FormatValue::I32(2 * 1024 * 1024))
+        );
+        let plain = adaptive_format_keys(MIME_H264, 1920, 1080, 30.0, &[], 1.0);
+        assert_eq!(
+            key(&plain, "max-input-size"),
+            Some(&FormatValue::I32(1024 * 1024))
+        );
+        let eight_k = adaptive_format_keys(MIME_HEVC, 8192, 4096, 60.0, &[], 1.0);
+        assert_eq!(
+            key(&eight_k, "max-input-size"),
+            Some(&FormatValue::I32(4 * 1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn adaptive_keys_use_the_stream_size_for_plain_files() {
+        let keys = adaptive_format_keys(MIME_HEVC, 3840, 2160, 60.0, &[], 1.0);
+        assert_eq!(key(&keys, "max-width"), Some(&FormatValue::I32(3840)));
+        assert_eq!(key(&keys, "max-height"), Some(&FormatValue::I32(2160)));
+    }
+
+    #[test]
+    fn adaptive_keys_take_the_max_of_each_dimension() {
+        let variants = [
+            variant(1440, 1440, None, None),
+            variant(2160, 1080, None, None),
+        ];
+        let keys = adaptive_format_keys(MIME_H264, 1920, 1080, 30.0, &variants, 1.0);
+        assert_eq!(key(&keys, "max-width"), Some(&FormatValue::I32(2160)));
+        assert_eq!(key(&keys, "max-height"), Some(&FormatValue::I32(1440)));
+    }
+
+    #[test]
+    fn adaptive_keys_ignore_variants_of_another_codec() {
+        let variants = [
+            variant(1920, 1080, Some(30.0), Some("avc1.640028,mp4a.40.2")),
+            variant(7680, 4320, Some(60.0), Some("hvc1.2.4.L183.B0,mp4a.40.2")),
+            variant(2560, 1440, Some(30.0), Some("mp4a.40.2")),
+            variant(3840, 2160, Some(60.0), Some("dvh1.05.06,ec-3")),
+            variant(3840, 2160, Some(60.0), Some("vp08.00.41.08")),
+        ];
+        let keys = adaptive_format_keys(MIME_H264, 1280, 720, 30.0, &variants, 1.0);
+        assert_eq!(key(&keys, "max-width"), Some(&FormatValue::I32(2560)));
+        assert_eq!(key(&keys, "max-height"), Some(&FormatValue::I32(1440)));
+        assert_eq!(key(&keys, "operating-rate"), Some(&FormatValue::F32(30.0)));
+        let hevc = adaptive_format_keys(MIME_HEVC, 1920, 1080, 30.0, &variants, 1.0);
+        assert_eq!(key(&hevc, "max-width"), Some(&FormatValue::I32(7680)));
+        let dolby_vision = [variant(3840, 2160, None, Some("dvh1.05.06,ec-3"))];
+        let hevc = adaptive_format_keys(MIME_HEVC, 1920, 1080, 30.0, &dolby_vision, 1.0);
+        assert_eq!(key(&hevc, "max-width"), Some(&FormatValue::I32(3840)));
+    }
+
+    #[test]
+    fn operating_rate_scales_with_speed() {
+        let keys = adaptive_format_keys(MIME_H264, 1920, 1080, 30.0, &[], 2.0);
+        assert_eq!(key(&keys, "frame-rate"), Some(&FormatValue::F32(30.0)));
+        assert_eq!(key(&keys, "operating-rate"), Some(&FormatValue::F32(60.0)));
+        assert_eq!(operating_rate(24.0, 0.5), Some(12.0));
+    }
+
+    #[test]
+    fn operating_rate_follows_the_fastest_variant() {
+        let variants = [
+            variant(1920, 1080, Some(30.0), None),
+            variant(3840, 2160, Some(60.0), None),
+        ];
+        let keys = adaptive_format_keys(MIME_H264, 1920, 1080, 30.0, &variants, 1.0);
+        assert_eq!(key(&keys, "frame-rate"), Some(&FormatValue::F32(30.0)));
+        assert_eq!(key(&keys, "operating-rate"), Some(&FormatValue::F32(60.0)));
+        let unknown_stream_fps = [variant(1920, 1080, Some(25.0), None)];
+        let keys = adaptive_format_keys(MIME_H264, 1920, 1080, 0.0, &unknown_stream_fps, 2.0);
+        assert_eq!(key(&keys, "frame-rate"), None);
+        assert_eq!(key(&keys, "operating-rate"), Some(&FormatValue::F32(50.0)));
+        let nan = [variant(1920, 1080, Some(f32::NAN), None)];
+        assert_eq!(max_frame_rate(MIME_H264, 30.0, &nan), 30.0);
+    }
+
+    #[test]
+    fn operating_rate_is_unset_without_a_frame_rate() {
+        let keys = adaptive_format_keys(MIME_H264, 1920, 1080, 0.0, &[], 1.0);
+        assert_eq!(key(&keys, "operating-rate"), None);
+        assert_eq!(key(&keys, "frame-rate"), None);
+        assert_eq!(operating_rate(f32::NAN, 1.0), None);
+        assert_eq!(operating_rate(30.0, 0.0), None);
+    }
 
     #[test]
     fn test_h264_mapping() {
