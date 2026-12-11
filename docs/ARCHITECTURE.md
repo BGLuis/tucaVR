@@ -38,7 +38,7 @@ flowchart TB
         VRPres["VRPresentation (screen host: AppNavigator + screens/*)"]
         VRCtrl["VRControlsPresentation (VR Controls Bar)"]
         VRModal["VRModalPresentation (Dialogs and Modals)"]
-        VRBrowser["VRWebBrowserPresentation (Compose + GeckoView)"]
+        VRBrowser["VRWebBrowserPresentation (Compose + WebView)"]
         Crypto["EncryptedSharedPreferences (Credentials)"]
         RoomDB["Room DB (Playback History)"]
     end
@@ -176,7 +176,7 @@ The `ScreenMode` enumeration is synchronized across Rust, C++ and Kotlin (see `n
 
 ## 4. User Interface Pipeline (VirtualDisplay & Presentation)
 
-To provide a rich, dynamic and consistent user interface on the Quest without breaking the `NativeActivity vr_only` mode, tucaVR renders standard Android interfaces directly into operating-system-managed `VirtualDisplay`s. The main panels use classic Views (`com.tucavr.designsystem`); the in-app web browser panel uses Jetpack Compose hosting a GeckoView.
+To provide a rich, dynamic and consistent user interface on the Quest without breaking the `NativeActivity vr_only` mode, tucaVR renders standard Android interfaces directly into operating-system-managed `VirtualDisplay`s. The main panels use classic Views (`com.tucavr.designsystem`); the in-app web browser panel uses Jetpack Compose hosting Android System WebView.
 
 ```mermaid
 sequenceDiagram
@@ -214,7 +214,7 @@ The system allocates four simultaneous, independent `VirtualDisplay`s (see the c
    - **Zone 3: Context Rail (432px):** Dynamic context pane (selected file details with metadata/preview, live telemetry preview rail in settings, direct action buttons). Single tap on a file selects and populates Zone 3; a second tap or the Play button in Zone 3 begins playback directly.
 2. **Playback Controls Bar (`controlsVirtualDisplay`):** `kControlsTexWidth = 1582`, `kControlsTexHeight = 800`, managed by `VRControlsPresentation`. A floating curved bar below the screen with Play/Pause, seek bar, volume, audio/subtitle selectors, and Stats for Nerds 3-state cycle toggle.
 3. **Modals, Dialogs & Docked Stats (`modalVirtualDisplay`):** `kModalTexWidth = 1024`, `kModalTexHeight = 768`, managed by `VRModalPresentation`. Floating quad for confirmation dialogs, resume prompts ("Retomar de XX:XX?"), and docked Stats for Nerds. In docked mode, the panel is positioned at radius 2.4m to the right of the video screen, oriented with yaw facing $(0, y, 0)$ directly toward the viewer. Its azimuth is computed (`ClearDockedAzimuthDeg` in `native/include/panel_visibility.h`) to clear the Main UI Canvas at its configured FOV and the browser: about 46° at FOV 50°, 56° at 80° and 66° at 100°.
-4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + GeckoView, in `browser/`).
+4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + Android System WebView, in `browser/`).
 
 ### 4.2 Interaction and Touch Synthesis (Controller Raycasting)
 

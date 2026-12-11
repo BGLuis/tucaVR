@@ -17,7 +17,7 @@ tucaVR is an open source media player for the Meta Quest 3 / Quest 3s. This poli
 The app does not send usage statistics, crash reports, device identifiers, playback history or the contents of your media to the developer or to any third party.
 
 - No analytics or crash-reporting library is a dependency of the Android app (`app/build.gradle.kts`) or of the Rust workspace (`rust/*/Cargo.toml`). A search for `firebase`, `crashlytics`, `analytics` and `sentry` in those files returns nothing.
-- The in-app browser engine (GeckoView) is created without a telemetry delegate or a crash-reporting handler (`GeckoRuntimeSettings.Builder()` in `app/src/main/java/com/tucavr/browser/engine/VRBrowserController.kt`).
+- The in-app browser uses the operating system's Android System WebView (`VRBrowserController` in `app/src/main/java/com/tucavr/browser/engine/VRBrowserController.kt`) with local file and content URI access disabled (`allowFileAccess = false`, `allowContentAccess = false`) and no app-level telemetry hooks.
 
 ## Data stored on your device
 
@@ -30,7 +30,7 @@ The data below is kept on your headset and is not uploaded by the app. Most of i
 | Playback history: title, path or URL, position, last-played time, thumbnail path | "Continue watching" | `playback_history` table (`app/src/main/java/com/tucavr/history/PlaybackHistory.kt`). For network server sources (SMB, FTP, SFTP, NFS, DLNA, WebDAV) it stores connection metadata (such as host, port and share or path) but no username or password (`app/src/main/java/com/tucavr/history/PlaybackHistoryMapping.kt`). For an HTTP(S) URL you play, it stores the URL exactly as you entered it. |
 | Recently played URLs (the last 10) | Quick replay | Plain preferences, not encrypted (`app/src/main/java/com/tucavr/network/UrlHistoryStore.kt`). |
 | Browser bookmarks | Shortcuts in the in-app browser | `browser_bookmarks` table (`app/src/main/java/com/tucavr/browser/data/BrowserBookmark.kt`). |
-| Browser engine profile: cookies, cache, site data, history | Normal web browsing | Kept by GeckoView in the app's private storage. |
+| Browser engine profile: cookies, cache, site data, history | Normal web browsing | Kept by Android System WebView in the app's private storage. |
 | Playlists, imported environments, cached media metadata and thumbnails | App features | Local databases and cache. |
 | Settings and screen positions | Remember your preferences | Local preferences. |
 | **Downloaded files** | Offline playback | Written to the shared `Downloads/tucaVR` folder on the headset (`app/src/main/java/com/tucavr/download/DownloadRepository.kt`). This folder is **outside** the app's private storage: clearing the app's data or uninstalling does not delete it. Delete the files yourself. The download list (source and server id) is in a local table. |

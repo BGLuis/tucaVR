@@ -77,7 +77,7 @@ Remote reads go through a prefetching, chunked reader that issues concurrent ran
 
 ### Quality of life
 
-An in-app web browser (GeckoView) rendered on its own panel, photo and 360°/3D photo viewing, hand tracking, passthrough, selectable 3D environments, downloads and playlists.
+An in-app web browser (Android System WebView) rendered on its own panel, photo and 360°/3D photo viewing, hand tracking, passthrough, selectable 3D environments, downloads and playlists.
 
 Playback history with "continue watching" and resume prompts, generated thumbnails for local and network files, encrypted credential storage (`EncryptedSharedPreferences`), saved servers, sorting and filtering in the file browser, thermal monitoring, and a fully localized UI (English, Portuguese-BR, and Spanish; see [`docs/i18n.md`](docs/i18n.md) for translation contribution guidelines).
 
