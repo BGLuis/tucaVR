@@ -8,9 +8,9 @@
 #include <cmath>
 #include <cstdint>
 
-// Pure decisions for presenting flat cinema video as its own OpenXR composition layer (quad or cylinder) instead of
-// rasterizing it into the eye buffer. The renderer in vr_player_app_vulkan.cpp executes these decisions; nothing here
-// touches Vulkan or OpenXR so the rules can run under the host tests.
+// Pure decisions for presenting video or a photo as its own OpenXR composition layer (quad, cylinder or equirect)
+// instead of rasterizing it into the eye buffer. The renderer in vr_player_app_vulkan.cpp executes these decisions;
+// nothing here touches Vulkan or OpenXR so the rules can run under the host tests.
 
 namespace vrplayer {
 
@@ -69,8 +69,10 @@ inline bool UsesPerEyeVideoLayers(VideoLayerLayout layout, bool monoView) {
 
 struct DirectVideoLayerInputs {
     bool featureEnabled = false;
+    // The mode of what the screen shows: the photo's while one is shown, else the video's.
     ScreenMode screenMode = ScreenMode::Flat2D;
     bool hasVideoFrame = false;
+    // A shown photo takes the screen even with a decoded frame behind it.
     bool photoActive = false;
     // Effective modes: the renderer only applies them while passthrough is active.
     bool chromaKeyActive = false;
@@ -85,7 +87,7 @@ struct DirectVideoLayerInputs {
 
 // Everything except the swapchains existing, so the renderer only creates them for content that can use them.
 inline bool IsVideoLayerCandidate(const DirectVideoLayerInputs &in) {
-    if (!in.featureEnabled || !in.hasVideoFrame || in.photoActive || !IsDirectVideoLayerMode(in.screenMode)) {
+    if (!in.featureEnabled || !(in.hasVideoFrame || in.photoActive) || !IsDirectVideoLayerMode(in.screenMode)) {
         return false;
     }
     // Both modes need a per-pixel alpha that the layer path does not produce.
@@ -218,6 +220,20 @@ inline bool FitsVideoLayerWithoutDownscale(uint32_t bufferWidth, uint32_t buffer
     const VideoLayerExtent fitted =
         ComputeVideoLayerExtent(bufferWidth, bufferHeight, layout, runtimeMaxWidth, runtimeMaxHeight);
     return fitted.width == perEyeWidth && fitted.height == perEyeHeight;
+}
+
+// Where a flat photo sits in the screen plane, in meters: zoom scales it about its center and pan moves that center.
+// The eye-buffer photo, its hole and its layer all take it, so the hole lines up with the layer.
+struct PhotoPlacement {
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
+inline PhotoPlacement ComputePhotoPlacement(float screenWidth, float screenHeight, float zoom, float panX, float panY) {
+    const float scale = zoom < 0.1f ? 1.0f : zoom;
+    return {panX, panY, screenWidth * scale, screenHeight * scale};
 }
 
 // Sub-rectangle of the decoded frame an eye's layer shows: uv = frameUv * scale + offset.
