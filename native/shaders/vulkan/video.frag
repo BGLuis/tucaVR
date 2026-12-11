@@ -17,11 +17,13 @@ layout(location = 6) flat in uint vChromaColorRgb;
 layout(location = 7) flat in float vChromaSimilarity;
 layout(location = 8) flat in float vChromaSmoothness;
 layout(location = 9) flat in float vColorTemperature;
+layout(location = 10) flat in vec4 vVideoCrop;
 
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec3 color = SampleVideoSgsrOrLinear(vTexCoord, vSharpness, vTexelSize);
+    videoCrop = vVideoCrop;
+    vec3 color = SampleVideoSgsrOrLinear(CropVideoUv(vTexCoord), vSharpness, vTexelSize);
     if (vIsHdr != 0) {
         color = TonemapHdrToSdr(color, vIsHdr, vHdrLuminance);
     }

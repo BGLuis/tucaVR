@@ -21,6 +21,7 @@ layout(location = 10) flat in uint vChromaColorRgb;
 layout(location = 11) flat in float vChromaSimilarity;
 layout(location = 12) flat in float vChromaSmoothness;
 layout(location = 13) flat in float vColorTemperature;
+layout(location = 14) flat in vec4 vVideoCrop;
 
 layout(location = 0) out vec4 outColor;
 
@@ -47,10 +48,11 @@ float SampleMask(vec2 p) {
         float bottom = mix(MaskTexel(c00 + vec2(0.0, vTexelSize.y)), MaskTexel(c00 + vTexelSize), f.x);
         return mix(top, bottom, f.y);
     }
-    return texture(videoTexture, p).r;
+    return SampleVideoTexel(p).r;
 }
 
 void main() {
+    videoCrop = vVideoCrop;
     vec2 sphereUv = vTexCoord;
     vec2 uv = sphereUv;
 
@@ -81,6 +83,7 @@ void main() {
         // SBS: crop in X — left eye = left half
         uv.x = uv.x * 0.5 + float(eye) * 0.5;
     }
+    uv = CropVideoUv(uv);
 
     // Taken before the hemisphere and lens discards below: once some fragments of a quad return early, control flow
     // is no longer uniform and derivatives are undefined (Vulkan spec, Derivative Operations).
@@ -211,6 +214,7 @@ void main() {
         }
 
         // Amostra a máscara no canal R (DeoVR / HereSphere Packed Alpha)
+        alphaUv = CropVideoUv(alphaUv);
         float rawMask = SampleMask(alphaUv);
 
         // Fator de Choke / Desbaste de borda (default 65%, ajustável de 0% a 100% via vChromaColorRgb)

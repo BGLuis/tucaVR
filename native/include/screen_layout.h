@@ -89,7 +89,7 @@ inline SampleAspectRatio UnpackSampleAspectRatio(uint64_t packed) {
 
 // Calculates the effective content display aspect ratio (W / H) for a video frame,
 // accounting for the sample aspect ratio (anamorphic pixels, e.g. 720x576 flagged 16:9)
-// and anamorphic stereoscopic packing modes. Crop rectangles are not applied (issue #176).
+// and anamorphic stereoscopic packing modes. The size is the visible area, after the decoder crop (video_crop.h).
 inline float CalculateContentAspectRatio(uint32_t videoWidth, uint32_t videoHeight, ScreenMode mode,
                                          SampleAspectRatio sar = {}) {
     if (videoWidth == 0 || videoHeight == 0) {

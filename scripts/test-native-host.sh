@@ -42,6 +42,7 @@ TESTS=(
     "test_controls_autohide"
     "test_video_sampling"
     "test_layer_settings"
+    "test_video_crop"
 )
 
 EXTRA_FLAGS=()
