@@ -9,6 +9,7 @@
 // entre os dois caminhos (Estágio 6: dois caminhos em paralelo).
 
 #include <jni.h>
+#include <android/bitmap.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "debug_stats.h"
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include "vr_player_ambient.h"
 #include "color_grading.h"
@@ -387,28 +389,60 @@ extern std::atomic<float> g_photoPanX;
 extern std::atomic<float> g_photoPanY;
 extern std::mutex g_photoMutex;
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_tucavr_VRActivity_nativeLoadPhoto(JNIEnv* env, jobject, jbyteArray rgba, jint width, jint height, jint screenMode) {
-    jsize len = env->GetArrayLength(rgba);
-    std::vector<uint8_t> buf(static_cast<size_t>(len));
-    env->GetByteArrayRegion(rgba, 0, len, reinterpret_cast<jbyte*>(buf.data()));
+// Reads the Bitmap's pixels in place, so the image is copied once (into g_photoRgba) instead of first into a
+// Java-heap byte[] that an 8192x8192 still (256 MiB) would not fit in. Returns false when the photo was not taken.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_tucavr_VRActivity_nativeLoadPhotoBitmap(JNIEnv* env, jobject, jobject bitmap, jint screenMode) {
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        LOGE("nativeLoadPhotoBitmap: AndroidBitmap_getInfo failed");
+        return JNI_FALSE;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || (info.flags & ANDROID_BITMAP_FLAGS_IS_HARDWARE) != 0 ||
+        info.width == 0 || info.height == 0 || info.stride < info.width * 4) {
+        LOGE("nativeLoadPhotoBitmap: unsupported bitmap %ux%u format=%d flags=0x%x stride=%u",
+             info.width, info.height, info.format, info.flags, info.stride);
+        return JNI_FALSE;
+    }
+    const size_t rowBytes = static_cast<size_t>(info.width) * 4;
+    std::vector<uint8_t> buf(rowBytes * info.height);
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        LOGE("nativeLoadPhotoBitmap: AndroidBitmap_lockPixels failed");
+        return JNI_FALSE;
+    }
+    if (pixels == nullptr) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        LOGE("nativeLoadPhotoBitmap: AndroidBitmap_lockPixels returned no pixels");
+        return JNI_FALSE;
+    }
+    const auto* src = static_cast<const uint8_t*>(pixels);
+    if (info.stride == rowBytes) {
+        std::memcpy(buf.data(), src, buf.size());
+    } else {
+        for (uint32_t y = 0; y < info.height; ++y) {
+            std::memcpy(buf.data() + y * rowBytes, src + static_cast<size_t>(y) * info.stride, rowBytes);
+        }
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
     {
         std::lock_guard<std::mutex> lock(g_photoMutex);
         g_photoRgba = std::move(buf);
-        g_photoWidth = static_cast<uint32_t>(width);
-        g_photoHeight = static_cast<uint32_t>(height);
+        g_photoWidth = info.width;
+        g_photoHeight = info.height;
         g_photoScreenMode = static_cast<uint32_t>(screenMode);
     }
     g_photoActive.store(true);
     g_photoDirty.store(true);
-    LOGI("nativeLoadPhoto: foto %dx%d carregada, screenMode=%d, %d bytes", width, height, screenMode, (int)len);
+    LOGI("nativeLoadPhotoBitmap: photo %ux%u loaded, screenMode=%d", info.width, info.height, screenMode);
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeClearPhoto(JNIEnv*, jobject) {
     {
         std::lock_guard<std::mutex> lock(g_photoMutex);
-        g_photoRgba.clear();
+        std::vector<uint8_t>().swap(g_photoRgba);  // clear() would keep the still's capacity (256 MiB at 8K)
         g_photoWidth = 0;
         g_photoHeight = 0;
         g_photoScreenMode = 0;

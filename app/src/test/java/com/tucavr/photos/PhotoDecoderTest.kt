@@ -59,9 +59,11 @@ class PhotoDecoderTest {
 
     @Test
     fun defaultLimitsKeepTheDecodedImageWithinThePixelBudget() {
-        // 8192x8192 RGBA is 256 MiB, the whole Java heap growth limit of a Quest 3: toRgbaByteArray could not allocate it.
-        assertEquals(2, PhotoDecoder.calculateInSampleSize(8192, 8192))
-        assertEquals(4, PhotoDecoder.calculateInSampleSize(16384, 16384))
+        // Square 8K stills (8192x8192, 7680x7680 OU) keep full resolution: the pixels reach native without a
+        // Java-heap copy, so the 256 MiB heap growth limit of a Quest 3 no longer bounds them.
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(8192, 8192))
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(7680, 7680))
+        assertEquals(2, PhotoDecoder.calculateInSampleSize(16384, 16384))
         for ((w, h) in listOf(8192 to 8192, 7680 to 7680, 12000 to 9000, 9000 to 12000, 16384 to 16384)) {
             val s = PhotoDecoder.calculateInSampleSize(w, h)
             assertTrue((w / s).toLong() * (h / s) <= PhotoDecoder.MAX_TEXTURE_PIXELS)

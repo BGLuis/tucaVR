@@ -420,6 +420,9 @@ class VRPresentation(
         if (::settingsScreen.isInitialized) {
             settingsScreen.cleanup()
         }
+        if (::photoViewerScreen.isInitialized) {
+            photoViewerScreen.cleanup()
+        }
         disposeIntro()
         scope.cancel()
         super.dismiss()
@@ -893,6 +896,12 @@ class VRPresentation(
 
     @Suppress("DEPRECATION")
     private fun render() {
+        if (appNav.current !is Destination.PhotoViewer && ::photoViewerScreen.isInitialized) {
+            photoViewerScreen.cleanup()
+        }
+        if (appNav.current !is Destination.Settings && ::settingsScreen.isInitialized) {
+            settingsScreen.cleanup()
+        }
         if (::sidebarView.isInitialized) {
             sidebarView.updateActiveDestination(appNav.current)
         }
@@ -968,9 +977,6 @@ class VRPresentation(
     }
 
     fun popTo(predicate: (Destination) -> Boolean) {
-        if (appNav.current is Destination.Settings) {
-            settingsScreen.cleanup()
-        }
         if (appNav.popTo(predicate)) {
             render()
         }
@@ -982,9 +988,6 @@ class VRPresentation(
     }
 
     private fun navigateTo(destination: Destination) {
-        if (appNav.current is Destination.Settings && destination !is Destination.Settings) {
-            settingsScreen.cleanup()
-        }
         appNav.navigateTo(destination)
         render()
     }
@@ -1125,10 +1128,6 @@ class VRPresentation(
                 current is Destination.NetworkSftpFiles -> networkSftpScreen.handleBack(current.server)
                 current is Destination.NetworkWebdavFiles -> networkWebdavScreen.handleBack(current.server)
                 current is Destination.NetworkHome -> networkHomeScreen.handleBack()
-                current is Destination.Settings -> {
-                    settingsScreen.cleanup()
-                    false
-                }
                 else -> false
             }
         if (!handled) {

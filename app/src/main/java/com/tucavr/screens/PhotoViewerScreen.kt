@@ -3,6 +3,7 @@ package com.tucavr.screens
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -25,12 +26,25 @@ import com.tucavr.photos.PhotoFormat
 import com.tucavr.photos.PhotoProjection
 import com.tucavr.photos.PhotoStereoMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * Runs [block] on IO and returns its result even when the calling job was cancelled meanwhile. A plain
+ * withContext(Dispatchers.IO) drops the result of a cancelled caller (prompt cancellation), which would lose a
+ * Bitmap already handed to native. The inner switch resumes into the NonCancellable context, and the outer
+ * withContext(NonCancellable) keeps the dispatcher, so neither drops the result.
+ */
+internal suspend fun <T> withIoUncancelled(block: () -> T): T = withContext(NonCancellable) { withContext(Dispatchers.IO) { block() } }
 
 /**
  * Visualizador imersivo de fotos 360° e 3D estereoscópicas para Meta Quest 3 (T8.5).
@@ -54,6 +68,21 @@ class PhotoViewerScreen(
     private var slideshowIntervalSec: Int = 5
     private var slideshowJob: Job? = null
     private var loadingJob: Job? = null
+    private var isShown: Boolean = false
+
+    /**
+     * One decode at a time: cancelling loadingJob does not stop a running BitmapFactory decode, so rapid Next presses
+     * would otherwise decode several 256 MiB stills at once. Kept apart from [photoLock] so that [cleanup] and a
+     * format change do not wait for a decode.
+     */
+    private val decodeLock = Mutex()
+
+    /**
+     * Orders the work on the photo native shows: the copy into native runs on IO, so a format change or [cleanup]
+     * must wait for it, or it would recycle a Bitmap native is reading or be overwritten by that load. Every native
+     * photo load and clear, [currentPhoto] change and recycle of a Bitmap native took happens while holding it.
+     */
+    private val photoLock = Mutex()
 
     // UI elements
     private var counterView: TextView? = null
@@ -74,6 +103,7 @@ class PhotoViewerScreen(
         entries: List<MediaEntry>,
         initialIndex: Int = 0,
     ) {
+        isShown = true
         photoList = if (entries.isNotEmpty()) entries else listOf(initialEntry)
         currentIndex =
             if (initialIndex in photoList.indices) {
@@ -98,7 +128,7 @@ class PhotoViewerScreen(
                 context,
                 title = context.getString(R.string.photo_viewer_title),
                 subtitle = photoList.getOrNull(currentIndex)?.name ?: "",
-                onBack = { exitViewer() },
+                onBack = onBack,
             )
         titleHeaderView = header.findViewById(VoidPanelChrome.ID_SUBTITLE)
         root.addView(header)
@@ -131,7 +161,10 @@ class PhotoViewerScreen(
             VoidButton(context, VoidButtonStyle.SECONDARY).apply {
                 text = "◀  " + context.getString(R.string.photo_viewer_prev)
                 minHeight = VoidTheme.dpToPx(context, 48f)
-                setOnClickListener { showPreviousPhoto() }
+                setOnClickListener {
+                    showPreviousPhoto()
+                    restartRunningSlideshow()
+                }
             }
         navRow.addView(prevButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -150,7 +183,10 @@ class PhotoViewerScreen(
             VoidButton(context, VoidButtonStyle.SECONDARY).apply {
                 text = context.getString(R.string.photo_viewer_next) + "  ▶"
                 minHeight = VoidTheme.dpToPx(context, 48f)
-                setOnClickListener { showNextPhoto() }
+                setOnClickListener {
+                    showNextPhoto()
+                    restartRunningSlideshow()
+                }
             }
         navRow.addView(nextButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         content.addView(navRow)
@@ -353,50 +389,98 @@ class PhotoViewerScreen(
         loadingJob?.cancel()
         loadingJob =
             scope.launch {
+                val loadJob = coroutineContext.job
                 val photo =
-                    withContext(Dispatchers.IO) {
-                        PhotoDecoder.decodePhoto(entry.path)
+                    decodeLock.withLock {
+                        if (!loadJob.isActive) return@withLock null
+                        val decoded = withIoUncancelled { decodeOrNull(entry.path) }
+                        // Freed before the next queued decode starts, not after this job resumes.
+                        if (!loadJob.isActive) decoded?.bitmap?.recycle()
+                        decoded
                     }
-
-                loadingSpinner?.visibility = View.GONE
-
-                if (photo != null) {
-                    currentPhoto = photo
-                    val rgba = photo.toRgbaByteArray()
-                    val screenMode = photo.format.toScreenMode()
-
-                    activity.loadPhoto(rgba, photo.width, photo.height, screenMode)
-
-                    // Atualizar labels informativos
-                    dimensionsLabel?.text =
-                        if (photo.isDownscaled) {
-                            context.getString(
-                                R.string.photo_viewer_downscale_format,
-                                photo.originalWidth, photo.originalHeight, photo.width, photo.height,
-                            )
-                        } else {
-                            context.getString(
-                                R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
-                            )
+                // NonCancellable while waiting too: a load cancelled there still frees the Bitmap it decoded.
+                withContext(NonCancellable) {
+                    photoLock.withLock {
+                        if (!loadJob.isActive) {
+                            photo?.bitmap?.recycle()
+                            return@withLock
                         }
+                        loadingSpinner?.visibility = View.GONE
+                        if (photo == null) {
+                            showLoadError()
+                            return@withLock
+                        }
+                        // The previous still's pixels were copied into native when it loaded, so its Bitmap
+                        // (256 MiB at 8192x8192) is freed now rather than at a later GC, before the next copy into
+                        // native is allocated.
+                        currentPhoto?.bitmap?.recycle()
+                        currentPhoto = null
+                        if (!withIoUncancelled { activity.loadPhoto(photo.bitmap, photo.format.toScreenMode()) }) {
+                            photo.bitmap.recycle()
+                            if (loadJob.isActive) showLoadError() else dropPhoto()
+                            return@withLock
+                        }
+                        // Native shows this photo now, so it is currentPhoto even if the load was cancelled meanwhile:
+                        // the next load or cleanup then finds it and frees it.
+                        currentPhoto = photo
+                        if (!loadJob.isActive) return@withLock
 
-                    val projLabel =
-                        when (photo.format.projection) {
-                            PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
-                            PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
-                            PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
-                        }
-                    val stereoLabel =
-                        when (photo.format.stereoMode) {
-                            PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
-                            PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
-                            PhotoStereoMode.MONO -> ""
-                        }
-                    projectionLabel?.text = projLabel + stereoLabel
-                } else {
-                    projectionLabel?.text = context.getString(R.string.photo_viewer_error)
+                        // Atualizar labels informativos
+                        dimensionsLabel?.text =
+                            if (photo.isDownscaled) {
+                                context.getString(
+                                    R.string.photo_viewer_downscale_format,
+                                    photo.originalWidth, photo.originalHeight, photo.width, photo.height,
+                                )
+                            } else {
+                                context.getString(
+                                    R.string.photo_viewer_dimensions_format, photo.originalWidth, photo.originalHeight,
+                                )
+                            }
+
+                        val projLabel =
+                            when (photo.format.projection) {
+                                PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
+                                PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
+                                PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                            }
+                        val stereoLabel =
+                            when (photo.format.stereoMode) {
+                                PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
+                                PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
+                                PhotoStereoMode.MONO -> ""
+                            }
+                        projectionLabel?.text = projLabel + stereoLabel
+                    }
                 }
             }
+    }
+
+    /**
+     * An 8192x8192 still needs 256 MiB of native heap per copy, so a decode can run out of memory. Thrown out of
+     * loadingJob, the error would reach VRPresentation's scope, which has no exception handler, and crash the app;
+     * the viewer shows its load error instead.
+     */
+    private fun decodeOrNull(path: String): DecodedPhoto? =
+        try {
+            PhotoDecoder.decodePhoto(path)
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "Out of memory decoding $path", e)
+            null
+        }
+
+    /** Unloads the photo from native and frees its Bitmap. Called holding [photoLock]. */
+    private fun dropPhoto() {
+        activity.clearPhoto()
+        currentPhoto?.bitmap?.recycle()
+        currentPhoto = null
+    }
+
+    /** Clears the still native is showing: it is the previous photo, not the one that failed to load. */
+    private fun showLoadError() {
+        dropPhoto()
+        dimensionsLabel?.text = null
+        projectionLabel?.text = context.getString(R.string.photo_viewer_error)
     }
 
     private fun showNextPhoto() {
@@ -437,11 +521,22 @@ class PhotoViewerScreen(
         }
     }
 
+    /**
+     * After a manual Next or Prev, the slideshow loop would still tick on its old schedule and could cancel the photo
+     * the user picked before it shows; restarted, it waits for that load and counts a whole interval from there.
+     */
+    private fun restartRunningSlideshow() {
+        if (isSlideshowRunning) startSlideshow()
+    }
+
     private fun startSlideshow() {
         slideshowJob?.cancel()
         slideshowJob =
             scope.launch {
                 while (isActive && isSlideshowRunning) {
+                    // Each photo shows for the whole interval: counted from a tick, a decode longer than the interval
+                    // would be cancelled by the next tick every time, and no photo would ever show.
+                    loadingJob?.join()
                     delay(slideshowIntervalSec * 1000L)
                     if (!isActive || !isSlideshowRunning) break
                     showNextPhoto()
@@ -465,34 +560,53 @@ class PhotoViewerScreen(
 
     private fun applyManualFormat(format: PhotoFormat) {
         val photo = currentPhoto ?: return
-        val updatedPhoto = photo.copy(format = format)
-        currentPhoto = updatedPhoto
-        val rgba = updatedPhoto.toRgbaByteArray()
-        activity.loadPhoto(rgba, updatedPhoto.width, updatedPhoto.height, format.toScreenMode())
+        scope.launch {
+            photoLock.withLock {
+                // The tap was for the photo shown then; if a load replaced it while this waited, leave the new one.
+                if (currentPhoto !== photo) return@withLock
+                val updatedPhoto = photo.copy(format = format)
+                if (!withIoUncancelled { activity.loadPhoto(updatedPhoto.bitmap, format.toScreenMode()) }) {
+                    showLoadError()
+                    return@withLock
+                }
+                currentPhoto = updatedPhoto
 
-        val projLabel =
-            when (format.projection) {
-                PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
-                PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
-                PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                val projLabel =
+                    when (format.projection) {
+                        PhotoProjection.EQUIRECTANGULAR_360 -> context.getString(R.string.photo_viewer_projection_360)
+                        PhotoProjection.VR_180 -> context.getString(R.string.photo_viewer_projection_180)
+                        PhotoProjection.FLAT -> context.getString(R.string.photo_viewer_projection_flat)
+                    }
+                val stereoLabel =
+                    when (format.stereoMode) {
+                        PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
+                        PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
+                        PhotoStereoMode.MONO -> ""
+                    }
+                projectionLabel?.text = projLabel + stereoLabel
             }
-        val stereoLabel =
-            when (format.stereoMode) {
-                PhotoStereoMode.SIDE_BY_SIDE -> " · " + context.getString(R.string.photo_viewer_stereo_sbs)
-                PhotoStereoMode.OVER_UNDER -> " · " + context.getString(R.string.photo_viewer_stereo_ou)
-                PhotoStereoMode.MONO -> ""
-            }
-        projectionLabel?.text = projLabel + stereoLabel
+        }
     }
 
     /**
-     * Encerra a visualização, descarrega a textura estática da GPU e retorna à tela anterior.
+     * Stops the slideshow and any load, unloads the photo from native and frees its Bitmap. VRPresentation calls it
+     * whenever it renders a screen other than the viewer, so every way out (header back, controller Back, the
+     * sidebar, a pop) unloads the photo; a no-op when the viewer is not shown.
      */
-    fun exitViewer() {
+    fun cleanup() {
+        if (!isShown) return
+        isShown = false
         isSlideshowRunning = false
         slideshowJob?.cancel()
         loadingJob?.cancel()
-        activity.clearPhoto()
-        onBack()
+        // Undispatched, it unloads the photo before returning unless a load holds photoLock; NonCancellable, it still
+        // unloads it once that load ends when VRPresentation.dismiss cancels the scope right after this call.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { photoLock.withLock { dropPhoto() } }
+        }
+    }
+
+    private companion object {
+        const val TAG = "PhotoViewerScreen"
     }
 }

@@ -2,12 +2,12 @@ package com.tucavr.photos
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
-import java.nio.ByteBuffer
 
 /**
  * Representação de uma foto decodificada pronta para consumo em VR e renderização (T8.2).
@@ -22,16 +22,6 @@ data class DecodedPhoto(
 ) {
     val isDownscaled: Boolean
         get() = PhotoDecoder.isDownscaled(originalWidth, originalHeight, width, height)
-
-    /**
-     * Converte os pixels do Bitmap (ARGB_8888) em um array de bytes RGBA cru
-     * pronto para upload direto via JNI em buffers Vulkan / GLES.
-     */
-    fun toRgbaByteArray(): ByteArray {
-        val byteBuffer = ByteBuffer.allocate(bitmap.byteCount)
-        bitmap.copyPixelsToBuffer(byteBuffer)
-        return byteBuffer.array()
-    }
 }
 
 /**
@@ -44,11 +34,11 @@ object PhotoDecoder {
     const val MAX_TEXTURE_HEIGHT = 8192
 
     /**
-     * [DecodedPhoto.toRgbaByteArray] copies the whole image into one Java-heap array, and a Quest 3 app without
-     * largeHeap grows its heap to 256 MiB at most. 8192x4096 (128 MiB) is the size that already fit; 8192x8192 would
-     * take the whole heap.
+     * The Bitmap's pixels live in the native heap (API 26+) and reach the renderer through JNI without a Java-heap
+     * copy, so the 256 MiB heap growth limit of a Quest 3 does not bound them. Each RGBA copy of an 8192x8192 still
+     * is 256 MiB: the Bitmap, the native buffer and the Vulkan staging buffer.
      */
-    const val MAX_TEXTURE_PIXELS = 8192L * 4096L
+    const val MAX_TEXTURE_PIXELS = 8192L * 8192L
 
     /**
      * Power-of-two inSampleSize that brings the image within [maxWidth] x [maxHeight] and [maxPixels].
@@ -157,12 +147,16 @@ object PhotoDecoder {
         val sampleSize = calculateInSampleSize(effectiveW, effectiveH, MAX_TEXTURE_WIDTH, MAX_TEXTURE_HEIGHT)
 
         // 4. Decodificação completa com subsample
+        // Native uploads the pixels as sRGB. With no preferred colour space BitmapFactory keeps the image's own, so a
+        // Display P3 photo would reach native as P3 values; with sRGB the codec converts them while decoding
+        // (SkAndroidCodec::computeOutputColorSpace returns the preferred space).
         val decodeOptions =
             BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
-        val rawBitmap = BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null
+        val rawBitmap = toArgb8888(BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null) ?: return null
 
         // 5. Aplicar rotação EXIF se necessário
         val finalBitmap =
@@ -213,12 +207,15 @@ object PhotoDecoder {
         val effectiveH = if (degrees == 90f || degrees == 270f) origW else origH
 
         val sampleSize = calculateInSampleSize(effectiveW, effectiveH, MAX_TEXTURE_WIDTH, MAX_TEXTURE_HEIGHT)
+        // sRGB for the same reason as in decodePhoto(filePath).
         val decodeOptions =
             BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
-        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null
+        val rawBitmap =
+            toArgb8888(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null) ?: return null
 
         val finalBitmap =
             if (degrees != 0f) {
@@ -240,6 +237,18 @@ object PhotoDecoder {
             originalHeight = origH,
             format = format,
         )
+    }
+
+    /**
+     * The native photo loader takes RGBA_8888 only, but BitmapFactory does not honour an ARGB_8888 request for a
+     * high-precision source: Skia's SkAndroidCodec::computeOutputColorType decodes a 16-bit PNG as RGBA_F16 (and a
+     * 10-bit image as RGBA_1010102) whatever the preferred config. Returns null when the copy cannot be allocated.
+     */
+    private fun toArgb8888(bitmap: Bitmap): Bitmap? {
+        if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+        val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        bitmap.recycle()
+        return converted
     }
 
     /**

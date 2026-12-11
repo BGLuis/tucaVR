@@ -65,6 +65,7 @@ class SettingsScreen(
     var selectedCategory = initialCategory
         private set
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var isShown = false
     private lateinit var categoryViews: Map<Category, LinearLayout>
     private lateinit var optionsContainer: FrameLayout
 
@@ -110,6 +111,7 @@ class SettingsScreen(
     }
 
     fun render() {
+        isShown = true
         if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive != true) {
             scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         }
@@ -118,7 +120,7 @@ class SettingsScreen(
             VoidPanelChrome.buildHeader(
                 context,
                 title = context.getString(R.string.settings_title),
-                onBack = { handleExit() },
+                onBack = onBack,
             ),
         )
 
@@ -186,15 +188,16 @@ class SettingsScreen(
         host.showScreen(root)
     }
 
+    /**
+     * Stops the live telemetry and clears the preview rail. VRPresentation calls it whenever it renders a screen other
+     * than Settings, as it does for the photo viewer; a no-op when Settings is not shown.
+     */
     fun cleanup() {
+        if (!isShown) return
+        isShown = false
         scope.cancel()
         activity.statsTelemetryListeners.remove(telemetryListener)
         host.resetContextContent()
-    }
-
-    private fun handleExit() {
-        cleanup()
-        onBack()
     }
 
     private fun buildCategoriesColumn(): LinearLayout {
