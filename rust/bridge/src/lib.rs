@@ -816,6 +816,25 @@ pub extern "C" fn get_current_video_frame() -> *mut c_void {
     }
 }
 
+/// `get_current_video_frame` plus the frame's visible area, written to `crop` packed as
+/// `left << 48 | top << 32 | right << 16 | bottom` (right/bottom exclusive, see
+/// media_logic::crop::pack_crop). `0` means "sample the whole buffer". `crop` is left as is when
+/// no frame is returned.
+#[no_mangle]
+pub extern "C" fn get_current_video_frame_with_crop(crop: *mut u64) -> *mut c_void {
+    // try_lock for the same reason as get_current_video_frame.
+    let Ok(controller) = CONTROLLER.try_lock() else {
+        return std::ptr::null_mut();
+    };
+    let (frame, packed) = controller.get_current_frame_with_crop();
+    if !frame.is_null() && !crop.is_null() {
+        unsafe {
+            *crop = packed;
+        }
+    }
+    frame
+}
+
 // Cache do ultimo valor lido de cada contador de instrumentacao — usado
 // quando CONTROLLER.try_lock() falha por contencao (load()/seek() em
 // andamento). Achado desta sessao (docs/NETWORK-IO-PERFORMANCE.md): as
