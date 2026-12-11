@@ -195,6 +195,23 @@ class CodecCapabilityManagerTest {
     }
 
     @Test
+    fun `nativeDecoderList keeps list order and the hardware flag of video decoders only`() {
+        CodecCapabilityManager.provider =
+            FakeCodecInfoProvider(
+                listOf(
+                    CodecDecoderInfo("video/hevc", "c2.qti.hevc.decoder", true, false, true),
+                    CodecDecoderInfo("audio/mp4a-latm", "c2.android.aac.decoder", false, true, false),
+                    CodecDecoderInfo("video/hevc", "c2.android.hevc.decoder", false, true, false),
+                ),
+            )
+
+        assertEquals(
+            "video/hevc\tc2.qti.hevc.decoder\t1\nvideo/hevc\tc2.android.hevc.decoder\t0",
+            CodecCapabilityManager.nativeDecoderList(),
+        )
+    }
+
+    @Test
     fun `unknown video codec returns generic unsupported error`() {
         CodecCapabilityManager.provider = FakeCodecInfoProvider(emptyList())
 

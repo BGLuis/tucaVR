@@ -3,10 +3,13 @@
 #include <cassert>
 #include <cstdio>
 
+using vrplayer::ChooseVideoLayerExtent;
 using vrplayer::ComputeEyeCrop;
+using vrplayer::ComputeFlatVideoLayerExtent;
 using vrplayer::ComputeVideoLayerExtent;
 using vrplayer::DirectVideoLayerInputs;
 using vrplayer::ShouldUseDirectVideoLayer;
+using vrplayer::VideoLayerExtent;
 using vrplayer::VideoLayerLayout;
 
 static DirectVideoLayerInputs EligibleInputs() {
@@ -88,10 +91,6 @@ static void TestEveryDisqualifierFallsBackToTheEyeBuffer() {
     assert(!ShouldUseDirectVideoLayer(in));
 
     in = EligibleInputs();
-    in.photoActive = true;
-    assert(!ShouldUseDirectVideoLayer(in));
-
-    in = EligibleInputs();
     in.chromaKeyActive = true;
     assert(!ShouldUseDirectVideoLayer(in));
 
@@ -104,6 +103,69 @@ static void TestEveryDisqualifierFallsBackToTheEyeBuffer() {
     in.swapchainsReady = false;
     assert(!ShouldUseDirectVideoLayer(in));
     printf("[PASS] TestEveryDisqualifierFallsBackToTheEyeBuffer\n");
+}
+
+static DirectVideoLayerInputs PhotoInputs(ScreenMode mode) {
+    DirectVideoLayerInputs in = EligibleInputs();
+    in.hasVideoFrame = false;
+    in.photoActive = true;
+    in.screenMode = mode;
+    in.equirectSupported = true;
+    in.contentFitsLayer = true;
+    return in;
+}
+
+static void TestPhotoUsesTheLayerInFlatAndEquirectModes() {
+    for (ScreenMode mode : {ScreenMode::Flat2D, ScreenMode::SBS, ScreenMode::SBSHalf, ScreenMode::OU,
+                            ScreenMode::OUHalf, ScreenMode::Sphere360, ScreenMode::Sphere180}) {
+        assert(vrplayer::IsVideoLayerCandidate(PhotoInputs(mode)));
+        assert(ShouldUseDirectVideoLayer(PhotoInputs(mode)));
+    }
+    // A photo shown over a paused video is still a photo: the decoded frame does not disqualify it.
+    DirectVideoLayerInputs in = PhotoInputs(ScreenMode::Flat2D);
+    in.hasVideoFrame = true;
+    assert(ShouldUseDirectVideoLayer(in));
+
+    in = PhotoInputs(ScreenMode::Sphere360);
+    in.contentFitsLayer = false;
+    assert(!ShouldUseDirectVideoLayer(in));
+    printf("[PASS] TestPhotoUsesTheLayerInFlatAndEquirectModes\n");
+}
+
+static void TestPhotoKeepsTheEyeBufferForAlphaAndOtherProjections() {
+    DirectVideoLayerInputs in = PhotoInputs(ScreenMode::SBS);
+    in.packedAlphaActive = true;
+    assert(!vrplayer::IsVideoLayerCandidate(in));
+
+    in = PhotoInputs(ScreenMode::Flat2D);
+    in.chromaKeyActive = true;
+    assert(!vrplayer::IsVideoLayerCandidate(in));
+
+    for (ScreenMode mode :
+         {ScreenMode::Fisheye190, ScreenMode::Fisheye190SBS, ScreenMode::Cubemap3x2, ScreenMode::Cubemap6x1,
+          ScreenMode::Cubemap3x2SBS, ScreenMode::EAC3x2, ScreenMode::EAC3x2SBS}) {
+        assert(!vrplayer::IsVideoLayerCandidate(PhotoInputs(mode)));
+    }
+
+    in = PhotoInputs(ScreenMode::Flat2D);
+    in.featureEnabled = false;
+    assert(!vrplayer::IsVideoLayerCandidate(in));
+    printf("[PASS] TestPhotoKeepsTheEyeBufferForAlphaAndOtherProjections\n");
+}
+
+static void TestPhotoZoomAndPanMoveTheLayer() {
+    const vrplayer::PhotoPlacement still = vrplayer::ComputePhotoPlacement(1.6f, 0.9f, 1.0f, 0.0f, 0.0f);
+    assert(still.offsetX == 0.0f && still.offsetY == 0.0f);
+    assert(still.width == 1.6f && still.height == 0.9f);
+
+    const vrplayer::PhotoPlacement zoomed = vrplayer::ComputePhotoPlacement(1.6f, 0.9f, 2.5f, -0.3f, 0.2f);
+    assert(zoomed.offsetX == -0.3f && zoomed.offsetY == 0.2f);
+    assert(zoomed.width == 1.6f * 2.5f && zoomed.height == 0.9f * 2.5f);
+
+    // An unset zoom shows the photo at the screen size instead of collapsing it.
+    const vrplayer::PhotoPlacement unset = vrplayer::ComputePhotoPlacement(1.6f, 0.9f, 0.0f, 0.0f, 0.0f);
+    assert(unset.width == 1.6f && unset.height == 0.9f);
+    printf("[PASS] TestPhotoZoomAndPanMoveTheLayer\n");
 }
 
 static void TestCurvedScreenNeedsTheCylinderExtension() {
@@ -212,6 +274,147 @@ static void TestTargetResolutionClamping() {
     printf("[PASS] TestTargetResolutionClamping\n");
 }
 
+static void TestSmallSizeChangesKeepTheSwapchains() {
+    const VideoLayerExtent current{2000, 1124};
+    const VideoLayerExtent full{3840, 2160};
+    assert(ChooseVideoLayerExtent(current, full, current, full) == current);
+    assert(ChooseVideoLayerExtent({}, full, current, full) == current);
+    // Within 15% on both axes, either way: kept.
+    assert(ChooseVideoLayerExtent(current, full, {2300, 1292}, full) == current);
+    assert(ChooseVideoLayerExtent(current, full, {1700, 956}, full) == current);
+    // Past 15% on one axis: rebuilt.
+    assert((ChooseVideoLayerExtent(current, full, {2302, 1294}, full) == VideoLayerExtent{2302, 1294}));
+    assert((ChooseVideoLayerExtent(current, full, {1698, 954}, full) == VideoLayerExtent{1698, 954}));
+    // A rebuild close to the full size takes the full size, and the full size is kept down to 15% below it.
+    assert(ChooseVideoLayerExtent(current, full, {3400, 1912}, full) == full);
+    assert(ChooseVideoLayerExtent({}, full, {3400, 1912}, full) == full);
+    assert(ChooseVideoLayerExtent(full, full, {3264, 1836}, full) == full);
+    assert((ChooseVideoLayerExtent(full, full, {3262, 1834}, full) == VideoLayerExtent{3262, 1834}));
+    printf("[PASS] TestSmallSizeChangesKeepTheSwapchains\n");
+}
+
+// The threshold absorbs screen movement, not a change of source: each video gets swapchains of its own size.
+static void TestNewSourceGetsItsOwnSize() {
+    const VideoLayerExtent hd{1920, 1080};
+    const VideoLayerExtent dci2k{2048, 1080};
+    assert(ChooseVideoLayerExtent(hd, hd, dci2k, dci2k) == dci2k);
+    const VideoLayerExtent scope800{1920, 800};
+    const VideoLayerExtent scope816{1920, 816};
+    assert(ChooseVideoLayerExtent(scope800, scope800, scope816, scope816) == scope816);
+    // A smaller video does not keep a larger swapchain.
+    const VideoLayerExtent panel{2000, 1124};
+    assert(ChooseVideoLayerExtent(panel, VideoLayerExtent{3840, 2160}, hd, hd) == hd);
+    printf("[PASS] TestNewSourceGetsItsOwnSize\n");
+}
+
+struct ResizeRun {
+    VideoLayerExtent last;
+    uint32_t rebuilds = 0; // not counting the first creation
+    bool shrank = false;
+};
+
+// Feeds one wanted size per frame through ChooseVideoLayerExtent, as PrepareVideoLayerChains does, and checks that the
+// swapchains never lag the wanted size by more than the threshold.
+template <typename WantedForFrame>
+static ResizeRun SimulateFrames(VideoLayerExtent start, int frames, VideoLayerExtent full,
+                                WantedForFrame wantedForFrame) {
+    ResizeRun run{start};
+    for (int frame = 0; frame <= frames; frame++) {
+        const VideoLayerExtent wanted = wantedForFrame(frame);
+        const VideoLayerExtent chosen = ChooseVideoLayerExtent(run.last, full, wanted, full);
+        if (!(chosen == run.last)) {
+            if (run.last.width != 0) {
+                run.rebuilds++;
+                run.shrank = run.shrank || chosen.width < run.last.width || chosen.height < run.last.height;
+            }
+            // A size a few pixels short of the full one would only cost one more rebuild later.
+            assert(chosen == full || !vrplayer::WithinVideoLayerResizeThreshold(chosen, full));
+            run.last = chosen;
+        }
+        assert(vrplayer::WithinVideoLayerResizeThreshold(run.last, wanted));
+    }
+    return run;
+}
+
+// Issue #300: the layer follows the screen the user sees, not the environment's default placement.
+static void TestDraggingTheScreenCloserReachesFullSizeWithFewRebuilds() {
+    constexpr uint32_t kLimit = 8192;
+    constexpr float k16x9 = 16.0f / 9.0f;
+    const VideoLayerExtent full = ComputeVideoLayerExtent(3840, 2160, VideoLayerLayout::Mono, kLimit, kLimit);
+    const auto cinemaAt = [&](float distance) {
+        return ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::Mono, kLimit, kLimit, 6.0f, 3.375f, distance,
+                                           k16x9);
+    };
+
+    // Cinema screen 6.0 x 3.375 m pulled from 7.5 m to 1.5 m, 1 cm per frame.
+    const ResizeRun pulled =
+        SimulateFrames({}, 600, full, [&](int frame) { return cinemaAt(7.5f - 0.01f * static_cast<float>(frame)); });
+    assert(pulled.last == full);
+    assert(!pulled.shrank && pulled.rebuilds >= 1 && pulled.rebuilds <= 6);
+
+    // Same screen at 7.5 m, resized from 6 m to 12 m wide, 1 cm per frame.
+    const ResizeRun scaled = SimulateFrames({}, 600, full, [&](int frame) {
+        const float width = 6.0f + 0.01f * static_cast<float>(frame);
+        return ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::Mono, kLimit, kLimit, width, width / k16x9,
+                                           7.5f, k16x9);
+    });
+    assert(scaled.last == full);
+    assert(!scaled.shrank && scaled.rebuilds >= 1 && scaled.rebuilds <= 6);
+
+    // Cinema as configured (8.0 x 4.5 m at 7.8 m), pulled to the 0.8 m limit.
+    const ResizeRun cinema = SimulateFrames({}, 700, full, [&](int frame) {
+        const float distance = 7.8f - 0.01f * static_cast<float>(frame);
+        return ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::Mono, kLimit, kLimit, 8.0f, 4.5f, distance,
+                                           k16x9);
+    });
+    assert(cinema.last == full);
+    assert(!cinema.shrank && cinema.rebuilds >= 1 && cinema.rebuilds <= 6);
+
+    // A hand holding the screen at 6 m shakes it by 2 cm: the size wanted changes every frame, the swapchains stay put.
+    const VideoLayerExtent settled = cinemaAt(6.0f);
+    assert(settled.width < full.width && settled.height < full.height);
+    const ResizeRun shaken = SimulateFrames(
+        settled, 200, full, [&](int frame) { return cinemaAt(6.0f + ((frame % 2 == 0) ? 0.02f : -0.02f)); });
+    assert(shaken.rebuilds == 0);
+
+    // From full size, the screen goes back and forth 1 cm per frame between 4.8 and 5.4 m, across the distance where
+    // the full size is left (~5.10 m) and the one where a first creation would take it (~4.96 m): one rebuild on the
+    // way out, then the smaller swapchains hold, as going back to full needs a size 15% past them.
+    const ResizeRun swayed = SimulateFrames(full, 1200, full, [&](int frame) {
+        const int phase = frame % 120;
+        const float offset = 0.01f * static_cast<float>(phase < 60 ? phase : 120 - phase);
+        return cinemaAt(4.8f + offset);
+    });
+    assert(swayed.rebuilds == 1);
+
+    // Void (2.4 m away) at full size, resized back and forth between 2.82 and 2.92 m wide, across the width where a
+    // first creation would take the full size (~2.9 m): one rebuild on the way down, then none.
+    const ResizeRun resized = SimulateFrames(full, 1000, full, [&](int frame) {
+        const int phase = frame % 20;
+        const float width = 2.82f + 0.01f * static_cast<float>(phase < 10 ? phase : 20 - phase);
+        return ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::Mono, kLimit, kLimit, width, width / k16x9,
+                                           2.4f, k16x9);
+    });
+    assert(resized.rebuilds == 1);
+    printf("[PASS] TestDraggingTheScreenCloserReachesFullSizeWithFewRebuilds\n");
+}
+
+// Issue #300: a Half SBS eye keeps every column in Cinema, where a 4K 2D picture is downscaled.
+static void TestHalfStereoKeepsItsDisplayFootprint() {
+    constexpr uint32_t kLimit = 8192;
+    constexpr float k16x9 = 16.0f / 9.0f;
+    const auto halfSbs = ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::SideBySide, kLimit, kLimit, 6.0f,
+                                                     3.375f, 7.5f, k16x9);
+    assert(halfSbs.width == 1920 && halfSbs.height == 2160);
+    const auto halfOu =
+        ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::OverUnder, kLimit, kLimit, 6.0f, 3.375f, 7.5f, k16x9);
+    assert(halfOu.width == 3840 && halfOu.height == 1080);
+    const auto flat4k =
+        ComputeFlatVideoLayerExtent(3840, 2160, VideoLayerLayout::Mono, kLimit, kLimit, 6.0f, 3.375f, 7.5f, k16x9);
+    assert(flat4k.width < 3840 && flat4k.height >= 1226);
+    printf("[PASS] TestHalfStereoKeepsItsDisplayFootprint\n");
+}
+
 static void TestEyeCropRectangles() {
     auto mono = ComputeEyeCrop(VideoLayerLayout::Mono, 1, false);
     assert(mono.offsetU == 0.0f && mono.offsetV == 0.0f && mono.scaleU == 1.0f && mono.scaleV == 1.0f);
@@ -248,11 +451,18 @@ int main() {
     TestSphereFitsOnlyWithoutDownscale();
     TestEquirectAnglesCoverTheRightPortionOfTheSphere();
     TestEveryDisqualifierFallsBackToTheEyeBuffer();
+    TestPhotoUsesTheLayerInFlatAndEquirectModes();
+    TestPhotoKeepsTheEyeBufferForAlphaAndOtherProjections();
+    TestPhotoZoomAndPanMoveTheLayer();
     TestCurvedScreenNeedsTheCylinderExtension();
     TestLayoutFollowsTheScreenMode();
     TestExtentFollowsPerEyeContent();
     TestOversizeContentIsClampedKeepingAspect();
     TestTargetResolutionClamping();
+    TestSmallSizeChangesKeepTheSwapchains();
+    TestNewSourceGetsItsOwnSize();
+    TestDraggingTheScreenCloserReachesFullSizeWithFewRebuilds();
+    TestHalfStereoKeepsItsDisplayFootprint();
     TestEyeCropRectangles();
     TestSwappedEyesExchangeTheHalves();
     printf("--- All video_layer.h unit tests passed successfully! ---\n");

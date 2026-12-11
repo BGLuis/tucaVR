@@ -38,7 +38,7 @@ flowchart TB
         VRPres["VRPresentation (screen host: AppNavigator + screens/*)"]
         VRCtrl["VRControlsPresentation (VR Controls Bar)"]
         VRModal["VRModalPresentation (Dialogs and Modals)"]
-        VRBrowser["VRWebBrowserPresentation (Compose + GeckoView)"]
+        VRBrowser["VRWebBrowserPresentation (Compose + WebView)"]
         Crypto["EncryptedSharedPreferences (Credentials)"]
         RoomDB["Room DB (Playback History)"]
     end
@@ -176,7 +176,7 @@ The `ScreenMode` enumeration is synchronized across Rust, C++ and Kotlin (see `n
 
 ## 4. User Interface Pipeline (VirtualDisplay & Presentation)
 
-To provide a rich, dynamic and consistent user interface on the Quest without breaking the `NativeActivity vr_only` mode, tucaVR renders standard Android interfaces directly into operating-system-managed `VirtualDisplay`s. The main panels use classic Views (`com.tucavr.designsystem`); the in-app web browser panel uses Jetpack Compose hosting a GeckoView.
+To provide a rich, dynamic and consistent user interface on the Quest without breaking the `NativeActivity vr_only` mode, tucaVR renders standard Android interfaces directly into operating-system-managed `VirtualDisplay`s. The main panels use classic Views (`com.tucavr.designsystem`); the in-app web browser panel uses Jetpack Compose hosting Android System WebView.
 
 ```mermaid
 sequenceDiagram
@@ -213,8 +213,8 @@ The system allocates four simultaneous, independent `VirtualDisplay`s (see the c
    - **Zone 2: Content (1200px):** Primary browsing viewport (file lists/grids, server catalogs, settings option categories).
    - **Zone 3: Context Rail (432px):** Dynamic context pane (selected file details with metadata/preview, live telemetry preview rail in settings, direct action buttons). Single tap on a file selects and populates Zone 3; a second tap or the Play button in Zone 3 begins playback directly.
 2. **Playback Controls Bar (`controlsVirtualDisplay`):** `kControlsTexWidth = 1582`, `kControlsTexHeight = 800`, managed by `VRControlsPresentation`. A floating curved bar below the screen with Play/Pause, seek bar, volume, audio/subtitle selectors, and Stats for Nerds 3-state cycle toggle.
-3. **Modals, Dialogs & Docked Stats (`modalVirtualDisplay`):** `kModalTexWidth = 1024`, `kModalTexHeight = 768`, managed by `VRModalPresentation`. Floating quad for confirmation dialogs, resume prompts ("Retomar de XX:XX?"), and docked Stats for Nerds. In docked mode, the panel is positioned at radius 2.4m at an azimuth of ~38° to the right of the video screen, oriented with yaw facing $(0, y, 0)$ directly toward the viewer.
-4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + GeckoView, in `browser/`).
+3. **Modals, Dialogs & Docked Stats (`modalVirtualDisplay`):** `kModalTexWidth = 1024`, `kModalTexHeight = 768`, managed by `VRModalPresentation`. Floating quad for confirmation dialogs, resume prompts ("Retomar de XX:XX?"), and docked Stats for Nerds. In docked mode, the panel is positioned at radius 2.4m to the right of the video screen, oriented with yaw facing $(0, y, 0)$ directly toward the viewer. Its azimuth is computed (`ClearDockedAzimuthDeg` in `native/include/panel_visibility.h`) to clear the Main UI Canvas at its configured FOV and the browser: about 46° at FOV 50°, 56° at 80° and 66° at 100°.
+4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + Android System WebView, in `browser/`).
 
 ### 4.2 Interaction and Touch Synthesis (Controller Raycasting)
 
@@ -224,10 +224,11 @@ Interaction with the UI follows a real-time geometric precision pipeline:
 2. It projects a geometric laser ray $\vec{R}(t) = \vec{O} + t \cdot \vec{D}$ into 3D space.
 3. It performs geometric intersection testing:
    - **Cylindrical Canvas:** Uses `rayHitsCylinder` (`native/include/cylinder_hit.h` and `vr_player_input_vulkan.h`), solving the ray-cylinder quadratic equation for radius $R$ and angular span $[-\theta/2, +\theta/2]$, mapping intersections to UV coordinates $u = 0.5 - \text{atan2}(x, -z)/\text{centralAngle}$ and $v = 0.5 - y / \text{height}$.
-   - **Planar Quads:** Uses `rayHitsQuad` for the floating playback controls, browser, and modal panels (including azimuth-rotated docked stats quad at $+38^\circ$).
+   - **Planar Quads:** Uses `rayHitsQuad` for the floating playback controls, browser, and modal panels (including the azimuth-rotated docked stats quad).
 4. Converts the three-dimensional hit point into normalized UV coordinates $x, y \in [0.0, 1.0]$.
+   When the ray hits more than one panel, the frontmost drawn one wins. OpenXR composites layers in submission order without a depth test, so the UI panel layers are submitted back to front by head distance (the centered modal always last), and the pick follows that order (`OrderPanelsBackToFront` and `PickFrontmostPanel` in `native/include/panel_pick.h`).
 5. **Haptic Feedback:** When a controller ray enters a clickable element or interactive surface, optional hover haptics (`HOVER_HAPTICS`) emit a subtle 15ms pulse (amplitude 0.15).
-6. **Physical Back Controls:** The secondary B/Y controller buttons synthesize Back events when enabled (`BY_BUTTON_AS_BACK`), routed to the active presentation or navigation stack.
+6. **Physical Back Controls:** The secondary B/Y controller buttons synthesize Back events when enabled (`BY_BUTTON_AS_BACK`), routed to the active presentation or navigation stack. While the web browser is open, B/Y and the Menu short press leave the panels alone (the browser hides the Main UI Canvas and the controls).
 7. If there is a hit and the user pulls the trigger, C++ invokes through JNI:
 
    ```kotlin
@@ -281,6 +282,7 @@ graph TD
 3. The **`ndk::MediaCodec`** decoder decodes the packets directly into a native Android surface bound to an `AImageReader`.
 4. The `AImageReader` retains the output buffers as opaque `AHardwareBuffer*` pointers.
 5. C++ obtains the pointer through `get_current_video_frame()` and maps it directly into the Vulkan GPU via `VkImportAndroidHardwareBufferInfoANDROID`, without a single pixel byte passing through the CPU.
+6. The Vulkan renderer calls `get_current_video_frame_with_crop()` instead, which also returns the `AImage` crop rectangle: hardware decoders pad the buffer (an H.264 1080p frame can arrive in 1920x1088), and the imported `VkImage` must keep the buffer's full size, so the shaders sample only the visible area through a UV offset and scale (`native/include/video_crop.h`).
 
 ### 5.2 A/V Sync and Master Clock (`SyncManager`)
 
@@ -411,9 +413,9 @@ sequenceDiagram
     loop Sustained Graphics Loop (72 / 90 / 120 Hz)
         Cpp->>Ovr: xrWaitFrame()
         Cpp->>Ovr: xrBeginFrame()
-        Cpp->>Rust: get_current_video_frame() [try_lock]
+        Cpp->>Rust: get_current_video_frame_with_crop() [try_lock]
         alt New Frame Available
-            Rust-->>Cpp: AHardwareBuffer*
+            Rust-->>Cpp: AHardwareBuffer* + crop rectangle
             Cpp->>Vk: GetOrImportVideoFrame() (VkImage + YCbCr Sampler)
         else Lock Busy or No Frame
             Rust-->>Cpp: nullptr
@@ -443,12 +445,12 @@ sequenceDiagram
     Vid->>GPU: Decoding on dedicated silicon (Qualcomm VPU)
     GPU-->>IR: Decoded frame written to the internal Surface
     IR->>IR: AImageReader_acquireLatestImage()
-    IR-->>Vid: AHardwareBuffer*
-    Cpp->>Vid: get_current_video_frame()
-    Vid-->>Cpp: AHardwareBuffer*
+    IR-->>Vid: AHardwareBuffer* + AImage crop rectangle
+    Cpp->>Vid: get_current_video_frame_with_crop()
+    Vid-->>Cpp: AHardwareBuffer* + crop rectangle
     Cpp->>GPU: vkCreateImage(VkExternalMemoryImageCreateInfo)
     Cpp->>GPU: vkAllocateMemory(VkImportAndroidHardwareBufferInfoANDROID)
-    Cpp->>GPU: Fragment shader samples the texture via VkSamplerYcbcrConversion
+    Cpp->>GPU: Fragment shader samples the crop's visible area via VkSamplerYcbcrConversion
 ```
 
 ### 9.3 UI Interaction by Raycast and Touch Dispatch

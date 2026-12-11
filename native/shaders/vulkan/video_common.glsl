@@ -6,6 +6,20 @@
 layout(set = 0, binding = 0) uniform sampler2D videoTexture;
 layout(set = 0, binding = 1) uniform sampler3D lutTexture;
 
+// Visible area of the decoded frame in texture UV, offset in xy and scale in zw (vrplayer::ComputeVideoCropUv). Each
+// main() sets it from its push constants before sampling. Every tap is clamped to it, so neither the bilinear footprint
+// nor the SGSR1 and downscale neighbours reach the decoder's padding rows (#176).
+vec4 videoCrop = vec4(0.0, 0.0, 1.0, 1.0);
+
+// Frame UV in [0, 1] to texture UV inside the crop.
+vec2 CropVideoUv(vec2 uv) {
+    return videoCrop.xy + uv * videoCrop.zw;
+}
+
+vec3 SampleVideoTexel(vec2 uv) {
+    return texture(videoTexture, clamp(uv, videoCrop.xy, videoCrop.xy + videoCrop.zw)).rgb;
+}
+
 // RGB to YCbCr conversion (ITU-R BT.601) for illumination-invariant color distance measurement
 vec3 RgbToYcbcr(vec3 rgb) {
     float y  =  0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
@@ -138,15 +152,15 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
     vec2 dy = vec2(0.0, texelSize.y);
 
     // 9 taps: center, 4 cardinal, 4 diagonal
-    vec3 c  = texture(videoTexture, uv).rgb;
-    vec3 n  = texture(videoTexture, uv + dy).rgb;
-    vec3 s  = texture(videoTexture, uv - dy).rgb;
-    vec3 e  = texture(videoTexture, uv + dx).rgb;
-    vec3 w  = texture(videoTexture, uv - dx).rgb;
-    vec3 ne = texture(videoTexture, uv + dx + dy).rgb;
-    vec3 nw = texture(videoTexture, uv - dx + dy).rgb;
-    vec3 se = texture(videoTexture, uv + dx - dy).rgb;
-    vec3 sw = texture(videoTexture, uv - dx - dy).rgb;
+    vec3 c  = SampleVideoTexel(uv);
+    vec3 n  = SampleVideoTexel(uv + dy);
+    vec3 s  = SampleVideoTexel(uv - dy);
+    vec3 e  = SampleVideoTexel(uv + dx);
+    vec3 w  = SampleVideoTexel(uv - dx);
+    vec3 ne = SampleVideoTexel(uv + dx + dy);
+    vec3 nw = SampleVideoTexel(uv - dx + dy);
+    vec3 se = SampleVideoTexel(uv + dx - dy);
+    vec3 sw = SampleVideoTexel(uv - dx - dy);
 
     // Luma for the gradient analysis
     const vec3 luma = vec3(0.299, 0.587, 0.114);
@@ -177,18 +191,23 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
     float wV = 1.0 / (1.0 + gradV * 4.0);
     float wDiag = 1.0 / (1.0 + (gradD1 + gradD2) * 2.0);
 
-    vec3 cardinalAvg = (n + s) * wH + (e + w) * wV;
+    // A large gradH means a vertical edge, which runs through n and s; a large gradV a horizontal one, through e and w.
+    // Each pair takes the weight of the other axis so the smoothing follows the edge instead of crossing it.
+    vec3 cardinalAvg = (n + s) * wV + (e + w) * wH;
     float cardinalSum = 2.0 * (wH + wV);
     vec3 diagonalAvg = (ne + nw + se + sw) * wDiag;
     float diagonalSum = 4.0 * wDiag;
 
     vec3 reconstructed = (c * 2.0 + cardinalAvg + diagonalAvg * 0.5) / (2.0 + cardinalSum + diagonalSum * 0.5);
+    // Where no horizontal or vertical edge stands out the reconstruction is a plain 3x3 blur, so the center sample is
+    // kept there, as the reference SGSR1 does for non-edge pixels.
+    vec3 base = mix(c, reconstructed, abs(wH - wV));
 
     // Sharpening adapted to the local contrast
     vec3 amp = sqrt(clamp(min(minColor, 2.0 - maxColor) / max(maxColor, vec3(0.001)), 0.0, 1.0));
     float peak = -mix(8.0, 4.0, clamp(sharpness, 0.0, 1.0));
     vec3 wgt = amp / peak;
-    vec3 sharpened = ((n + s + e + w) * wgt + reconstructed) / (1.0 + 4.0 * wgt);
+    vec3 sharpened = ((n + s + e + w) * wgt + base) / (1.0 + 4.0 * wgt);
 
     vec3 finalColor = clamp(sharpened, minColor, maxColor);
     return mix(c, finalColor, clamp(sharpness * 1.5, 0.0, 1.0));
@@ -196,15 +215,22 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
 
 // Multi-tap box-bilinear area downsampling filter.
 // Smooths high-frequency detail and eliminates shimmering when minifying video textures.
-vec3 SampleVideoDownscale(vec2 uv, vec2 texelSize) {
-    vec2 fw = max(fwidth(uv), texelSize);
+vec3 SampleVideoDownscale(vec2 uv, vec2 uvDx, vec2 uvDy, vec2 texelSize) {
+    vec2 fw = max(abs(uvDx) + abs(uvDy), texelSize);
     vec2 offset = fw * 0.333333;
-    vec3 center = texture(videoTexture, uv).rgb;
-    vec3 s0 = texture(videoTexture, uv + vec2(-offset.x, -offset.y)).rgb;
-    vec3 s1 = texture(videoTexture, uv + vec2( offset.x, -offset.y)).rgb;
-    vec3 s2 = texture(videoTexture, uv + vec2(-offset.x,  offset.y)).rgb;
-    vec3 s3 = texture(videoTexture, uv + vec2( offset.x,  offset.y)).rgb;
+    vec3 center = SampleVideoTexel(uv);
+    vec3 s0 = SampleVideoTexel(uv + vec2(-offset.x, -offset.y));
+    vec3 s1 = SampleVideoTexel(uv + vec2( offset.x, -offset.y));
+    vec3 s2 = SampleVideoTexel(uv + vec2(-offset.x,  offset.y));
+    vec3 s3 = SampleVideoTexel(uv + vec2( offset.x,  offset.y));
     return center * 0.36 + (s0 + s1 + s2 + s3) * 0.16;
+}
+
+// Texels covered per pixel along the screen axis that covers the most: the Vulkan scale factor rho_max. The L1
+// fwidth(uv) grows when the view rolls (cos 3 deg + sin 3 deg > 1.05), so a 1:1 video tilted by a few degrees took
+// the downscale blur; the length of each derivative does not change with the roll.
+float TexelFootprint(vec2 uvDx, vec2 uvDy, vec2 texelSize) {
+    return max(length(uvDx / texelSize), length(uvDy / texelSize));
 }
 
 // Unified video texture sampler:
@@ -212,18 +238,22 @@ vec3 SampleVideoDownscale(vec2 uv, vec2 texelSize) {
 //   to eliminate high-frequency shimmering and aliasing.
 // - Uses SGSR1 edge-adaptive upscaling when magnifying with sharpness > 0.01.
 // - Falls back to standard bilinear texture fetch otherwise.
-vec3 SampleVideoSgsrOrLinear(vec2 uv, float sharpness, vec2 texelSize) {
+// The UV derivatives come from the caller, which must take them in uniform control flow (before any early return).
+vec3 SampleVideoSgsrOrLinearGrad(vec2 uv, vec2 uvDx, vec2 uvDy, float sharpness, vec2 texelSize) {
     if (texelSize.x <= 0.0 || texelSize.y <= 0.0) {
-        return texture(videoTexture, uv).rgb;
+        return SampleVideoTexel(uv);
     }
-    vec2 fw = fwidth(uv);
-    if (fw.x > texelSize.x * 1.05 || fw.y > texelSize.y * 1.05) {
-        return SampleVideoDownscale(uv, texelSize);
+    if (TexelFootprint(uvDx, uvDy, texelSize) > 1.05) {
+        return SampleVideoDownscale(uv, uvDx, uvDy, texelSize);
     }
     if (sharpness > 0.01) {
         return ApplySGSR1(uv, sharpness, texelSize);
     }
-    return texture(videoTexture, uv).rgb;
+    return SampleVideoTexel(uv);
+}
+
+vec3 SampleVideoSgsrOrLinear(vec2 uv, float sharpness, vec2 texelSize) {
+    return SampleVideoSgsrOrLinearGrad(uv, dFdx(uv), dFdy(uv), sharpness, texelSize);
 }
 
 // Exact piecewise sRGB EOTF. The eye swapchain is an *_SRGB format, so the hardware applies the
@@ -232,6 +262,12 @@ vec3 SampleVideoSgsrOrLinear(vec2 uv, float sharpness, vec2 texelSize) {
 vec3 SrgbEotf(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+}
+
+// Inverse of SrgbEotf: back to the gamma-coded value an *_SRGB image view decoded on sampling.
+vec3 SrgbOetf(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
 }
 
 // 3D .cube Color LUT evaluation. Maps input normalized SDR RGB to half-texel centered

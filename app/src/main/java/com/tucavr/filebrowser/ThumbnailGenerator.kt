@@ -2,10 +2,14 @@ package com.tucavr.filebrowser
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -13,6 +17,7 @@ object ThumbnailGenerator {
     const val THUMB_WIDTH = 512
     const val THUMB_HEIGHT = 288
     private const val CACHE_DIR_NAME = "thumbnails_v2"
+    private val diskLimit = DiskCacheLimit(64L * 1024 * 1024)
 
     suspend fun getThumbnail(
         context: Context,
@@ -20,21 +25,24 @@ object ThumbnailGenerator {
     ): Bitmap? {
         if (entry.type != MediaType.VIDEO && entry.type != MediaType.IMAGE) return null
 
-        return withContext(Dispatchers.IO) {
-            val cacheFile = cacheFileFor(context, entry)
+        val key = cacheKeyFor(entry)
+        return ThumbnailCache.load("local:$key") {
+            withContext(Dispatchers.IO) {
+                val cacheFile = cacheFileFor(context, key)
+                ThumbnailCache.readJpeg(cacheFile, diskLimit)?.let { return@withContext Produced.Value(it) }
 
-            val cached = if (cacheFile.exists()) BitmapFactory.decodeFile(cacheFile.absolutePath) else null
-            if (cached != null) return@withContext cached
+                val bitmap =
+                    withLocalDecodePermit {
+                        when (entry.type) {
+                            MediaType.VIDEO -> generateFrame(entry.path)
+                            MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
+                            else -> null
+                        }
+                    } ?: return@withContext Produced.Missing
 
-            val bitmap =
-                when (entry.type) {
-                    MediaType.VIDEO -> generateFrame(entry.path)
-                    MediaType.IMAGE -> com.tucavr.photos.PhotoDecoder.decodeThumbnail(entry.path, THUMB_WIDTH, THUMB_HEIGHT)
-                    else -> null
-                } ?: return@withContext null
-
-            writeToCache(bitmap, cacheFile)
-            bitmap
+                ThumbnailCache.writeJpeg(bitmap, cacheFile, diskLimit)
+                Produced.Value(bitmap)
+            }
         }
     }
 
@@ -78,7 +86,21 @@ object ThumbnailGenerator {
         return avg < 14
     }
 
-    private fun generateFrame(path: String): Bitmap? {
+    // OPTION_CLOSEST decodes every frame from the previous keyframe up to the target, which on
+    // long-GOP 4K/8K HEVC costs seconds per attempt; the keyframe is good enough for a thumbnail.
+    internal val FRAME_OPTIONS_IN_ORDER =
+        listOf(MediaMetadataRetriever.OPTION_CLOSEST_SYNC, MediaMetadataRetriever.OPTION_CLOSEST)
+
+    internal inline fun <T : Any> firstFrame(fetch: (option: Int) -> T?): T? = FRAME_OPTIONS_IN_ORDER.firstNotNullOfOrNull(fetch)
+
+    // Each MediaMetadataRetriever holds its own hardware decoder session; without a cap a grid of
+    // 4K/8K files opens dozens at once on Dispatchers.IO.
+    internal const val MAX_CONCURRENT_LOCAL_DECODES = 3
+    private val localDecodeGate = Semaphore(MAX_CONCURRENT_LOCAL_DECODES)
+
+    internal suspend fun <T> withLocalDecodePermit(block: suspend () -> T): T = localDecodeGate.withPermit { block() }
+
+    private suspend fun generateFrame(path: String): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(path)
@@ -98,27 +120,10 @@ object ThumbnailGenerator {
             var bestBitmap: Bitmap? = null
 
             for (targetUs in candidateTargetsUs) {
+                currentCoroutineContext().ensureActive()
                 if (durationMs > 0 && targetUs > durationMs * 1000L) continue
 
-                val candidate =
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(
-                            targetUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST,
-                            THUMB_WIDTH,
-                            THUMB_HEIGHT,
-                        ) ?: retriever.getScaledFrameAtTime(
-                            targetUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            THUMB_WIDTH,
-                            THUMB_HEIGHT,
-                        )
-                    } else {
-                        null
-                    } ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                        ?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
-                        ?: retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
+                val candidate = firstFrame { option -> captureFrame(retriever, targetUs, option) }
 
                 if (candidate != null) {
                     if (!isEffectivelyBlack(candidate)) {
@@ -131,6 +136,8 @@ object ThumbnailGenerator {
             }
 
             bestBitmap
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         } finally {
@@ -138,28 +145,21 @@ object ThumbnailGenerator {
         }
     }
 
-    private fun writeToCache(
-        bitmap: Bitmap,
-        cacheFile: File,
-    ) {
-        try {
-            cacheFile.parentFile?.mkdirs()
-            cacheFile.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
-        } catch (e: Exception) {
-            // Failure to persist the cache is not fatal; the caller still gets the bitmap
-            // it just has to be regenerated next time.
+    private fun captureFrame(
+        retriever: MediaMetadataRetriever,
+        targetUs: Long,
+        option: Int,
+    ): Bitmap? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            retriever.getScaledFrameAtTime(targetUs, option, THUMB_WIDTH, THUMB_HEIGHT)
+        } else {
+            retriever.getFrameAtTime(targetUs, option)?.let { Bitmap.createScaledBitmap(it, THUMB_WIDTH, THUMB_HEIGHT, true) }
         }
-    }
 
     private fun cacheFileFor(
         context: Context,
-        entry: MediaEntry,
-    ): File {
-        val cacheDir = File(context.cacheDir, CACHE_DIR_NAME)
-        return File(cacheDir, "${cacheKeyFor(entry)}.jpg")
-    }
+        key: String,
+    ): File = File(File(context.cacheDir, CACHE_DIR_NAME), "$key.jpg")
 
     // Extracted as a pure, Context-free function so the cache-key logic (the part that
     // actually matters for correctness: same file -> same key, changed file -> different

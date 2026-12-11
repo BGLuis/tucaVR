@@ -35,6 +35,9 @@ interface FolderMediaStatusDao {
     @Query("SELECT * FROM folder_media_status WHERE folderKey = :key LIMIT 1")
     suspend fun find(key: String): FolderMediaStatus?
 
+    @Query("SELECT * FROM folder_media_status WHERE folderKey IN (:keys)")
+    suspend fun findByKeys(keys: List<String>): List<FolderMediaStatus>
+
     @Query("DELETE FROM folder_media_status WHERE sourceKind = :sourceKind")
     suspend fun clearForSource(sourceKind: String)
 

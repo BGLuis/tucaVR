@@ -9,7 +9,7 @@ This file provides architectural context, build workflows, testing guidelines, a
 The **tucaVR** is an immersive 2D/3D video player built specifically for the **Meta Quest 3** (Qualcomm XR2 Gen 2 platform).
 
 - **Application Model:** 100% immersive OpenXR application (`NativeActivity`), declared with `<meta-data android:name="com.oculus.vr.mode" android:value="vr_only" />` in `AndroidManifest.xml`. There are **no** standard 2D Android activities or flat windows.
-- **User Interface:** UI is rendered via `android.app.Presentation`s on `VirtualDisplay`s (Android `View`s for the main panels, Jetpack Compose + GeckoView for the in-app web browser panel). The resulting buffers are rendered to textures and projected onto interactive 3D quad panels in VR space by the C++ engine.
+- **User Interface:** UI is rendered via `android.app.Presentation`s on `VirtualDisplay`s (Android `View`s for the main panels, Jetpack Compose + Android System WebView for the in-app web browser panel). The resulting buffers are rendered to textures and projected onto interactive 3D quad panels in VR space by the C++ engine.
 - **Specifications & Requirements:** Technical specifications and Architecture Decision Records (ADRs) live in `docs/REQUIREMENTS.md`. Phase tracking and task breakdowns (`T1.1`, `T6.3`, etc.) reside in `docs/phases/PHASE-0.*.md`.
 - **Code Language Conventions:** Source code comments, documentation (`docs/`), specifications, and commit messages are written in **English** (Conventional Commits) as the codebase is migrating entirely to English. User-facing UI strings remain localized under `res/values-*/`.
 
@@ -40,7 +40,7 @@ The system is strictly partitioned into three communicating layers:
 
 1. **Kotlin (`app/src/main/java/com/tucavr/`):**
    - Android application shell and lifecycle management (`VRActivity.kt`).
-   - UI views using pure Android `View`s inside `VRPresentation` / `VRControlsPresentation` hosted on a `VirtualDisplay` (no XML layouts). The web browser panel (`browser/`) is the exception: Jetpack Compose + GeckoView in `VRWebBrowserPresentation`.
+   - UI views using pure Android `View`s inside `VRPresentation` / `VRControlsPresentation` hosted on a `VirtualDisplay` (no XML layouts). The web browser panel (`browser/`) is the exception: Jetpack Compose + Android System WebView in `VRWebBrowserPresentation`.
    - Custom UI design system in `com.tucavr.designsystem` (`VoidButton`, `VoidTheme`, `VoidPanelChrome`, etc.).
    - Secure credential storage using `androidx.security:security-crypto` (`EncryptedSharedPreferences` — **never** store passwords in plain text).
    - Playback history persistence via Android Room DB using KSP (`app/src/main/java/com/tucavr/history/`).
@@ -181,7 +181,7 @@ cd rust && cargo test -p media-logic sync::tests::test_name
 ./gradlew :app:lintDebug
 
 # C++ code formatting and shader validation
-clang-format --dry-run -Werror native/tests/*.cpp native/include/vk_math.h native/include/screen_mode.h native/include/polar_mode.h native/include/subtitle_layout.h native/include/hand_tracking.h native/include/environment_config.h native/include/environment_lighting.h native/include/environment_validator.h native/include/browser_pose.h native/include/panel_pick.h native/include/controls_pose.h native/include/cylinder_hit.h native/include/astc_transcode.h native/include/frame_time_histogram.h native/include/vulkan_msaa.h native/include/screen_layout.h native/include/bed_mode.h native/include/dominant_hand.h native/include/controls_autohide.h native/include/color_grading.h native/include/video_layer.h native/include/ycbcr_format.h
+clang-format --dry-run -Werror native/tests/*.cpp native/include/vk_math.h native/include/screen_mode.h native/include/polar_mode.h native/include/subtitle_layout.h native/include/hand_tracking.h native/include/environment_config.h native/include/environment_lighting.h native/include/environment_validator.h native/include/browser_pose.h native/include/panel_pick.h native/include/panel_visibility.h native/include/controls_pose.h native/include/cylinder_hit.h native/include/astc_transcode.h native/include/frame_time_histogram.h native/include/vulkan_msaa.h native/include/screen_layout.h native/include/bed_mode.h native/include/dominant_hand.h native/include/controls_autohide.h native/include/color_grading.h native/include/video_layer.h native/include/ycbcr_format.h
 ./scripts/check-shaders.sh
 
 # C++ host unit tests (native math, input FSM, screen mode, subtitle layout, hand tracking, environment config, browser pose, panel pick)

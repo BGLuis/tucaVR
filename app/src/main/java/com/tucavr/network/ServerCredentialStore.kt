@@ -1,33 +1,35 @@
 package com.tucavr.network
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * T11.1 / T6.4: Armazenamento seguro de senhas e chaves privadas indexadas por `serverId`.
- * Utiliza AES256-GCM via Android Keystore (Jetpack Security).
- * As credenciais NUNCA sao salvas em texto plano e nunca entram no banco Room.
+ * T11.1 / T6.4: Encrypted storage for server passwords and private keys indexed by `serverId`
+ * using AES256-GCM via Android Keystore (Jetpack Security).
+ *
+ * Uses a shared singleton instance and an in-memory decrypted cache invalidated on save/delete
+ * so repeated lookups never re-initialize Tink or hit Android Keystore IPC on every row.
  */
-class ServerCredentialStore(context: Context) {
-    private val prefs =
-        run {
-            val masterKey =
-                MasterKey.Builder(context)
-                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                    .build()
-            EncryptedSharedPreferences.create(
-                context,
-                PREFS_FILE_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        }
+class ServerCredentialStore internal constructor(
+    private val prefs: SharedPreferences,
+) {
+    constructor(context: Context) : this(getOrCreatePrefs(context))
+
+    private data class DecryptedCredentials(
+        val password: String = "",
+        val privateKey: String? = null,
+        val hostKeyFingerprint: String? = null,
+    )
+
+    private val cacheLock = Any()
+    private val decryptedCache = ConcurrentHashMap<String, DecryptedCredentials>()
 
     /**
-     * Salva a senha, chave privada (PEM) e/ou fingerprint da host key (T6.2 / #57 TOFU) associadas ao [serverId].
+     * Saves the password, PEM private key, and/or SFTP host key fingerprint for [serverId].
      */
     fun saveCredentials(
         serverId: String,
@@ -45,55 +47,100 @@ class ServerCredentialStore(context: Context) {
                     put("hostKeyFingerprint", hostKeyFingerprint)
                 }
             }
-        prefs.edit().putString(serverId, json.toString()).apply()
-    }
-
-    /**
-     * Retorna a senha associada ao [serverId], ou string vazia se nao houver.
-     */
-    fun getPassword(serverId: String): String {
-        val raw = prefs.getString(serverId, null) ?: return ""
-        return try {
-            JSONObject(raw).optString("password", "")
-        } catch (e: Exception) {
-            ""
+        synchronized(cacheLock) {
+            prefs.edit().putString(serverId, json.toString()).apply()
+            decryptedCache.remove(serverId)
         }
     }
 
-    /**
-     * Retorna a chave privada PEM associada ao [serverId], ou null se nao houver.
-     */
-    fun getPrivateKey(serverId: String): String? {
-        val raw = prefs.getString(serverId, null) ?: return null
-        return try {
-            val key = JSONObject(raw).optString("privateKey", "")
-            if (key.isNotEmpty()) key else null
-        } catch (e: Exception) {
-            null
-        }
-    }
+    fun getPassword(serverId: String): String = readCached(serverId).password
 
-    /**
-     * Retorna o fingerprint da host key SFTP fixado para o [serverId] (T6.2 / #57 TOFU), ou null se nao houver.
-     */
-    fun getHostKeyFingerprint(serverId: String): String? {
-        val raw = prefs.getString(serverId, null) ?: return null
-        return try {
-            val fp = JSONObject(raw).optString("hostKeyFingerprint", "")
-            if (fp.isNotEmpty()) fp else null
-        } catch (e: Exception) {
-            null
-        }
-    }
+    fun getPrivateKey(serverId: String): String? = readCached(serverId).privateKey
 
-    /**
-     * Remove as credenciais associadas ao [serverId].
-     */
+    fun getHostKeyFingerprint(serverId: String): String? = readCached(serverId).hostKeyFingerprint
+
     fun removeCredentials(serverId: String) {
-        prefs.edit().remove(serverId).apply()
+        synchronized(cacheLock) {
+            prefs.edit().remove(serverId).apply()
+            decryptedCache.remove(serverId)
+        }
+    }
+
+    private fun readCached(serverId: String): DecryptedCredentials {
+        decryptedCache[serverId]?.let { return it }
+        synchronized(cacheLock) {
+            decryptedCache[serverId]?.let { return it }
+            val raw = prefs.getString(serverId, null)
+            val parsed =
+                if (raw == null) {
+                    EMPTY_CREDENTIALS
+                } else {
+                    try {
+                        val json = JSONObject(raw)
+                        DecryptedCredentials(
+                            password = json.optString("password", ""),
+                            privateKey = json.optString("privateKey", "").ifEmpty { null },
+                            hostKeyFingerprint = json.optString("hostKeyFingerprint", "").ifEmpty { null },
+                        )
+                    } catch (_: Exception) {
+                        EMPTY_CREDENTIALS
+                    }
+                }
+            decryptedCache[serverId] = parsed
+            return parsed
+        }
     }
 
     companion object {
         private const val PREFS_FILE_NAME = "server_credentials_encrypted"
+        private val EMPTY_CREDENTIALS = DecryptedCredentials()
+
+        @Volatile
+        private var sharedPrefs: SharedPreferences? = null
+
+        @Volatile
+        private var instance: ServerCredentialStore? = null
+
+        internal var prefsFactory: (Context) -> SharedPreferences = ::createEncryptedPrefs
+
+        fun getInstance(context: Context): ServerCredentialStore {
+            instance?.let { return it }
+            val appContext = context.applicationContext ?: context
+            return synchronized(this) {
+                instance ?: ServerCredentialStore(getOrCreatePrefs(appContext)).also {
+                    instance = it
+                }
+            }
+        }
+
+        internal fun resetForTesting() {
+            synchronized(this) {
+                instance = null
+                sharedPrefs = null
+                prefsFactory = ::createEncryptedPrefs
+            }
+        }
+
+        private fun getOrCreatePrefs(context: Context): SharedPreferences {
+            sharedPrefs?.let { return it }
+            val appContext = context.applicationContext ?: context
+            return synchronized(this) {
+                sharedPrefs ?: prefsFactory(appContext).also { sharedPrefs = it }
+            }
+        }
+
+        private fun createEncryptedPrefs(context: Context): SharedPreferences {
+            val masterKey =
+                MasterKey.Builder(context)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                PREFS_FILE_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
     }
 }

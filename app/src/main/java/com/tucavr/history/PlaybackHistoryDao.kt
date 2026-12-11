@@ -25,6 +25,9 @@ interface PlaybackHistoryDao {
     @Query("SELECT * FROM playback_history WHERE historyKey = :key LIMIT 1")
     suspend fun findByKey(key: String): PlaybackHistory?
 
+    @Query("SELECT * FROM playback_history WHERE historyKey IN (:keys)")
+    suspend fun findByKeys(keys: List<String>): List<PlaybackHistory>
+
     /** T9.4: "Continuar assistindo" — mais recentes primeiro. */
     @Query("SELECT * FROM playback_history ORDER BY lastPlayedAt DESC")
     suspend fun listRecentFirst(): List<PlaybackHistory>

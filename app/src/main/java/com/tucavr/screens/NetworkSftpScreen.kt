@@ -70,7 +70,7 @@ class NetworkSftpScreen(
     var browsePath: String = ""
 
     private val directoryLoader = NetworkDirectoryLoader(scope)
-    private val folderConfigStore = FolderConfigStore(context)
+    private val folderConfigStore = FolderConfigStore.getInstance(context)
     private var adapter: FileAdapter? = null
     private var recyclerView: RecyclerView? = null
     private var rootLayout: LinearLayout? = null
@@ -644,7 +644,11 @@ class NetworkSftpScreen(
     ) {
         directoryLoader.loadDirectory(
             forceRefresh = forceRefresh,
-            historyFor = { entry -> activity.historyTracker.findExisting(PlaybackSource.Sftp(server, entry.path, entry.sizeBytes)) },
+            historyBatchFor = { entries ->
+                activity.historyTracker.findExistingForMediaEntries(entries) { entry ->
+                    PlaybackSource.Sftp(server, entry.path, entry.sizeBytes)
+                }
+            },
             path = browsePath,
             fetchRaw = {
                 activity.nativeSftpListDirectory(

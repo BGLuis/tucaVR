@@ -377,3 +377,32 @@ Validates that 4K video rendered on flat and curved virtual screens is downscale
   - Feature OFF: _____
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #250) [not verified on real hardware]
 
+---
+
+## Block 9: Direct Video Layer Follows Zoom and Half SBS/OU Display Aspect — Issue #300
+
+Validates that the direct video layer swapchains are sized for the screen as the user sees it (moved closer or resized) and that Half SBS/OU eyes keep their widescreen footprint instead of being downscaled as portrait pictures.
+
+### Session Metadata
+- **Date:** 
+- **Build Commit:** 
+- **Quest Firmware:** 
+- **Tester / Device Serial:** 
+
+### Setup
+- **Test Assets:** a `3840x2160` Half SBS clip and a `3840x2160` 2D clip (the Block 8 pattern clip works for 2D).
+- **Environment:** Cinema, direct video layer enabled, Stats for Nerds on.
+- **Log:** `adb logcat -s VRPlayerAppVK | grep "Direct video layer"` prints each swapchain (re)creation with its size.
+
+### Objective Pass Criteria & Measurement Protocol
+1. **Half SBS footprint:** the Half SBS clip logs `2 swapchain(s) 1920x2160` (before the fix: about `1438x1618`). Fine detail matches the 2D clip at the same screen size.
+2. **Zoom and drag:** in Cinema, pulling the 2D clip's screen from its default distance to about 1.5 m ends at `3840x2160`; the screen already starts at the 8 m resize limit there, so check enlarging in Void instead: the 2D clip starts at about `3230x1817` on the 2.8 m screen at 2.4 m and reaches `3840x2160` once the screen is about 3.3 m wide. The log shows a few recreations over each gesture (host model: 2 for Cinema from 7.8 m to 0.8 m, 1 for Void from 2.8 m to 8 m wide), not one per frame, and `smoothed_fps` stays at the refresh rate during the gesture.
+3. **GPU cost:** `smoothed_gpu_time_ms` for the Half SBS clip stays within the `QualityController` budget (Global tooling §2).
+
+### Results & Metrics
+- **Half SBS swapchain extent:** _____ (expected: `1920x2160` per eye)
+- **2D extent at default distance / at 1.5 m:** _____ / _____ (expected: about `2862x1610` on the Cinema 8 m screen at 7.8 m / `3840x2160`)
+- **Void 2D extent at default size / enlarged:** _____ / _____ (expected: about `3230x1817` / `3840x2160`)
+- **Recreations during one pull-closer gesture (Cinema) / one enlarge gesture (Void):** _____ / _____
+- **`smoothed_gpu_time_ms` (Half SBS, 4K 2D close):** _____ / _____
+- **Status:** [ ] PASSED | [ ] FAILED (Issue: #300) [not verified on real hardware]

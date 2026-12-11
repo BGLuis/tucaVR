@@ -146,6 +146,115 @@ class UiSourceGuardsTest {
     }
 
     @Test
+    fun `handleBackFromNative checks modalPresentation hasActiveModal instead of isShowing`() {
+        val vrActivity = File(TestPaths.mainSources, "com/tucavr/VRActivity.kt")
+        val modalPresentation = File(TestPaths.mainSources, "com/tucavr/VRModalPresentation.kt")
+        assertTrue(vrActivity.exists())
+        assertTrue(modalPresentation.exists())
+
+        val activityContent = vrActivity.readText()
+        val handleBackFn =
+            activityContent
+                .substringAfter("fun handleBackFromNative(activity: VRActivity): Boolean {")
+                .substringBefore("\n        private ")
+        assertFalse(
+            "handleBackFromNative must not rely on modalPresentation?.isShowing (Issue #297)",
+            handleBackFn.contains("modalPresentation?.isShowing"),
+        )
+        assertTrue(
+            "handleBackFromNative must check modalPresentation?.hasActiveModal() (Issue #297)",
+            handleBackFn.contains("modalPresentation?.hasActiveModal() == true"),
+        )
+
+        val modalContent = modalPresentation.readText()
+        assertTrue(
+            "VRModalPresentation must expose hasActiveModal() (Issue #297)",
+            modalContent.contains("fun hasActiveModal(): Boolean"),
+        )
+        val dismissFn =
+            modalContent
+                .substringAfter("fun dismissModal() {")
+                .substringBefore("\n    }")
+        assertTrue(
+            "VRModalPresentation.dismissModal() must clear rootContainer and currentModalView (Issue #297)",
+            dismissFn.contains("rootContainer.removeAllViews()") && dismissFn.contains("currentModalView = null"),
+        )
+    }
+
+    @Test
+    fun `centered modal launchers reset modalDocked and compact stats mode`() {
+        val vrActivity = File(TestPaths.mainSources, "com/tucavr/VRActivity.kt")
+        assertTrue(vrActivity.exists())
+        val content = vrActivity.readText()
+
+        val centeredLaunchers =
+            listOf(
+                "fun openPassthroughSettingsModal()",
+                "fun openEnvironmentSelectorModal()",
+                "fun openResumePromptModal(",
+                "fun openConfirmDeleteModal(",
+                "fun openPlaylistModal()",
+            )
+        centeredLaunchers.forEach { signature ->
+            val body =
+                content
+                    .substringAfter(signature, missingDelimiterValue = "")
+                    .substringBefore("\n    }")
+            assertTrue("Missing launcher $signature", body.isNotEmpty())
+            assertTrue(
+                "$signature must call prepareCenteredModal() so modalDocked does not leak from Compact Stats (Issue #297)",
+                body.contains("prepareCenteredModal()"),
+            )
+            assertFalse(
+                "$signature must not call dismissModal() in the same frame as showModal() (Issue #297)",
+                body.contains("dismissModal()"),
+            )
+        }
+
+        val prepareFn =
+            content
+                .substringAfter("private fun prepareCenteredModal() {", missingDelimiterValue = "")
+                .substringBefore("\n    }")
+        assertTrue("VRActivity must define prepareCenteredModal()", prepareFn.isNotEmpty())
+        assertTrue(
+            "prepareCenteredModal() must update ModalStatsCoordinator and nativeSetModalDocked",
+            prepareFn.contains("modalStatsCoordinator.prepareForCenteredModal()") &&
+                prepareFn.contains("nativeSetModalDocked("),
+        )
+    }
+
+    @Test
+    fun `VRPresentation showFullDebugStats hides canvasLayout and clears overlays`() {
+        val vrPresentation = File(TestPaths.mainSources, "com/tucavr/VRPresentation.kt")
+        assertTrue(vrPresentation.exists())
+        val content = vrPresentation.readText()
+
+        val showFn =
+            content
+                .substringAfter("fun showFullDebugStats() {", missingDelimiterValue = "")
+                .substringBefore("\n    }")
+        assertTrue("Missing showFullDebugStats()", showFn.isNotEmpty())
+        assertTrue(
+            "showFullDebugStats() must dismiss active overlays (Issue #297)",
+            showFn.contains("dismissActiveOverlays()"),
+        )
+        assertTrue(
+            "showFullDebugStats() must hide canvasLayout (Issue #297)",
+            showFn.contains("canvasLayout.visibility = android.view.View.GONE"),
+        )
+
+        val hideFn =
+            content
+                .substringAfter("fun hideFullDebugStats() {", missingDelimiterValue = "")
+                .substringBefore("\n    }")
+        assertTrue("Missing hideFullDebugStats()", hideFn.isNotEmpty())
+        assertTrue(
+            "hideFullDebugStats() must restore canvasLayout visibility (Issue #297)",
+            hideFn.contains("canvasLayout.visibility = android.view.View.VISIBLE"),
+        )
+    }
+
+    @Test
     fun `user-facing text comes from string resources`() = assertMatchesBaseline(RULE_TEXT)
 
     @Test

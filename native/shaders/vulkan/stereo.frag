@@ -21,11 +21,40 @@ layout(location = 10) flat in uint vChromaColorRgb;
 layout(location = 11) flat in float vChromaSimilarity;
 layout(location = 12) flat in float vChromaSmoothness;
 layout(location = 13) flat in float vColorTemperature;
+layout(location = 14) flat in vec4 vVideoCrop;
 
 layout(location = 0) out vec4 outColor;
 
+// Set by the photo pipelines (CreatePhotoPipeline). Their texture is a mipmapped *_SRGB image: sampling filters in
+// linear light, and the mip chain, not the video downscale taps, filters minification.
+layout(constant_id = 0) const bool kMipmappedSrgbSource = false;
+
+float MaskTexel(vec2 center) {
+    return SrgbOetf(textureLod(videoTexture, center, 0.0).rgb).r;
+}
+
+// Packed alpha mask taps. On a photo they stay on mip 0, as before the photo had mips: the mask UV jumps between
+// quadrants, so derivative-based LOD would pick tiny mips along the seams. The mask is a code value, not a color, but
+// an sRGB view blends neighbouring texels in linear light, which widens the matte; so the four texels are read at their
+// centers, re-encoded, and blended here. vTexelSize stands in for textureSize, which a Y'CbCr-sampled video texture
+// does not allow in this shared shader.
+float SampleMask(vec2 p) {
+    if (kMipmappedSrgbSource) {
+        vec2 pos = p / vTexelSize - 0.5;
+        vec2 cell = floor(pos);
+        vec2 f = pos - cell;
+        vec2 c00 = (cell + 0.5) * vTexelSize;
+        float top = mix(MaskTexel(c00), MaskTexel(c00 + vec2(vTexelSize.x, 0.0)), f.x);
+        float bottom = mix(MaskTexel(c00 + vec2(0.0, vTexelSize.y)), MaskTexel(c00 + vTexelSize), f.x);
+        return mix(top, bottom, f.y);
+    }
+    return SampleVideoTexel(p).r;
+}
+
 void main() {
-    vec2 uv = vTexCoord;
+    videoCrop = vVideoCrop;
+    vec2 sphereUv = vTexCoord;
+    vec2 uv = sphereUv;
 
     // Eye swap if requested (swapEyes)
     int eye = (vSwapEyes != 0) ? (1 - vEye) : vEye;
@@ -39,32 +68,8 @@ void main() {
     // to reveal Passthrough (real world) behind the user.
     int polarMode = vPolar180 & 0xFF;
     int rawFov = (vPolar180 >> 8) & 0xFFFF;
-    float hemisphereAlpha = 1.0;
     if (polarMode == 1) {
-        if (uv.x < 0.25 || uv.x > 0.75) {
-            outColor = vec4(0.0, 0.0, 0.0, 0.0);
-            return;
-        }
-        // Feathering (~5 degrees) on 180-degree edge
-        const float feather = 0.02;
-        float edgeL = smoothstep(0.25, 0.25 + feather, uv.x);
-        float edgeR = smoothstep(0.75, 0.75 - feather, uv.x);
-        hemisphereAlpha = min(edgeL, edgeR);
-
         uv.x = (uv.x - 0.25) * 2.0;
-    } else if (polarMode == 2) {
-        // Fisheye projection: unwrapped via subdivided mesh with precomputed equidistant UVs (#253).
-        // Discard fragments and apply smooth edge feathering outside the active circular lens aperture.
-        float r = length(uv - vec2(0.5)) * 2.0;
-        if (r > 1.0) {
-            outColor = vec4(0.0, 0.0, 0.0, 0.0);
-            return;
-        }
-
-        // Edge feathering on the outer margin (~3 degrees feather)
-        float fisheyeFov = (rawFov == 0) ? 190.0 : float(rawFov);
-        float feather = 6.0 / fisheyeFov;
-        hemisphereAlpha = 1.0 - smoothstep(1.0 - feather, 1.0, r);
     }
 
     // Local eye UV coordinates before stereo crop for mask unpacking
@@ -78,11 +83,51 @@ void main() {
         // SBS: crop in X — left eye = left half
         uv.x = uv.x * 0.5 + float(eye) * 0.5;
     }
+    uv = CropVideoUv(uv);
 
-    // polarMode != 0: skip SGSR1 / derivative downsampling near crop return above (LOD derivative diverges).
-    vec3 color = (polarMode != 0 || vTexelSize.x <= 0.0 || vTexelSize.y <= 0.0)
-        ? texture(videoTexture, uv).rgb
-        : SampleVideoSgsrOrLinear(uv, vSharpness, vTexelSize);
+    // Taken before the hemisphere and lens discards below: once some fragments of a quad return early, control flow
+    // is no longer uniform and derivatives are undefined (Vulkan spec, Derivative Operations).
+    vec2 uvDx = dFdx(uv);
+    vec2 uvDy = dFdy(uv);
+
+    float hemisphereAlpha = 1.0;
+    if (polarMode == 1) {
+        if (sphereUv.x < 0.25 || sphereUv.x > 0.75) {
+            outColor = vec4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        // Feathering (~5 degrees) on 180-degree edge
+        const float feather = 0.02;
+        float edgeL = smoothstep(0.25, 0.25 + feather, sphereUv.x);
+        float edgeR = smoothstep(0.75, 0.75 - feather, sphereUv.x);
+        hemisphereAlpha = min(edgeL, edgeR);
+    } else if (polarMode == 2) {
+        // Fisheye projection: unwrapped via subdivided mesh with precomputed equidistant UVs (#253).
+        // Discard fragments and apply smooth edge feathering outside the active circular lens aperture.
+        float r = length(sphereUv - vec2(0.5)) * 2.0;
+        if (r > 1.0) {
+            outColor = vec4(0.0, 0.0, 0.0, 0.0);
+            return;
+        }
+
+        // Edge feathering on the outer margin (~3 degrees feather)
+        float fisheyeFov = (rawFov == 0) ? 190.0 : float(rawFov);
+        float feather = 6.0 / fisheyeFov;
+        hemisphereAlpha = 1.0 - smoothstep(1.0 - feather, 1.0, r);
+    }
+
+    // 180 and fisheye keep SGSR1 off, as the direct video layer does (UpdateVideoLayerImages), but still get the
+    // minification filter instead of a single mip-0 tap.
+    float sharpness = (polarMode != 0) ? 0.0 : vSharpness;
+    vec3 color;
+    if (kMipmappedSrgbSource) {
+        // Trilinear/anisotropic through the mips. The explicit gradients keep the LOD defined after the early returns.
+        // Re-encoded to the gamma-coded values the LUT, color temperature and chroma key expect; SrgbEotf at the end
+        // then round-trips through the sRGB eye swapchain as it does for video.
+        color = SrgbOetf(textureGrad(videoTexture, uv, uvDx, uvDy).rgb);
+    } else {
+        color = SampleVideoSgsrOrLinearGrad(uv, uvDx, uvDy, sharpness, vTexelSize);
+    }
     if (vIsHdr != 0) {
         color = TonemapHdrToSdr(color, vIsHdr, vHdrLuminance);
     }
@@ -169,7 +214,8 @@ void main() {
         }
 
         // Amostra a máscara no canal R (DeoVR / HereSphere Packed Alpha)
-        float rawMask = texture(videoTexture, alphaUv).r;
+        alphaUv = CropVideoUv(alphaUv);
+        float rawMask = SampleMask(alphaUv);
 
         // Fator de Choke / Desbaste de borda (default 65%, ajustável de 0% a 100% via vChromaColorRgb)
         float chokeFactor = (vChromaColorRgb <= 100u) 
@@ -178,10 +224,10 @@ void main() {
 
         // Amostragem morfológica dos 4 vizinhos (N, S, L, O) para erodir o contorno cinza da parede (edge fringe)
         vec2 mStep = (vTexelSize.x > 0.0) ? (vTexelSize * 2.0) : vec2(0.0005, 0.0005);
-        float mN = texture(videoTexture, alphaUv + vec2(0.0, mStep.y)).r;
-        float mS = texture(videoTexture, alphaUv - vec2(0.0, mStep.y)).r;
-        float mE = texture(videoTexture, alphaUv + vec2(mStep.x, 0.0)).r;
-        float mW = texture(videoTexture, alphaUv - vec2(mStep.x, 0.0)).r;
+        float mN = SampleMask(alphaUv + vec2(0.0, mStep.y));
+        float mS = SampleMask(alphaUv - vec2(0.0, mStep.y));
+        float mE = SampleMask(alphaUv + vec2(mStep.x, 0.0));
+        float mW = SampleMask(alphaUv - vec2(mStep.x, 0.0));
         float eroded = min(rawMask, min(min(mN, mS), min(mE, mW)));
 
         // Aplica o encolhimento de borda

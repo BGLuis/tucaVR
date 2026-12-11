@@ -1,12 +1,14 @@
 package com.tucavr.screens
 
 import android.content.Context
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
 import com.tucavr.R
 import com.tucavr.VRActivity
 import com.tucavr.designsystem.VoidListRow
@@ -22,9 +24,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.ArrayDeque
+import java.util.Locale
 
 data class DlnaItem(
     val id: String,
@@ -38,13 +42,14 @@ data class DlnaItem(
 )
 
 /**
- * T7.5: Tela de navegação e gerenciamento de servidores UPnP / DLNA (MediaServer).
+ * T7.5: UPnP / DLNA (MediaServer) browser screen backed by a recycled [RecyclerView].
  */
 class NetworkDlnaScreen(
     private val context: Context,
     private val activity: VRActivity,
     private val host: ScreenHost,
     private val scope: CoroutineScope,
+    @Suppress("unused")
     private val savedServerDao: SavedServerDao,
     private val onPlayDlna: (server: SavedServer, title: String, url: String, sizeBytes: Long) -> Unit,
     private val onBack: () -> Unit,
@@ -52,20 +57,19 @@ class NetworkDlnaScreen(
     private val folderStack = ArrayDeque<Pair<String, String>>()
     private var currentServer: SavedServer? = null
     private var currentItems: List<DlnaItem> = emptyList()
+    private var loadJob: Job? = null
 
-    private val thumbnailJobs = mutableListOf<Job>()
-
-    private var fileListContainer: LinearLayout? = null
+    private var recyclerView: RecyclerView? = null
+    private var adapter: DlnaAdapter? = null
+    private var emptyLabel: android.widget.TextView? = null
     private var fileProgressBar: ProgressBar? = null
     private var fileStatusLabel: android.widget.TextView? = null
-
-    // ---- Navegação de Diretórios DLNA (ContentDirectory) ----
 
     fun renderFiles(
         server: SavedServer,
         objectId: String = "0",
     ) {
-        cancelThumbnailJobs()
+        loadJob?.cancel()
         currentServer = server
         if (folderStack.isEmpty()) {
             folderStack.push(Pair("0", server.name))
@@ -85,10 +89,11 @@ class NetworkDlnaScreen(
         val progressRow =
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
                 layoutParams =
                     LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
                     ).also {
                         it.bottomMargin = VoidTheme.dpToPx(context, 8f)
                     }
@@ -100,7 +105,8 @@ class NetworkDlnaScreen(
                 visibility = View.GONE
                 layoutParams =
                     LinearLayout.LayoutParams(
-                        VoidTheme.dpToPx(context, 24f), VoidTheme.dpToPx(context, 24f),
+                        VoidTheme.dpToPx(context, 24f),
+                        VoidTheme.dpToPx(context, 24f),
                     ).also {
                         it.marginEnd = VoidTheme.dpToPx(context, 8f)
                     }
@@ -111,22 +117,49 @@ class NetworkDlnaScreen(
         progressRow.addView(fileStatusLabel)
         root.addView(progressRow)
 
-        val listContainer =
-            LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
+        val emptyView =
+            VoidText.body(
+                context,
+                context.getString(R.string.network_dlna_no_items),
+                sizeSp = 16f,
+                secondary = true,
+            ).apply {
+                visibility = View.GONE
                 layoutParams =
                     LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
                     )
             }
-        fileListContainer = listContainer
+        emptyLabel = emptyView
+        root.addView(emptyView)
 
-        val scroll =
-            ScrollView(context).apply {
+        val dlnaAdapter =
+            DlnaAdapter(
+                context = context,
+                scope = scope,
+                metaProvider = ::buildItemMeta,
+                onItemClick = { item ->
+                    val activeServer = currentServer ?: return@DlnaAdapter
+                    if (item.isContainer) {
+                        folderStack.push(Pair(item.id, item.title))
+                        renderFiles(activeServer, item.id)
+                    } else if (!item.url.isNullOrBlank()) {
+                        onPlayDlna(activeServer, item.title, item.url, item.sizeBytes)
+                    }
+                },
+            )
+        adapter = dlnaAdapter
+
+        val recycler =
+            RecyclerView(context).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-                addView(listContainer)
+                layoutManager = LinearLayoutManager(context)
+                itemAnimator = null
+                this.adapter = dlnaAdapter
             }
-        root.addView(scroll)
+        recyclerView = recycler
+        root.addView(recycler)
 
         host.showScreen(root)
         loadDirectory(currentFolder.first)
@@ -134,102 +167,37 @@ class NetworkDlnaScreen(
 
     private fun loadDirectory(objectId: String) {
         val server = currentServer ?: return
+        loadJob?.cancel()
 
         fileProgressBar?.visibility = View.VISIBLE
         fileStatusLabel?.text = context.getString(R.string.network_dlna_loading)
 
-        scope.launch {
-            val raw =
-                withContext(Dispatchers.IO) {
-                    activity.nativeDlnaBrowse(server.path, objectId, 0, 200)
-                }
+        loadJob =
+            scope.launch {
+                val raw =
+                    withContext(Dispatchers.IO) {
+                        activity.nativeDlnaBrowse(server.path, objectId, 0, 200)
+                    }
 
-            fileProgressBar?.visibility = View.GONE
-            if (raw.startsWith("ERROR:")) {
-                fileStatusLabel?.text = context.getString(R.string.network_dlna_error_format, NetworkError.userMessage(context, raw))
-                currentItems = emptyList()
-            } else {
-                fileStatusLabel?.text = ""
-                currentItems = parseDlnaItems(raw)
+                fileProgressBar?.visibility = View.GONE
+                if (raw.startsWith("ERROR:")) {
+                    fileStatusLabel?.text =
+                        context.getString(R.string.network_dlna_error_format, NetworkError.userMessage(context, raw))
+                    currentItems = emptyList()
+                } else {
+                    fileStatusLabel?.text = ""
+                    currentItems = parseDlnaItems(raw)
+                }
+                renderItemsList()
             }
-            renderItemsList()
-        }
     }
 
     private fun renderItemsList() {
-        val container = fileListContainer ?: return
-        cancelThumbnailJobs()
-        container.removeAllViews()
-
-        if (currentItems.isEmpty()) {
-            container.addView(
-                VoidText.body(
-                    context,
-                    context.getString(R.string.network_dlna_no_items),
-                    sizeSp = 16f,
-                    secondary = true,
-                ),
-            )
-            return
-        }
-
-        val server = currentServer ?: return
-
-        for (item in currentItems) {
-            val row =
-                VoidListRow(context).apply {
-                    layoutParams =
-                        LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).also {
-                            it.bottomMargin = VoidTheme.dpToPx(context, 8f)
-                        }
-
-                    val icon = if (item.isContainer) R.drawable.ic_folder else R.drawable.ic_movie
-                    val meta = buildItemMeta(item)
-                    val artUrl = item.thumbnailUrl.takeIf { !item.isContainer && DlnaThumbnailPolicy.isFetchableUrl(it) }
-                    bind(item.title, meta = meta, showThumbnailSlot = artUrl != null, iconResId = icon)
-                    if (artUrl != null) loadThumbnail(this, artUrl)
-
-                    setOnClickListener {
-                        if (item.isContainer) {
-                            folderStack.push(Pair(item.id, item.title))
-                            renderFiles(server, item.id)
-                        } else if (!item.url.isNullOrBlank()) {
-                            onPlayDlna(server, item.title, item.url, item.sizeBytes)
-                        }
-                    }
-                }
-            container.addView(row)
-        }
-    }
-
-    private fun loadThumbnail(
-        row: VoidListRow,
-        url: String,
-    ) {
-        thumbnailJobs +=
-            scope.launch {
-                val bitmap =
-                    try {
-                        DlnaThumbnailFetcher.getThumbnail(context, url)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        null
-                    }
-                if (bitmap != null) {
-                    row.thumbnail.setImageBitmap(bitmap)
-                    row.thumbnail.visibility = View.VISIBLE
-                } else {
-                    row.thumbnail.visibility = View.GONE
-                }
-            }
-    }
-
-    private fun cancelThumbnailJobs() {
-        thumbnailJobs.forEach { it.cancel() }
-        thumbnailJobs.clear()
+        val dlnaAdapter = adapter ?: return
+        val empty = currentItems.isEmpty()
+        emptyLabel?.visibility = if (empty) View.VISIBLE else View.GONE
+        recyclerView?.visibility = if (empty) View.GONE else View.VISIBLE
+        dlnaAdapter.submitList(currentItems)
     }
 
     private fun buildItemMeta(item: DlnaItem): String {
@@ -256,34 +224,35 @@ class NetworkDlnaScreen(
         val m = (totalSec % 3600) / 60
         val s = totalSec % 60
         return if (h > 0) {
-            String.format("%d:%02d:%02d", h, m, s)
+            String.format(Locale.US, "%d:%02d:%02d", h, m, s)
         } else {
-            String.format("%02d:%02d", m, s)
+            String.format(Locale.US, "%02d:%02d", m, s)
         }
     }
 
     private fun formatFileSize(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return if (mb >= 1024.0) {
-            String.format("%.2f GB", mb / 1024.0)
+            String.format(Locale.US, "%.2f GB", mb / 1024.0)
         } else {
-            String.format("%.1f MB", mb)
+            String.format(Locale.US, "%.1f MB", mb)
         }
     }
 
     fun handleBack() {
+        loadJob?.cancel()
         if (folderStack.size > 1) {
             folderStack.pop()
             val parent = folderStack.peek() ?: Pair("0", currentServer?.name ?: "DLNA")
             renderFiles(currentServer ?: return, parent.first)
         } else {
             folderStack.clear()
-            cancelThumbnailJobs()
+            recyclerView?.adapter = null
             onBack()
         }
     }
 
-    private fun parseDlnaItems(raw: String): List<DlnaItem> {
+    internal fun parseDlnaItems(raw: String): List<DlnaItem> {
         if (raw.isBlank() || raw.startsWith("ERROR:")) {
             return emptyList()
         }
@@ -309,6 +278,141 @@ class NetworkDlnaScreen(
                 resolution = resolution,
                 thumbnailUrl = thumb,
             )
+        }
+    }
+
+    private class DlnaAdapter(
+        private val context: Context,
+        private val scope: CoroutineScope,
+        private val metaProvider: (DlnaItem) -> String,
+        private val onItemClick: (DlnaItem) -> Unit,
+    ) : ListAdapter<DlnaItem, DlnaAdapter.ViewHolder>(DIFF_CALLBACK) {
+        private var adapterJob: Job = SupervisorJob(scope.coroutineContext[Job])
+        private var adapterScope: CoroutineScope = CoroutineScope(scope.coroutineContext + adapterJob)
+        private val activeHolders = mutableSetOf<ViewHolder>()
+        private val attachStateListener =
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    ensureAdapterScopeActive()
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    cancelAllJobs()
+                }
+            }
+
+        inner class ViewHolder(val row: VoidListRow) : RecyclerView.ViewHolder(row) {
+            var thumbnailJob: Job? = null
+            var boundItemId: String? = null
+        }
+
+        private fun ensureAdapterScopeActive() {
+            if (!adapterJob.isActive) {
+                adapterJob = SupervisorJob(scope.coroutineContext[Job])
+                adapterScope = CoroutineScope(scope.coroutineContext + adapterJob)
+            }
+        }
+
+        private fun cancelAllJobs() {
+            adapterJob.cancel()
+            activeHolders.forEach { holder ->
+                holder.thumbnailJob?.cancel()
+                holder.thumbnailJob = null
+            }
+            activeHolders.clear()
+        }
+
+        override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+            super.onAttachedToRecyclerView(recyclerView)
+            ensureAdapterScopeActive()
+            recyclerView.removeOnAttachStateChangeListener(attachStateListener)
+            recyclerView.addOnAttachStateChangeListener(attachStateListener)
+        }
+
+        override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+            recyclerView.removeOnAttachStateChangeListener(attachStateListener)
+            cancelAllJobs()
+            super.onDetachedFromRecyclerView(recyclerView)
+        }
+
+        override fun onCreateViewHolder(
+            parent: ViewGroup,
+            viewType: Int,
+        ): ViewHolder {
+            val row =
+                VoidListRow(parent.context).apply {
+                    layoutParams =
+                        RecyclerView.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).also {
+                            it.bottomMargin = VoidTheme.dpToPx(parent.context, 8f)
+                        }
+                }
+            return ViewHolder(row)
+        }
+
+        override fun onBindViewHolder(
+            holder: ViewHolder,
+            position: Int,
+        ) {
+            val item = getItem(position)
+            holder.thumbnailJob?.cancel()
+            holder.thumbnailJob = null
+            holder.boundItemId = item.id
+            activeHolders.add(holder)
+
+            val icon = if (item.isContainer) R.drawable.ic_folder else R.drawable.ic_movie
+            val meta = metaProvider(item)
+            val artUrl = item.thumbnailUrl?.takeIf { !item.isContainer && DlnaThumbnailPolicy.isFetchableUrl(it) }
+            holder.row.bind(item.title, meta = meta, showThumbnailSlot = artUrl != null, iconResId = icon)
+            holder.row.setOnClickListener { onItemClick(item) }
+
+            if (artUrl != null) {
+                ensureAdapterScopeActive()
+                holder.thumbnailJob =
+                    adapterScope.launch {
+                        val bitmap =
+                            try {
+                                DlnaThumbnailFetcher.getThumbnail(context, artUrl)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (holder.boundItemId == item.id) {
+                            if (bitmap != null) {
+                                holder.row.thumbnail.setImageBitmap(bitmap)
+                                holder.row.thumbnail.visibility = View.VISIBLE
+                            } else {
+                                holder.row.thumbnail.visibility = View.GONE
+                            }
+                        }
+                    }
+            }
+        }
+
+        override fun onViewRecycled(holder: ViewHolder) {
+            super.onViewRecycled(holder)
+            holder.thumbnailJob?.cancel()
+            holder.thumbnailJob = null
+            holder.boundItemId = null
+            activeHolders.remove(holder)
+        }
+
+        companion object {
+            private val DIFF_CALLBACK =
+                object : DiffUtil.ItemCallback<DlnaItem>() {
+                    override fun areItemsTheSame(
+                        oldItem: DlnaItem,
+                        newItem: DlnaItem,
+                    ): Boolean = oldItem.id == newItem.id && oldItem.isContainer == newItem.isContainer
+
+                    override fun areContentsTheSame(
+                        oldItem: DlnaItem,
+                        newItem: DlnaItem,
+                    ): Boolean = oldItem == newItem
+                }
         }
     }
 }

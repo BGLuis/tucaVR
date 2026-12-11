@@ -74,7 +74,6 @@ import kotlinx.coroutines.cancel
  * Expondo [ContextRailHost] para que telas possam alimentar a zona de contexto.
  */
 class VRPresentation(
-    outerContext: Context,
     display: Display,
     // Mesma armadilha documentada em VRControlsPresentation: `context`
     // (herdado de Presentation/Dialog) NÃO é a Activity real, é um
@@ -83,7 +82,9 @@ class VRPresentation(
     private val activity: VRActivity,
     private val initialDestination: Destination? = null,
     private val initialSettingsCategory: SettingsScreen.Category = SettingsScreen.Category.VIDEO,
-) : Presentation(outerContext, display, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen), ContextRailHost {
+) : Presentation(activity, display, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen), ContextRailHost {
+    private val uiContext: Context = activity.languageStore.createPresentationUiContext(super.getContext())
+
     companion object {
         const val ZONE_NAV_WIDTH_PX = 288
         const val ZONE_CONTENT_WIDTH_PX = 1200
@@ -93,6 +94,12 @@ class VRPresentation(
     // ---- Infraestrutura de navegação ----
 
     private val appNav = AppNavigator()
+
+    val currentDestination: Destination
+        get() = appNav.current
+
+    val currentSettingsCategory: SettingsScreen.Category
+        get() = if (::settingsScreen.isInitialized) settingsScreen.selectedCategory else initialSettingsCategory
 
     // ---- Coroutine scope ----
 
@@ -109,6 +116,7 @@ class VRPresentation(
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var canvasLayout: LinearLayout
+    private val activeOverlays = mutableListOf<android.view.View>()
     private lateinit var navContainer: FrameLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var contextRailContainer: FrameLayout
@@ -131,6 +139,7 @@ class VRPresentation(
                 // Fecha o teclado do campo que está prestes a ser destruído.
                 keyboardTarget = null
                 activity.hideNativeKeyboard()
+                detachRecyclerAdapters(contentContainer)
                 contentContainer.removeAllViews()
                 contentContainer.addView(
                     view,
@@ -139,6 +148,16 @@ class VRPresentation(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     ),
                 )
+            }
+
+            private fun detachRecyclerAdapters(parent: android.view.View) {
+                if (parent is RecyclerView) {
+                    parent.adapter = null
+                } else if (parent is ViewGroup) {
+                    for (i in 0 until parent.childCount) {
+                        detachRecyclerAdapters(parent.getChildAt(i))
+                    }
+                }
             }
 
             override fun showNativeKeyboard(binding: KeyboardBinding) {
@@ -167,9 +186,13 @@ class VRPresentation(
                         ),
                     )
                 }
+                if (!activeOverlays.contains(view)) {
+                    activeOverlays.add(view)
+                }
             }
 
             override fun hideOverlay(view: android.view.View) {
+                activeOverlays.remove(view)
                 rootContainer.removeView(view)
             }
 
@@ -286,14 +309,14 @@ class VRPresentation(
         savedServerDao = db.savedServerDao()
         playlistDao = db.playlistDao()
         multicastLockManager = com.tucavr.network.MulticastLockManager(activity)
-        smbCredentials = SmbCredentialStore(activity)
-        ftpCredentials = FtpCredentialStore(activity)
-        sftpCredentials = SftpCredentialStore(activity)
-        serverCredentials = ServerCredentialStore(activity)
+        smbCredentials = SmbCredentialStore.getInstance(activity)
+        ftpCredentials = FtpCredentialStore.getInstance(activity)
+        sftpCredentials = SftpCredentialStore.getInstance(activity)
+        serverCredentials = ServerCredentialStore.getInstance(activity)
         urlHistory = UrlHistoryStore(activity)
 
         rootContainer =
-            FrameLayout(context).apply {
+            FrameLayout(uiContext).apply {
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
             }
         setContentView(rootContainer)
@@ -320,7 +343,7 @@ class VRPresentation(
 
     private fun buildCanvasHierarchy() {
         canvasLayout =
-            LinearLayout(context).apply {
+            LinearLayout(uiContext).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams =
                     FrameLayout.LayoutParams(
@@ -332,7 +355,7 @@ class VRPresentation(
 
         // Zona 1: Navegação (esquerda, 288 px / ~12°)
         navContainer =
-            FrameLayout(context).apply {
+            FrameLayout(uiContext).apply {
                 layoutParams =
                     LinearLayout.LayoutParams(
                         ZONE_NAV_WIDTH_PX,
@@ -341,7 +364,7 @@ class VRPresentation(
             }
         sidebarView =
             SidebarView(
-                context = context,
+                context = uiContext,
                 appNav = appNav,
                 onDestinationChanged = { render() },
             )
@@ -356,7 +379,7 @@ class VRPresentation(
 
         // Zona 2: Conteúdo (centro, 1200 px / ~50°)
         contentContainer =
-            FrameLayout(context).apply {
+            FrameLayout(uiContext).apply {
                 layoutParams =
                     LinearLayout.LayoutParams(
                         ZONE_CONTENT_WIDTH_PX,
@@ -367,7 +390,7 @@ class VRPresentation(
 
         // Zona 3: Contexto (direita, 432 px / ~18°)
         contextRailContainer =
-            FrameLayout(context).apply {
+            FrameLayout(uiContext).apply {
                 layoutParams =
                     LinearLayout.LayoutParams(
                         ZONE_CONTEXT_WIDTH_PX,
@@ -376,7 +399,7 @@ class VRPresentation(
             }
         contextRailView =
             ContextRailView(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 scope = scope,
                 onBackToVideo = { activity.requestUiPanelHidden() },
@@ -397,6 +420,9 @@ class VRPresentation(
         if (::settingsScreen.isInitialized) {
             settingsScreen.cleanup()
         }
+        if (::photoViewerScreen.isInitialized) {
+            photoViewerScreen.cleanup()
+        }
         disposeIntro()
         scope.cancel()
         super.dismiss()
@@ -408,7 +434,7 @@ class VRPresentation(
         try {
             canvasLayout.visibility = android.view.View.INVISIBLE
             val lottie =
-                LottieAnimationView(context).apply {
+                LottieAnimationView(uiContext).apply {
                     layoutParams =
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -441,8 +467,8 @@ class VRPresentation(
                     }
                 }
             val skipHint =
-                TextView(context).apply {
-                    text = context.getString(R.string.intro_skip_hint)
+                TextView(uiContext).apply {
+                    text = uiContext.getString(R.string.intro_skip_hint)
                     typeface = VoidTheme.typefaceBody
                     textSize = 12f
                     setTextColor(VoidTheme.colorTextSecondary)
@@ -451,10 +477,10 @@ class VRPresentation(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-                        ).apply { bottomMargin = VoidTheme.dpToPx(context, 24f) }
+                        ).apply { bottomMargin = VoidTheme.dpToPx(uiContext, 24f) }
                 }
             val overlay =
-                FrameLayout(context).apply {
+                FrameLayout(uiContext).apply {
                     layoutParams =
                         FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -470,7 +496,7 @@ class VRPresentation(
             introOverlay = overlay
             rootContainer.addView(overlay)
 
-            LottieCompositionFactory.fromAsset(context, "intro.json")
+            LottieCompositionFactory.fromAsset(uiContext, "intro.json")
                 .addListener { composition ->
                     try {
                         lottie.setComposition(composition)
@@ -490,7 +516,7 @@ class VRPresentation(
 
             introController =
                 IntroSequenceController(
-                    isReducedMotion = { IntroSequenceController.isReducedMotionEnabled(context) },
+                    isReducedMotion = { IntroSequenceController.isReducedMotionEnabled(uiContext) },
                     onPlayAnimation = {
                         introView?.let { v ->
                             if (v.composition != null) {
@@ -508,7 +534,9 @@ class VRPresentation(
                     onTransitionToHome = { fadeOut ->
                         activity.nativeSetIntroActive(false)
                         if (fadeOut) fadeOutIntro() else disposeIntro()
-                        canvasLayout.visibility = android.view.View.VISIBLE
+                        if (!isFullStatsActive()) {
+                            canvasLayout.visibility = android.view.View.VISIBLE
+                        }
                         render()
                     },
                 )
@@ -607,7 +635,7 @@ class VRPresentation(
     private fun initScreens() {
         resumePromptScreen =
             ResumePromptScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -616,7 +644,7 @@ class VRPresentation(
 
         homeScreen =
             HomeScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -630,7 +658,7 @@ class VRPresentation(
 
         localFilesScreen =
             LocalFilesScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -666,7 +694,7 @@ class VRPresentation(
 
         networkSmbScreen =
             NetworkSmbScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -678,7 +706,7 @@ class VRPresentation(
 
         networkNfsScreen =
             NetworkNfsScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -690,7 +718,7 @@ class VRPresentation(
 
         networkFtpScreen =
             NetworkFtpScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -702,7 +730,7 @@ class VRPresentation(
 
         networkSftpScreen =
             NetworkSftpScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -714,7 +742,7 @@ class VRPresentation(
 
         networkDlnaScreen =
             NetworkDlnaScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -727,7 +755,7 @@ class VRPresentation(
 
         networkDiscoveryScreen =
             NetworkDiscoveryScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -755,7 +783,7 @@ class VRPresentation(
 
         networkWebdavScreen =
             NetworkWebdavScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -768,7 +796,7 @@ class VRPresentation(
 
         networkHomeScreen =
             NetworkHomeScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -801,7 +829,7 @@ class VRPresentation(
 
         continueWatchingScreen =
             ContinueWatchingScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -814,7 +842,7 @@ class VRPresentation(
 
         settingsScreen =
             SettingsScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 onBack = { handleBack() },
@@ -823,7 +851,7 @@ class VRPresentation(
 
         playlistsScreen =
             PlaylistsScreen(
-                context = context,
+                context = uiContext,
                 host = host,
                 scope = scope,
                 playlistDao = playlistDao,
@@ -833,7 +861,7 @@ class VRPresentation(
 
         playlistDetailScreen =
             PlaylistDetailScreen(
-                context = context,
+                context = uiContext,
                 host = host,
                 scope = scope,
                 playlistDao = playlistDao,
@@ -845,7 +873,7 @@ class VRPresentation(
 
         photoViewerScreen =
             com.tucavr.screens.PhotoViewerScreen(
-                context = context,
+                context = uiContext,
                 activity = activity,
                 host = host,
                 scope = scope,
@@ -854,10 +882,10 @@ class VRPresentation(
 
         downloadsScreen =
             DownloadsScreen(
-                context = context,
+                context = uiContext,
                 host = host,
                 scope = scope,
-                repository = DownloadRepository(context),
+                repository = DownloadRepository(uiContext),
                 onPlay = { source -> playSource(source) },
                 onNavigate = { dest -> navigateTo(dest) },
                 onBack = { handleBack() },
@@ -868,6 +896,12 @@ class VRPresentation(
 
     @Suppress("DEPRECATION")
     private fun render() {
+        if (appNav.current !is Destination.PhotoViewer && ::photoViewerScreen.isInitialized) {
+            photoViewerScreen.cleanup()
+        }
+        if (appNav.current !is Destination.Settings && ::settingsScreen.isInitialized) {
+            settingsScreen.cleanup()
+        }
         if (::sidebarView.isInitialized) {
             sidebarView.updateActiveDestination(appNav.current)
         }
@@ -943,9 +977,6 @@ class VRPresentation(
     }
 
     fun popTo(predicate: (Destination) -> Boolean) {
-        if (appNav.current is Destination.Settings) {
-            settingsScreen.cleanup()
-        }
         if (appNav.popTo(predicate)) {
             render()
         }
@@ -957,9 +988,6 @@ class VRPresentation(
     }
 
     private fun navigateTo(destination: Destination) {
-        if (appNav.current is Destination.Settings && destination !is Destination.Settings) {
-            settingsScreen.cleanup()
-        }
         appNav.navigateTo(destination)
         render()
     }
@@ -1008,11 +1036,27 @@ class VRPresentation(
 
     fun isFullStatsActive(): Boolean = fullDebugStatsView != null
 
+    private fun dismissActiveOverlays() {
+        val overlays = activeOverlays.toList()
+        activeOverlays.clear()
+        overlays.forEach { overlay ->
+            rootContainer.removeView(overlay)
+        }
+    }
+
     fun showFullDebugStats() {
         if (fullDebugStatsView != null) return
+        dismissActiveOverlays()
+        if (keyboardTarget != null) {
+            keyboardTarget = null
+            activity.hideNativeKeyboard()
+        }
+        if (::canvasLayout.isInitialized) {
+            canvasLayout.visibility = android.view.View.GONE
+        }
         val view =
             FullDebugStatsView(
-                context = context,
+                context = uiContext,
                 onClose = {
                     hideFullDebugStats()
                     activity.onFullStatsDismissed()
@@ -1042,6 +1086,9 @@ class VRPresentation(
         val view = fullDebugStatsView ?: return
         rootContainer.removeView(view)
         fullDebugStatsView = null
+        if (::canvasLayout.isInitialized && introController?.isIntroActive != true) {
+            canvasLayout.visibility = android.view.View.VISIBLE
+        }
     }
 
     fun updateFullDebugStats(text: String) {
@@ -1081,10 +1128,6 @@ class VRPresentation(
                 current is Destination.NetworkSftpFiles -> networkSftpScreen.handleBack(current.server)
                 current is Destination.NetworkWebdavFiles -> networkWebdavScreen.handleBack(current.server)
                 current is Destination.NetworkHome -> networkHomeScreen.handleBack()
-                current is Destination.Settings -> {
-                    settingsScreen.cleanup()
-                    false
-                }
                 else -> false
             }
         if (!handled) {

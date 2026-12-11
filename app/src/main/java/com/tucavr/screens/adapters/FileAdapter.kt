@@ -10,6 +10,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.tucavr.R
 import com.tucavr.designsystem.VoidGridCard
@@ -28,43 +30,58 @@ import com.tucavr.screens.ContextRailHost
 import com.tucavr.screens.formatFileSize
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Adapter unificado e adaptativo para a listagem de arquivos locais e de rede.
- * Suporta modo Lista (`VoidListRow`) e modo Grade (`VoidGridCard`), com highlight de busca,
- * badges 3D/tipo, mosaico de até 4 miniaturas em pastas, indicativo destacado de pasta e barra de progresso.
+ * Unified adaptive adapter for local and network media listings.
+ * Supports list ([VoidListRow]) and grid ([VoidGridCard]) layouts, search highlights,
+ * 3D/type badges, folder thumbnail mosaics, and resume progress bars.
  */
 class FileAdapter(
     private val context: Context,
     private val scope: CoroutineScope,
     private val onUpClick: () -> Unit,
     private val onDirectoryClick: (MediaEntry) -> Unit,
-    /** Tocar no botão ▶ ou double-click em vídeo/arquivo → reprodução imediata. */
+    /** Tapping Play or double-tapping a media item starts playback immediately. */
     private val onVideoClick: (MediaEntry) -> Unit,
-    /** Double-click em vídeo → toca direto. */
     private val onVideoDoubleClick: (MediaEntry) -> Unit = onVideoClick,
     private val thumbnailLoader: (suspend (MediaEntry) -> Bitmap?)? = null,
     private val folderMosaicLoader: (suspend (MediaEntry) -> Bitmap?)? = null,
     /**
-     * Leitura SOMENTE do cache de metadados (Room, `media_metadata_cache`) pra exibir um
-     * badge rápido de resolução/duração — NUNCA deve disparar cálculo via Rust (ver
-     * `MediaMetadataReader.readCachedSummary`). Cache miss = nenhum badge, sem popup de
-     * erro, mesmo contrato de silêncio de [thumbnailLoader].
+     * Read-only Room metadata cache lookup (`media_metadata_cache`) for resolution/duration
+     * badges — never triggers native Rust metadata extraction.
      */
     private val metadataBadgeLoader: (suspend (MediaEntry) -> MediaMetadataCacheEntry?)? = null,
     private val onFileSelected: ((MediaEntry) -> Unit)? = null,
     private val contextRailHost: ContextRailHost? = null,
-) : RecyclerView.Adapter<FileAdapter.ViewHolder>() {
-    private sealed class Row {
-        object Up : Row()
+    private val isNetworkMode: Boolean = thumbnailLoader != null,
+) : ListAdapter<FileAdapter.Row, FileAdapter.ViewHolder>(DIFF_CALLBACK) {
+    sealed class Row {
+        data object Up : Row()
 
-        data class Item(val entry: MediaEntry) : Row()
+        data class Item(
+            val entry: MediaEntry,
+            val viewMode: ViewMode,
+            val searchQuery: String,
+        ) : Row()
     }
 
-    private var rows: List<Row> = emptyList()
     private var currentViewMode: ViewMode = ViewMode.GRID
     private var currentSearchQuery: String = ""
+    private var adapterJob: Job = SupervisorJob(scope.coroutineContext[Job])
+    private var adapterScope: CoroutineScope = CoroutineScope(scope.coroutineContext + adapterJob)
+    private val activeHolders = mutableSetOf<ViewHolder>()
+    private val attachStateListener =
+        object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                ensureAdapterScopeActive()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                cancelAllJobs()
+            }
+        }
 
     var selectedEntryPath: String? = null
         private set
@@ -74,11 +91,73 @@ class FileAdapter(
         private const val VIEW_TYPE_LIST_ITEM = 1
         private const val VIEW_TYPE_GRID_ITEM = 2
         private const val PAYLOAD_SELECTION_CHANGED = "PAYLOAD_SELECTION_CHANGED"
+
+        internal val DIFF_CALLBACK =
+            object : DiffUtil.ItemCallback<Row>() {
+                override fun areItemsTheSame(
+                    oldItem: Row,
+                    newItem: Row,
+                ): Boolean =
+                    when {
+                        oldItem is Row.Up && newItem is Row.Up -> true
+                        oldItem is Row.Item && newItem is Row.Item ->
+                            oldItem.entry.path == newItem.entry.path && oldItem.viewMode == newItem.viewMode
+                        else -> false
+                    }
+
+                override fun areContentsTheSame(
+                    oldItem: Row,
+                    newItem: Row,
+                ): Boolean = oldItem == newItem
+            }
+
+        internal fun buildRows(
+            entries: List<MediaEntry>,
+            showUp: Boolean,
+            viewMode: ViewMode,
+            searchQuery: String,
+        ): List<Row> =
+            buildList(entries.size + if (showUp) 1 else 0) {
+                if (showUp) add(Row.Up)
+                entries.forEach { add(Row.Item(it, viewMode, searchQuery)) }
+            }
+
+        internal fun shouldLoadLocalFolderPreview(
+            isNetworkMode: Boolean,
+            hasFolderMosaicLoader: Boolean,
+        ): Boolean = !isNetworkMode && !hasFolderMosaicLoader
+    }
+
+    private fun ensureAdapterScopeActive() {
+        if (!adapterJob.isActive) {
+            adapterJob = SupervisorJob(scope.coroutineContext[Job])
+            adapterScope = CoroutineScope(scope.coroutineContext + adapterJob)
+        }
+    }
+
+    private fun cancelAllJobs() {
+        adapterJob.cancel()
+        activeHolders.forEach { holder ->
+            holder.thumbnailJob?.cancel()
+            holder.thumbnailJob = null
+            holder.badgeJob?.cancel()
+            holder.badgeJob = null
+        }
+        activeHolders.clear()
     }
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
         super.onAttachedToRecyclerView(recyclerView)
         recyclerView.itemAnimator = null
+        ensureAdapterScopeActive()
+        recyclerView.removeOnAttachStateChangeListener(attachStateListener)
+        recyclerView.addOnAttachStateChangeListener(attachStateListener)
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        recyclerView.removeOnAttachStateChangeListener(attachStateListener)
+        cancelAllJobs()
+        super.onDetachedFromRecyclerView(recyclerView)
     }
 
     fun selectEntry(entry: MediaEntry) {
@@ -91,10 +170,10 @@ class FileAdapter(
         selectedEntryPath = entry.path
 
         if (previousSelectedPath != null) {
-            val oldIndex = rows.indexOfFirst { it is Row.Item && it.entry.path == previousSelectedPath }
+            val oldIndex = currentList.indexOfFirst { it is Row.Item && it.entry.path == previousSelectedPath }
             if (oldIndex >= 0) notifyItemChanged(oldIndex, PAYLOAD_SELECTION_CHANGED)
         }
-        val newIndex = rows.indexOfFirst { it is Row.Item && it.entry.path == entry.path }
+        val newIndex = currentList.indexOfFirst { it is Row.Item && it.entry.path == entry.path }
         if (newIndex >= 0) notifyItemChanged(newIndex, PAYLOAD_SELECTION_CHANGED)
 
         onFileSelected?.invoke(entry)
@@ -113,7 +192,7 @@ class FileAdapter(
         val previousSelectedPath = selectedEntryPath
         selectedEntryPath = null
         if (previousSelectedPath != null) {
-            val oldIndex = rows.indexOfFirst { it is Row.Item && it.entry.path == previousSelectedPath }
+            val oldIndex = currentList.indexOfFirst { it is Row.Item && it.entry.path == previousSelectedPath }
             if (oldIndex >= 0) notifyItemChanged(oldIndex, PAYLOAD_SELECTION_CHANGED)
         }
     }
@@ -131,23 +210,19 @@ class FileAdapter(
             selectedEntryPath = null
         }
 
-        rows =
-            buildList {
-                if (showUp) add(Row.Up)
-                entries.forEach { add(Row.Item(it)) }
-            }
-        notifyDataSetChanged()
+        submitList(buildRows(entries, showUp, viewMode, searchQuery))
     }
 
     inner class ViewHolder(val view: View) : RecyclerView.ViewHolder(view) {
         var thumbnailJob: Job? = null
+        var badgeJob: Job? = null
         var boundEntry: MediaEntry? = null
     }
 
     override fun getItemViewType(position: Int): Int {
-        return when (rows[position]) {
+        return when (val row = getItem(position)) {
             is Row.Up -> VIEW_TYPE_UP
-            is Row.Item -> if (currentViewMode == ViewMode.LIST) VIEW_TYPE_LIST_ITEM else VIEW_TYPE_GRID_ITEM
+            is Row.Item -> if (row.viewMode == ViewMode.LIST) VIEW_TYPE_LIST_ITEM else VIEW_TYPE_GRID_ITEM
         }
     }
 
@@ -187,7 +262,7 @@ class FileAdapter(
         payloads: MutableList<Any>,
     ) {
         if (payloads.isNotEmpty() && payloads.contains(PAYLOAD_SELECTION_CHANGED)) {
-            val row = rows.getOrNull(position)
+            val row = currentList.getOrNull(position)
             if (row is Row.Item) {
                 val isSelected = row.entry.path == selectedEntryPath
                 val isDir = row.entry.type == MediaType.DIRECTORY
@@ -213,13 +288,16 @@ class FileAdapter(
         position: Int,
     ) {
         holder.thumbnailJob?.cancel()
+        holder.badgeJob?.cancel()
+        holder.badgeJob = null
         holder.boundEntry = null
         holder.itemView.setOnTouchListener(null)
         holder.itemView.setOnClickListener(null)
+        activeHolders.add(holder)
 
-        when (val row = rows[position]) {
+        when (val row = getItem(position)) {
             is Row.Up -> bindUpRow(holder)
-            is Row.Item -> bindItemRow(holder, row.entry, position)
+            is Row.Item -> bindItemRow(holder, row.entry, row.searchQuery)
         }
     }
 
@@ -227,7 +305,10 @@ class FileAdapter(
         super.onViewRecycled(holder)
         holder.thumbnailJob?.cancel()
         holder.thumbnailJob = null
+        holder.badgeJob?.cancel()
+        holder.badgeJob = null
         holder.boundEntry = null
+        activeHolders.remove(holder)
     }
 
     private fun bindUpRow(holder: ViewHolder) {
@@ -248,14 +329,14 @@ class FileAdapter(
     private fun bindItemRow(
         holder: ViewHolder,
         entry: MediaEntry,
-        position: Int,
+        searchQuery: String,
     ) {
         val isDir = entry.type == MediaType.DIRECTORY
         val isVideo = entry.type == MediaType.VIDEO
         val isImage = entry.type == MediaType.IMAGE
 
-        // Highlight no nome se houver busca ativa
-        val displayName = buildHighlightedText(entry.name, currentSearchQuery)
+        // Highlight matching search tokens in item name.
+        val displayName = buildHighlightedText(entry.name, searchQuery)
 
         val iconRes =
             when (entry.type) {
@@ -314,74 +395,79 @@ class FileAdapter(
 
         // Configuração de cliques e carregamento assíncrono de miniaturas
         if (isDir) {
+            holder.boundEntry = entry
             holder.itemView.setOnClickListener {
                 clearSelection()
                 onDirectoryClick(entry)
             }
 
-            // Carregamento de mosaico e estatísticas da pasta em segundo plano
-            holder.thumbnailJob =
-                scope.launch {
-                    val summary = FolderPreviewGenerator.getSummary(entry.path)
-                    if (summary != null && holder.adapterPosition == position) {
-                        val summaryMeta =
-                            if (summary.videoCount > 0) {
-                                val items =
-                                    context.resources.getQuantityString(
-                                        R.plurals.browser_folder_summary_items_count,
-                                        summary.totalItems,
-                                        summary.totalItems,
-                                    )
-                                val videos =
-                                    context.resources.getQuantityString(
-                                        R.plurals.browser_folder_summary_videos_count,
-                                        summary.videoCount,
-                                        summary.videoCount,
-                                    )
-                                context.getString(R.string.browser_folder_summary_combined, items, videos)
+            val runLocalPreview = shouldLoadLocalFolderPreview(isNetworkMode, folderMosaicLoader != null)
+            if (runLocalPreview || folderMosaicLoader != null) {
+                ensureAdapterScopeActive()
+                holder.thumbnailJob =
+                    adapterScope.launch {
+                        if (runLocalPreview) {
+                            val summary = FolderPreviewGenerator.getSummary(entry.path)
+                            if (summary != null && holder.boundEntry?.path == entry.path) {
+                                val summaryMeta =
+                                    if (summary.videoCount > 0) {
+                                        val items =
+                                            context.resources.getQuantityString(
+                                                R.plurals.browser_folder_summary_items_count,
+                                                summary.totalItems,
+                                                summary.totalItems,
+                                            )
+                                        val videos =
+                                            context.resources.getQuantityString(
+                                                R.plurals.browser_folder_summary_videos_count,
+                                                summary.videoCount,
+                                                summary.videoCount,
+                                            )
+                                        context.getString(R.string.browser_folder_summary_combined, items, videos)
+                                    } else {
+                                        context.resources.getQuantityString(
+                                            R.plurals.browser_folder_summary_items_count,
+                                            summary.totalItems,
+                                            summary.totalItems,
+                                        )
+                                    }
+
+                                if (holder.view is VoidListRow) {
+                                    holder.view.metaView.text = summaryMeta
+                                    holder.view.metaView.visibility = View.VISIBLE
+                                } else if (holder.view is VoidGridCard) {
+                                    holder.view.metaView.text = summaryMeta
+                                    holder.view.metaView.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+
+                        val folderMosaic =
+                            if (folderMosaicLoader != null) {
+                                folderMosaicLoader.invoke(entry)
                             } else {
-                                context.resources.getQuantityString(
-                                    R.plurals.browser_folder_summary_items_count,
-                                    summary.totalItems,
-                                    summary.totalItems,
-                                )
+                                FolderPreviewGenerator.getFolderMosaic(context, entry.path, thumbnailLoader)
                             }
 
-                        if (holder.view is VoidListRow) {
-                            holder.view.metaView.text = summaryMeta
-                            holder.view.metaView.visibility = View.VISIBLE
-                        } else if (holder.view is VoidGridCard) {
-                            holder.view.metaView.text = summaryMeta
-                            holder.view.metaView.visibility = View.VISIBLE
+                        if (folderMosaic != null && holder.boundEntry?.path == entry.path) {
+                            val thumbView = (holder.view as? VoidListRow)?.thumbnail ?: (holder.view as? VoidGridCard)?.thumbnail
+                            thumbView?.apply {
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                setPadding(0, 0, 0, 0)
+                                colorFilter = null
+                                setImageBitmap(folderMosaic)
+                            }
+                            if (holder.view is VoidListRow) holder.view.thumbnail.visibility = View.VISIBLE
                         }
                     }
-
-                    val folderMosaic =
-                        if (folderMosaicLoader != null) {
-                            folderMosaicLoader.invoke(entry)
-                        } else {
-                            FolderPreviewGenerator.getFolderMosaic(context, entry.path, thumbnailLoader)
-                        }
-
-                    if (folderMosaic != null && holder.adapterPosition == position) {
-                        val thumbView = (holder.view as? VoidListRow)?.thumbnail ?: (holder.view as? VoidGridCard)?.thumbnail
-                        thumbView?.apply {
-                            scaleType = ImageView.ScaleType.CENTER_CROP
-                            setPadding(0, 0, 0, 0)
-                            colorFilter = null
-                            setImageBitmap(folderMosaic)
-                        }
-                        if (holder.view is VoidListRow) holder.view.thumbnail.visibility = View.VISIBLE
-                    }
-                }
+            }
         } else {
-            // Arquivo de mídia (vídeo, imagem ou áudio)
             holder.boundEntry = entry
             holder.itemView.setOnClickListener { selectEntry(entry) }
 
-            // Carregamento de miniatura da mídia (vídeo ou imagem)
+            ensureAdapterScopeActive()
             holder.thumbnailJob =
-                scope.launch {
+                adapterScope.launch {
                     val bitmap =
                         if (thumbnailLoader != null) {
                             thumbnailLoader.invoke(entry)
@@ -389,7 +475,7 @@ class FileAdapter(
                             ThumbnailGenerator.getThumbnail(context, entry)
                         }
 
-                    if (bitmap != null && holder.adapterPosition == position) {
+                    if (bitmap != null && holder.boundEntry?.path == entry.path) {
                         if (holder.view is VoidListRow) {
                             holder.view.thumbnail.setImageBitmap(bitmap)
                             holder.view.thumbnail.visibility = View.VISIBLE
@@ -397,11 +483,14 @@ class FileAdapter(
                             holder.view.thumbnail.setImageBitmap(bitmap)
                         }
                     }
+                }
 
-                    if (isVideo && metadataBadgeLoader != null) {
+            if (isVideo && metadataBadgeLoader != null) {
+                holder.badgeJob =
+                    adapterScope.launch {
                         val summary = metadataBadgeLoader.invoke(entry)
                         val badge = summary?.let { formatMetadataBadge(it) }
-                        if (badge != null && holder.adapterPosition == position) {
+                        if (badge != null && holder.boundEntry?.path == entry.path) {
                             val combinedMeta = if (meta != null) "$meta · $badge" else badge
                             if (holder.view is VoidListRow) {
                                 holder.view.metaView.text = combinedMeta
@@ -412,7 +501,7 @@ class FileAdapter(
                             }
                         }
                     }
-                }
+            }
         }
     }
 
@@ -449,6 +538,4 @@ class FileAdapter(
         }
         return spannable
     }
-
-    override fun getItemCount(): Int = rows.size
 }

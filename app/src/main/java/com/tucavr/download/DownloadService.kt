@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.tucavr.LanguagePreferenceStore
 import com.tucavr.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,18 +30,50 @@ class DownloadService : Service() {
     companion object {
         const val CHANNEL_ID = "tucavr_downloads_channel"
         const val NOTIFICATION_ID = 1001
+
+        internal fun progressText(
+            displayName: String,
+            percent: Int,
+            speedBps: Long?,
+            localizedString: (resId: Int, formatArgs: Array<out Any>) -> String,
+        ): String {
+            if (speedBps == null) {
+                return localizedString(R.string.downloads_notification_progress_format, arrayOf<Any>(displayName, percent))
+            }
+            val speed = localizedString(R.string.downloads_speed_mbps_format, arrayOf<Any>(speedBps / (1024.0 * 1024.0)))
+            return localizedString(R.string.downloads_notification_progress_speed_format, arrayOf<Any>(displayName, percent, speed))
+        }
     }
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var syncJob: Job? = null
     private lateinit var repository: DownloadRepository
     private lateinit var notificationManager: NotificationManager
+    private var stringsLocale: Locale? = null
+    private lateinit var strings: Context
+
+    // The service outlives a language switch made during a download, so every notification re-reads
+    // the language and, when it changed, renames the channel too. Keyed on the resolved locale
+    // because under AUTO the language stays the same while the system locale changes (#328).
+    @Synchronized
+    private fun localizedStrings(): Context {
+        val store = LanguagePreferenceStore(this)
+        val locales = resources.configuration.locales
+        val systemLocale = if (!locales.isEmpty) locales[0] else Locale.getDefault()
+        val locale = store.resolveLocale(systemLocale)
+        if (locale != stringsLocale) {
+            strings = store.createLocalizedContext(this, systemLocale = systemLocale, forceOverride = true)
+            stringsLocale = locale
+            createNotificationChannel(strings)
+        }
+        return strings
+    }
 
     override fun onCreate() {
         super.onCreate()
         repository = DownloadRepository(applicationContext)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        createNotificationChannel()
+        localizedStrings()
     }
 
     override fun onStartCommand(
@@ -50,8 +83,8 @@ class DownloadService : Service() {
     ): Int {
         val initialNotification =
             buildNotification(
-                title = getString(R.string.downloads_notification_title),
-                text = getString(R.string.downloads_status_downloading),
+                title = localizedStrings().getString(R.string.downloads_notification_title),
+                text = localizedStrings().getString(R.string.downloads_status_downloading),
                 progress = 0,
             )
 
@@ -92,23 +125,13 @@ class DownloadService : Service() {
                                 0
                             }
 
-                        val speedStr =
-                            stats?.let {
-                                val mb = it.speedBps.toDouble() / (1024.0 * 1024.0)
-                                String.format(Locale.US, "%.1f MB/s", mb)
-                            } ?: ""
-
-                        val text =
-                            if (speedStr.isNotEmpty()) {
-                                "${first.displayName} ($percent% • $speedStr)"
-                            } else {
-                                "${first.displayName} ($percent%)"
-                            }
-
                         val updatedNotification =
                             buildNotification(
-                                title = getString(R.string.downloads_notification_title),
-                                text = text,
+                                title = localizedStrings().getString(R.string.downloads_notification_title),
+                                text =
+                                    progressText(first.displayName, percent, stats?.speedBps) { id, args ->
+                                        localizedStrings().getString(id, *args)
+                                    },
                                 progress = percent,
                             )
                         notificationManager.notify(NOTIFICATION_ID, updatedNotification)
@@ -123,16 +146,16 @@ class DownloadService : Service() {
             }
     }
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannel(localized: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = getString(R.string.downloads_title)
+            val name = localized.getString(R.string.downloads_title)
             val channel =
                 NotificationChannel(
                     CHANNEL_ID,
                     name,
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Progresso de downloads offline"
+                    description = localized.getString(R.string.downloads_notification_channel_desc)
                     setShowBadge(false)
                 }
             notificationManager.createNotificationChannel(channel)

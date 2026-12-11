@@ -4,6 +4,8 @@ import com.tucavr.browser.controller.BrowserMediaController
 import com.tucavr.browser.data.BrowserBookmark
 import com.tucavr.browser.data.BrowserBookmarkDao
 import com.tucavr.browser.domain.BrowserBookmarkManager
+import com.tucavr.browser.domain.BrowserSearchEngine
+import com.tucavr.browser.engine.DetectedPageMedia
 import com.tucavr.browser.state.MediaCommand
 import com.tucavr.browser.state.WebBrowserEvent
 import com.tucavr.browser.viewmodel.WebBrowserViewModel
@@ -213,7 +215,7 @@ class WebBrowserArchitectureTest {
         }
 
     @Test
-    fun `stop ends the loading state without waiting for gecko`() =
+    fun `stop ends the loading state without waiting for engine callback`() =
         runTest {
             val viewModel = WebBrowserViewModel(BrowserMediaController(), bookmarkManager)
             viewModel.updateWebViewState(url = "https://slow.example", isLoading = true)
@@ -221,5 +223,47 @@ class WebBrowserArchitectureTest {
             viewModel.handleEvent(WebBrowserEvent.Stop)
 
             assertFalse(viewModel.uiState.value.isLoading)
+        }
+
+    @Test
+    fun `SendMediaCommand emits into BrowserMediaController and GoHome resets pageMedia`() =
+        runTest {
+            val controller = BrowserMediaController()
+            val viewModel = WebBrowserViewModel(controller, bookmarkManager)
+            val received = mutableListOf<MediaCommand>()
+            val job = launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.mediaCommands.collect { received.add(it) } }
+
+            viewModel.updatePageMedia(
+                DetectedPageMedia(
+                    hasVideo = true,
+                    directUrl = "https://example.com/clip.mp4",
+                    paused = false,
+                ),
+            )
+            assertTrue(viewModel.uiState.value.pageMedia.isPlayableInNativePlayer)
+
+            viewModel.handleEvent(WebBrowserEvent.SendMediaCommand(MediaCommand.Pause))
+            viewModel.handleEvent(WebBrowserEvent.SendMediaCommand(MediaCommand.Skip(10)))
+            assertEquals(listOf(MediaCommand.Pause, MediaCommand.Skip(10)), received)
+
+            viewModel.handleEvent(WebBrowserEvent.GoHome)
+            assertFalse(viewModel.uiState.value.pageMedia.hasVideo)
+            assertNull(viewModel.uiState.value.pageMedia.directUrl)
+            job.cancel()
+        }
+
+    @Test
+    fun `non-URL submission uses active configurable search engine`() =
+        runTest {
+            val viewModel = WebBrowserViewModel(BrowserMediaController(), bookmarkManager)
+
+            viewModel.handleEvent(WebBrowserEvent.OnUrlSubmitted("vr cinema 3d"))
+            assertEquals("https://www.google.com/search?q=vr%20cinema%203d", viewModel.uiState.value.url)
+
+            viewModel.handleEvent(WebBrowserEvent.SelectSearchEngine(BrowserSearchEngine.DUCKDUCKGO))
+            assertEquals(BrowserSearchEngine.DUCKDUCKGO, viewModel.uiState.value.searchEngine)
+
+            viewModel.handleEvent(WebBrowserEvent.OnUrlSubmitted("openxr quest 3"))
+            assertEquals("https://duckduckgo.com/?q=openxr%20quest%203", viewModel.uiState.value.url)
         }
 }

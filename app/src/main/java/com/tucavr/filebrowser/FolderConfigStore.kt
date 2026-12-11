@@ -2,8 +2,15 @@ package com.tucavr.filebrowser
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ViewMode {
     LIST,
@@ -17,25 +24,93 @@ data class FolderConfig(
 )
 
 /**
- * Gerencia a persistência de configurações de exibição (modo Grid/Lista e ordenação)
- * com escopo Global e escopo específico Por Pasta (via arquivo oculto `.vrplayer_folder_config.json`
- * e espelhamento em SharedPreferences).
+ * Persists display settings (Grid/List mode and sort order) globally and per-folder
+ * (mirrored in `SharedPreferences` and, for local directories, in `.vrplayer_folder_config.json`).
+ *
+ * Uses an in-memory cache and skips local `java.io.File` I/O for URI-schemed paths (`smb://`,
+ * `ftp://`, `sftp://`, `nfs://`, `webdav://`), moving local disk reads/writes off the UI thread.
  */
-class FolderConfigStore(private val context: Context) {
-    private val prefs: SharedPreferences =
-        context.getSharedPreferences("vrplayer_folder_configs", Context.MODE_PRIVATE)
+class FolderConfigStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val localFileReader: (String) -> FolderConfig? = { path ->
+        val localConfigFile = File(path, CONFIG_FILENAME)
+        if (localConfigFile.exists() && localConfigFile.canRead()) {
+            readFromFile(localConfigFile)
+        } else {
+            null
+        }
+    },
+    private val localFileWriter: (String, String) -> Unit = { path, jsonStr ->
+        try {
+            val dir = File(path)
+            if (dir.exists() && dir.isDirectory && dir.canWrite()) {
+                File(dir, CONFIG_FILENAME).writeText(jsonStr)
+            }
+        } catch (_: Exception) {
+            // Read-only folders are non-fatal; SharedPreferences already persisted the config.
+        }
+    },
+) {
+    constructor(context: Context) : this(
+        prefs = (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+    )
+
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val memoryCache = ConcurrentHashMap<String, FolderConfig>()
+
+    @Volatile
+    private var cachedGlobalConfig: FolderConfig? = null
 
     companion object {
         const val CONFIG_FILENAME = ".vrplayer_folder_config.json"
+        private const val PREFS_NAME = "vrplayer_folder_configs"
         private const val KEY_GLOBAL_SORT_BY = "global_sort_by"
         private const val KEY_GLOBAL_ASCENDING = "global_ascending"
         private const val KEY_GLOBAL_VIEW_MODE = "global_view_mode"
+
+        @Volatile
+        private var instance: FolderConfigStore? = null
+
+        fun getInstance(context: Context): FolderConfigStore {
+            instance?.let { return it }
+            val appContext = context.applicationContext ?: context
+            return synchronized(this) {
+                instance ?: FolderConfigStore(appContext).also { instance = it }
+            }
+        }
+
+        internal fun isLocalPath(folderPath: String): Boolean = !folderPath.contains("://") && folderPath.startsWith("/")
+
+        internal fun readFromFile(file: File): FolderConfig? {
+            return try {
+                parseJson(file.readText())
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun parseJson(jsonStr: String): FolderConfig? {
+            if (!jsonStr.contains("{") || !jsonStr.contains("}")) return null
+
+            val sortByStr = Regex("\"sortBy\"\\s*:\\s*\"([A-Za-z_]+)\"").find(jsonStr)?.groupValues?.get(1)
+            val ascendingStr = Regex("\"ascending\"\\s*:\\s*(true|false)").find(jsonStr)?.groupValues?.get(1)
+            val viewModeStr = Regex("\"viewMode\"\\s*:\\s*\"([A-Za-z_]+)\"").find(jsonStr)?.groupValues?.get(1)
+
+            val sortBy = sortByStr?.let { runCatching { SortBy.valueOf(it) }.getOrNull() } ?: SortBy.NAME
+            val ascending = ascendingStr?.toBooleanStrictOrNull() ?: true
+            val viewMode = viewModeStr?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.GRID
+
+            return FolderConfig(sortBy, ascending, viewMode)
+        }
+
+        internal fun toJson(config: FolderConfig): String {
+            return """{"sortBy":"${config.sortBy.name}","ascending":${config.ascending},"viewMode":"${config.viewMode.name}"}"""
+        }
     }
 
-    /**
-     * Retorna a configuração global padrão.
-     */
     fun getGlobalConfig(): FolderConfig {
+        cachedGlobalConfig?.let { return it }
         val sortName = prefs.getString(KEY_GLOBAL_SORT_BY, SortBy.NAME.name) ?: SortBy.NAME.name
         val ascending = prefs.getBoolean(KEY_GLOBAL_ASCENDING, true)
         val viewModeName = prefs.getString(KEY_GLOBAL_VIEW_MODE, ViewMode.GRID.name) ?: ViewMode.GRID.name
@@ -43,13 +118,11 @@ class FolderConfigStore(private val context: Context) {
         val sortBy = runCatching { SortBy.valueOf(sortName) }.getOrDefault(SortBy.NAME)
         val viewMode = runCatching { ViewMode.valueOf(viewModeName) }.getOrDefault(ViewMode.GRID)
 
-        return FolderConfig(sortBy, ascending, viewMode)
+        return FolderConfig(sortBy, ascending, viewMode).also { cachedGlobalConfig = it }
     }
 
-    /**
-     * Salva a configuração global padrão.
-     */
     fun saveGlobalConfig(config: FolderConfig) {
+        cachedGlobalConfig = config
         prefs.edit()
             .putString(KEY_GLOBAL_SORT_BY, config.sortBy.name)
             .putBoolean(KEY_GLOBAL_ASCENDING, config.ascending)
@@ -58,34 +131,66 @@ class FolderConfigStore(private val context: Context) {
     }
 
     /**
-     * Obtém a configuração específica da pasta ou fallback para a global.
+     * Returns the cached folder configuration without blocking on local `java.io.File` I/O.
+     * For uncached local folders that may carry a `.vrplayer_folder_config.json` sidecar,
+     * call [loadConfigFor] from a coroutine.
      */
     fun getConfigFor(folderPath: String?): FolderConfig {
         if (folderPath.isNullOrBlank()) {
             return getGlobalConfig()
         }
 
-        // 1. Tentar ler do arquivo oculto local se existir
-        val localConfigFile = File(folderPath, CONFIG_FILENAME)
-        if (localConfigFile.exists() && localConfigFile.canRead()) {
-            val fromFile = readFromFile(localConfigFile)
-            if (fromFile != null) return fromFile
-        }
+        memoryCache[folderPath]?.let { return it }
 
-        // 2. Tentar ler do SharedPreferences (cache de pastas locais/rede)
         val cacheKey = "folder_" + sha256(folderPath)
         val cachedJson = prefs.getString(cacheKey, null)
         if (cachedJson != null) {
             val fromCache = parseJson(cachedJson)
-            if (fromCache != null) return fromCache
+            if (fromCache != null) {
+                memoryCache[folderPath] = fromCache
+                return fromCache
+            }
         }
 
-        // 3. Fallback para configuração global
         return getGlobalConfig()
     }
 
     /**
-     * Salva a configuração de uma pasta específica no arquivo oculto e no SharedPreferences.
+     * Resolves the folder configuration, reading `.vrplayer_folder_config.json` on [ioDispatcher]
+     * only for local paths when not already cached.
+     */
+    suspend fun loadConfigFor(folderPath: String?): FolderConfig {
+        if (folderPath.isNullOrBlank()) {
+            return getGlobalConfig()
+        }
+
+        memoryCache[folderPath]?.let { return it }
+
+        val cacheKey = "folder_" + sha256(folderPath)
+        val cachedJson = prefs.getString(cacheKey, null)
+        if (cachedJson != null) {
+            val fromCache = parseJson(cachedJson)
+            if (fromCache != null) {
+                memoryCache[folderPath] = fromCache
+                return fromCache
+            }
+        }
+
+        if (isLocalPath(folderPath)) {
+            val fromFile = withContext(ioDispatcher) { localFileReader(folderPath) }
+            if (fromFile != null) {
+                memoryCache[folderPath] = fromFile
+                prefs.edit().putString(cacheKey, toJson(fromFile)).apply()
+                return fromFile
+            }
+        }
+
+        return getGlobalConfig()
+    }
+
+    /**
+     * Updates the in-memory cache and `SharedPreferences`, then writes `.vrplayer_folder_config.json`
+     * asynchronously on [ioDispatcher] for local paths.
      */
     fun saveConfigFor(
         folderPath: String?,
@@ -96,50 +201,23 @@ class FolderConfigStore(private val context: Context) {
             return
         }
 
+        memoryCache[folderPath] = config
         val jsonStr = toJson(config)
-
-        // 1. Gravar no SharedPreferences
         val cacheKey = "folder_" + sha256(folderPath)
         prefs.edit().putString(cacheKey, jsonStr).apply()
 
-        // 2. Gravar no arquivo oculto se for diretório local gravável
-        try {
-            val dir = File(folderPath)
-            if (dir.exists() && dir.isDirectory && dir.canWrite()) {
-                val configFile = File(dir, CONFIG_FILENAME)
-                configFile.writeText(jsonStr)
+        if (isLocalPath(folderPath)) {
+            ioScope.launch {
+                localFileWriter(folderPath, jsonStr)
             }
-        } catch (_: Exception) {
-            // Ignora falha de I/O em pastas somente leitura; SharedPreferences já garantiu o salvamento
         }
     }
 
-    internal fun readFromFile(file: File): FolderConfig? {
-        return try {
-            val text = file.readText()
-            parseJson(text)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    internal fun readFromFile(file: File): FolderConfig? = FolderConfigStore.readFromFile(file)
 
-    internal fun parseJson(jsonStr: String): FolderConfig? {
-        if (!jsonStr.contains("{") || !jsonStr.contains("}")) return null
+    internal fun parseJson(jsonStr: String): FolderConfig? = FolderConfigStore.parseJson(jsonStr)
 
-        val sortByStr = Regex("\"sortBy\"\\s*:\\s*\"([A-Za-z_]+)\"").find(jsonStr)?.groupValues?.get(1)
-        val ascendingStr = Regex("\"ascending\"\\s*:\\s*(true|false)").find(jsonStr)?.groupValues?.get(1)
-        val viewModeStr = Regex("\"viewMode\"\\s*:\\s*\"([A-Za-z_]+)\"").find(jsonStr)?.groupValues?.get(1)
-
-        val sortBy = sortByStr?.let { runCatching { SortBy.valueOf(it) }.getOrNull() } ?: SortBy.NAME
-        val ascending = ascendingStr?.toBooleanStrictOrNull() ?: true
-        val viewMode = viewModeStr?.let { runCatching { ViewMode.valueOf(it) }.getOrNull() } ?: ViewMode.GRID
-
-        return FolderConfig(sortBy, ascending, viewMode)
-    }
-
-    internal fun toJson(config: FolderConfig): String {
-        return """{"sortBy":"${config.sortBy.name}","ascending":${config.ascending},"viewMode":"${config.viewMode.name}"}"""
-    }
+    internal fun toJson(config: FolderConfig): String = FolderConfigStore.toJson(config)
 
     private fun sha256(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())

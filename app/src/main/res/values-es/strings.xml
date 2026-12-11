@@ -55,7 +55,7 @@
     <string name="settings_foveated_mode_high">Alto</string>
     <string name="settings_foveated_mode_auto">Automático (adaptativo)</string>
     <string name="settings_direct_video_layer_label">Capa de video directa</string>
-    <string name="settings_direct_video_layer_description">Muestra el video 2D, SBS y OU plano como una capa propia para una imagen más nítida. Desactívala para comparar con el renderizado anterior. Solo Vulkan.</string>
+    <string name="settings_direct_video_layer_description">Muestra videos y fotos en 2D, SBS, OU, 360 y 180 como una capa propia para una imagen más nítida. Desactívala para comparar con el renderizado anterior. Solo Vulkan.</string>
     <string name="settings_lut_label">LUT de color 3D (.cube)</string>
     <string name="settings_lut_description">Aplica un LUT creativo de gradación de color a la reproducción de video.</string>
     <string name="settings_lut_none">Ninguno</string>
@@ -480,7 +480,17 @@
     <string name="player_menu_screen_distance_far">Lejos</string>
     <string name="player_menu_screen_curve">CURVATURA</string>
     <string name="player_menu_screen_curve_flat">Plana</string>
-    <string name="player_menu_screen_curve_curved">Curva</string>
+    <string name="player_menu_screen_curve_mild">Suave</string>
+    <string name="player_menu_screen_curve_moderate">Moderada</string>
+    <string name="player_menu_screen_curve_strong">Fuerte</string>
+    <string name="player_menu_screen_aspect">PROPORCIÓN</string>
+    <string name="player_menu_screen_aspect_default">Por defecto</string>
+    <string name="player_menu_screen_aspect_ratio_format">%1$d:%2$d</string>
+    <string name="player_menu_screen_aspect_custom">PERSONALIZADA</string>
+    <string name="player_menu_screen_aspect_width">Ancho</string>
+    <string name="player_menu_screen_aspect_height">Alto</string>
+    <string name="player_menu_screen_aspect_decrease">–</string>
+    <string name="player_menu_screen_aspect_increase">+</string>
     <string name="player_menu_screen_bed_mode">MODO CAMA</string>
     <string name="player_menu_screen_bed_mode_off">Normal</string>
     <string name="player_menu_screen_bed_mode_on">Cama (3DoF)</string>
@@ -611,8 +621,6 @@
     <string name="settings_about_licenses_subtitle">Componentes de terceros incluidos en la app.</string>
     <string name="settings_about_component_ffmpeg">FFmpeg</string>
     <string name="settings_about_license_ffmpeg">LGPL 2.1 · sin --enable-gpl</string>
-    <string name="settings_about_component_geckoview">GeckoView</string>
-    <string name="settings_about_license_geckoview">MPL 2.0</string>
     <string name="settings_about_component_meta_openxr">Meta OpenXR SDK</string>
     <string name="settings_about_license_meta_openxr">Oculus SDK License Agreement</string>
     <string name="settings_about_component_rust_crates">Crates Rust</string>
@@ -737,6 +745,7 @@
     <string name="photo_viewer_stereo_sbs">3D SBS</string>
     <string name="photo_viewer_stereo_ou">3D OU</string>
     <string name="photo_viewer_dimensions_format">%1$d × %2$d</string>
+    <string name="photo_viewer_downscale_format">%1$d × %2$d (reducida a %3$d × %4$d)</string>
     <string name="photo_viewer_loading">Cargando foto…</string>
     <string name="photo_viewer_error">No se pudo cargar la foto</string>
 
@@ -746,6 +755,10 @@
     <string name="download_started_toast">Descargando %1$s…</string>
     <string name="downloads_title">Descargas</string>
     <string name="downloads_notification_title">Descargas de tucaVR</string>
+    <string name="downloads_notification_channel_desc">Progreso de las descargas sin conexión</string>
+    <string name="downloads_notification_progress_format">%1$s (%2$d%%)</string>
+    <string name="downloads_notification_progress_speed_format">%1$s (%2$d%% • %3$s)</string>
+    <string name="downloads_speed_mbps_format">%1$.1f MB/s</string>
     <string name="downloads_storage_format">%1$s libres de %2$s</string>
     <string name="downloads_storage_low_warning">Advertencia: Poco espacio disponible (&lt; 2 GB restantes)</string>
     <string name="downloads_empty">No hay descargas aún</string>
@@ -765,7 +778,7 @@
     <string name="webbrowser_btn_forward">Adelante</string>
     <string name="webbrowser_btn_reload">Recargar</string>
     <string name="webbrowser_btn_home">Inicio</string>
-    <string name="webbrowser_hint_url">Introduce una URL...</string>
+    <string name="webbrowser_hint_url">Buscar o escribir URL...</string>
     <string name="webbrowser_btn_add_bookmark">Añadir marcador</string>
     <string name="webbrowser_btn_remove_bookmark">Quitar marcador</string>
     <string name="webbrowser_btn_toggle_curved">Alternar pantalla curva en VR</string>
@@ -795,6 +808,20 @@
     <string name="webbrowser_error_malformed_url">Esta dirección no es válida.</string>
     <string name="webbrowser_error_generic">Algo salió mal al cargar esta página.</string>
     <string name="webbrowser_error_label_url">Dirección</string>
+    <string name="webbrowser_btn_open_meta_browser">Abrir en Meta Browser</string>
+    <string name="webbrowser_btn_open_in_player">Abrir en el reproductor</string>
+    <string name="webbrowser_media_play">Reproducir video</string>
+    <string name="webbrowser_media_pause">Pausar video</string>
+    <string name="webbrowser_media_rewind_10s">-10s</string>
+    <string name="webbrowser_media_forward_10s">+10s</string>
+    <string name="webbrowser_media_mute">Silenciar video</string>
+    <string name="webbrowser_media_unmute">Activar sonido del video</string>
+    <string name="webbrowser_media_time_format">%1$s / %2$s</string>
+    <string name="webbrowser_status_media_protected">Los videos protegidos o con DRM no se pueden abrir en el reproductor nativo. Prueba Abrir en Meta Browser.</string>
+    <string name="webbrowser_status_open_meta_browser_failed">No se pudo abrir Meta Browser en este dispositivo.</string>
+    <string name="webbrowser_btn_open_in_player_quality">Abrir en el reproductor (%1$s)</string>
+    <string name="webbrowser_btn_switch_quality">Cambiar calidad del video</string>
+    <string name="webbrowser_search_engine_label">Buscador</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Inicio</string>
@@ -920,6 +947,8 @@
     <string name="settings_network_desc">Tiempo de espera predeterminado de conexión para fuentes remotas y servidores SFTP de confianza.</string>
     <string name="settings_network_timeout_label">Tiempo de Espera de Conexión</string>
     <string name="settings_network_timeout_desc">Tiempo máximo de espera al conectar con servidores SMB, SFTP, FTP, NFS, WebDAV y HTTP(S).</string>
+    <string name="settings_network_search_engine_label">Motor de búsqueda del navegador</string>
+    <string name="settings_network_search_engine_desc">Motor de búsqueda usado al escribir consultas en la barra de direcciones del navegador.</string>
     <string name="settings_network_timeout_seconds_format">%1$ds</string>
     <string name="settings_network_trusted_sftp_title">Servidores SFTP de Confianza</string>
     <string name="settings_network_trusted_sftp_desc">Servidores cuya huella de clave SSH fue verificada y fijada en la primera conexión.</string>

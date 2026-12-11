@@ -22,6 +22,7 @@ pub mod buffer_gate;
 pub mod cancel_registry;
 pub mod codec;
 pub mod color;
+pub mod crop;
 pub mod error_ring;
 pub mod focus_pause;
 pub mod format3d;

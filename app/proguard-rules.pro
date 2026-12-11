@@ -15,10 +15,12 @@
 
 # Room instantiates AppDatabase_Impl reflectively via Room.databaseBuilder.
 -keep class * extends androidx.room.RoomDatabase
--dontwarn org.mozilla.gecko.**
 # SnakeYAML references desktop java.beans APIs absent on Android runtime.
 -dontwarn java.beans.BeanInfo
 -dontwarn java.beans.FeatureDescriptor
 -dontwarn java.beans.IntrospectionException
 -dontwarn java.beans.Introspector
 -dontwarn java.beans.PropertyDescriptor
+# Tink (via androidx.security:security-crypto) references JSR-305 compile-time annotations.
+-dontwarn javax.annotation.Nullable
+-dontwarn javax.annotation.concurrent.GuardedBy

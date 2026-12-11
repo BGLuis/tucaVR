@@ -64,7 +64,7 @@
     <string name="settings_foveated_mode_high">High</string>
     <string name="settings_foveated_mode_auto">Auto (Adaptive)</string>
     <string name="settings_direct_video_layer_label">Direct video layer</string>
-    <string name="settings_direct_video_layer_description">Shows flat 2D, SBS and OU video as its own layer for a sharper picture. Turn off to compare with the previous rendering. Vulkan only.</string>
+    <string name="settings_direct_video_layer_description">Shows video and photos in 2D, SBS, OU, 360 and 180 as their own layer for a sharper picture. Turn off to compare with the previous rendering. Vulkan only.</string>
     <string name="settings_lut_label">3D Color LUT (.cube)</string>
     <string name="settings_lut_description">Apply a creative color grading LUT to video playback.</string>
     <string name="settings_lut_none">None</string>
@@ -489,7 +489,17 @@
     <string name="player_menu_screen_distance_far">Far</string>
     <string name="player_menu_screen_curve">CURVATURE</string>
     <string name="player_menu_screen_curve_flat">Flat</string>
-    <string name="player_menu_screen_curve_curved">Curved</string>
+    <string name="player_menu_screen_curve_mild">Mild</string>
+    <string name="player_menu_screen_curve_moderate">Moderate</string>
+    <string name="player_menu_screen_curve_strong">Strong</string>
+    <string name="player_menu_screen_aspect">ASPECT</string>
+    <string name="player_menu_screen_aspect_default">Default</string>
+    <string name="player_menu_screen_aspect_ratio_format">%1$d:%2$d</string>
+    <string name="player_menu_screen_aspect_custom">CUSTOM</string>
+    <string name="player_menu_screen_aspect_width">Width</string>
+    <string name="player_menu_screen_aspect_height">Height</string>
+    <string name="player_menu_screen_aspect_decrease">–</string>
+    <string name="player_menu_screen_aspect_increase">+</string>
     <string name="player_menu_screen_bed_mode">BED MODE</string>
     <string name="player_menu_screen_bed_mode_off">Normal</string>
     <string name="player_menu_screen_bed_mode_on">Bed (3DoF)</string>
@@ -620,8 +630,6 @@
     <string name="settings_about_licenses_subtitle">Third-party components included in the app.</string>
     <string name="settings_about_component_ffmpeg">FFmpeg</string>
     <string name="settings_about_license_ffmpeg">LGPL 2.1 · without --enable-gpl</string>
-    <string name="settings_about_component_geckoview">GeckoView</string>
-    <string name="settings_about_license_geckoview">MPL 2.0</string>
     <string name="settings_about_component_meta_openxr">Meta OpenXR SDK</string>
     <string name="settings_about_license_meta_openxr">Oculus SDK License Agreement</string>
     <string name="settings_about_component_rust_crates">Rust crates</string>
@@ -746,6 +754,7 @@
     <string name="photo_viewer_stereo_sbs">3D SBS</string>
     <string name="photo_viewer_stereo_ou">3D OU</string>
     <string name="photo_viewer_dimensions_format">%1$d × %2$d</string>
+    <string name="photo_viewer_downscale_format">%1$d × %2$d (downscaled to %3$d × %4$d)</string>
     <string name="photo_viewer_loading">Loading photo…</string>
     <string name="photo_viewer_error">Unable to load photo</string>
 
@@ -755,6 +764,10 @@
     <string name="download_started_toast">Downloading %1$s…</string>
     <string name="downloads_title">Downloads</string>
     <string name="downloads_notification_title">tucaVR Downloads</string>
+    <string name="downloads_notification_channel_desc">Offline download progress</string>
+    <string name="downloads_notification_progress_format">%1$s (%2$d%%)</string>
+    <string name="downloads_notification_progress_speed_format">%1$s (%2$d%% • %3$s)</string>
+    <string name="downloads_speed_mbps_format">%1$.1f MB/s</string>
     <string name="downloads_storage_format">%1$s free of %2$s</string>
     <string name="downloads_storage_low_warning">Warning: Low storage space (&lt; 2 GB remaining)</string>
     <string name="downloads_empty">No downloads yet</string>
@@ -774,7 +787,7 @@
     <string name="webbrowser_btn_forward">Forward</string>
     <string name="webbrowser_btn_reload">Reload</string>
     <string name="webbrowser_btn_home">Home</string>
-    <string name="webbrowser_hint_url">Enter a URL...</string>
+    <string name="webbrowser_hint_url">Search or enter URL...</string>
     <string name="webbrowser_btn_add_bookmark">Add bookmark</string>
     <string name="webbrowser_btn_remove_bookmark">Remove bookmark</string>
     <string name="webbrowser_btn_toggle_curved">Toggle curved VR geometry</string>
@@ -804,6 +817,20 @@
     <string name="webbrowser_error_malformed_url">This address isn’t valid.</string>
     <string name="webbrowser_error_generic">Something went wrong while loading this page.</string>
     <string name="webbrowser_error_label_url">Address</string>
+    <string name="webbrowser_btn_open_meta_browser">Open in Meta Browser</string>
+    <string name="webbrowser_btn_open_in_player">Open in Player</string>
+    <string name="webbrowser_media_play">Play video</string>
+    <string name="webbrowser_media_pause">Pause video</string>
+    <string name="webbrowser_media_rewind_10s">-10s</string>
+    <string name="webbrowser_media_forward_10s">+10s</string>
+    <string name="webbrowser_media_mute">Mute video</string>
+    <string name="webbrowser_media_unmute">Unmute video</string>
+    <string name="webbrowser_media_time_format">%1$s / %2$s</string>
+    <string name="webbrowser_status_media_protected">Protected or DRM video cannot be opened in the native player. Try Open in Meta Browser.</string>
+    <string name="webbrowser_status_open_meta_browser_failed">Could not open Meta Browser on this device.</string>
+    <string name="webbrowser_btn_open_in_player_quality">Open in Player (%1$s)</string>
+    <string name="webbrowser_btn_switch_quality">Switch video quality</string>
+    <string name="webbrowser_search_engine_label">Search engine</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Home</string>
@@ -929,6 +956,8 @@
     <string name="settings_network_desc">Default connection timeout for remote sources and trusted SFTP server fingerprints.</string>
     <string name="settings_network_timeout_label">Connection Timeout</string>
     <string name="settings_network_timeout_desc">Maximum wait time when connecting to SMB, SFTP, FTP, NFS, WebDAV and HTTP(S) servers.</string>
+    <string name="settings_network_search_engine_label">Browser search engine</string>
+    <string name="settings_network_search_engine_desc">Search engine used when typing queries in the browser address bar.</string>
     <string name="settings_network_timeout_seconds_format">%1$ds</string>
     <string name="settings_network_trusted_sftp_title">Trusted SFTP Servers</string>
     <string name="settings_network_trusted_sftp_desc">Servers whose SSH host key fingerprint was verified and pinned on first connection.</string>

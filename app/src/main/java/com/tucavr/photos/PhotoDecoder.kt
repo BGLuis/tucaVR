@@ -2,12 +2,12 @@ package com.tucavr.photos
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
-import java.nio.ByteBuffer
 
 /**
  * Representação de uma foto decodificada pronta para consumo em VR e renderização (T8.2).
@@ -20,56 +20,64 @@ data class DecodedPhoto(
     val originalHeight: Int,
     val format: PhotoFormat,
 ) {
-    /**
-     * Converte os pixels do Bitmap (ARGB_8888) em um array de bytes RGBA cru
-     * pronto para upload direto via JNI em buffers Vulkan / GLES.
-     */
-    fun toRgbaByteArray(): ByteArray {
-        val byteBuffer = ByteBuffer.allocate(bitmap.byteCount)
-        bitmap.copyPixelsToBuffer(byteBuffer)
-        return byteBuffer.array()
-    }
+    val isDownscaled: Boolean
+        get() = PhotoDecoder.isDownscaled(originalWidth, originalHeight, width, height)
 }
 
 /**
- * Decodificador de imagens para o visualizador VR de fotos 360° e 3D (T8.2).
- * Aplica subsampling automático para nunca exceder o limite seguro da GPU (8192×4096),
- * além de normalizar a rotação com base nas tags EXIF.
+ * Image decoder for the VR viewer of 360° and 3D photos (T8.2).
+ * Subsamples images beyond [MAX_TEXTURE_WIDTH] x [MAX_TEXTURE_HEIGHT] or [MAX_TEXTURE_PIXELS],
+ * and normalizes the rotation from the EXIF tags.
  */
 object PhotoDecoder {
-    /**
-     * Limite seguro de textura para o Quest 3 (Snapdragon XR2 Gen 2).
-     * Embora o limite de hardware seja 16384, 8192x4096 é o teto prático para evitar esgotamento de VRAM.
-     */
     const val MAX_TEXTURE_WIDTH = 8192
-    const val MAX_TEXTURE_HEIGHT = 4096
+    const val MAX_TEXTURE_HEIGHT = 8192
 
     /**
-     * Calcula o valor de inSampleSize (potência de 2) necessário para que as dimensões
-     * da imagem de entrada fiquem dentro de [maxWidth] x [maxHeight].
-     * Função pura, testável diretamente na JVM.
+     * The Bitmap's pixels live in the native heap (API 26+) and reach the renderer through JNI without a Java-heap
+     * copy, so the 256 MiB heap growth limit of a Quest 3 does not bound them. Each RGBA copy of an 8192x8192 still
+     * is 256 MiB: the Bitmap, the native buffer and the Vulkan staging buffer.
+     */
+    const val MAX_TEXTURE_PIXELS = 8192L * 8192L
+
+    /**
+     * Power-of-two inSampleSize that brings the image within [maxWidth] x [maxHeight] and [maxPixels].
+     * Pure function, testable directly on the JVM.
      */
     fun calculateInSampleSize(
         width: Int,
         height: Int,
         maxWidth: Int = MAX_TEXTURE_WIDTH,
         maxHeight: Int = MAX_TEXTURE_HEIGHT,
+        maxPixels: Long = MAX_TEXTURE_PIXELS,
     ): Int {
         if (width <= 0 || height <= 0) return 1
-        if (width <= maxWidth && height <= maxHeight) return 1
+        if (width <= maxWidth && height <= maxHeight && width.toLong() * height <= maxPixels) return 1
 
         var inSampleSize = 1
         val halfWidth = width / 2
         val halfHeight = height / 2
 
         while ((halfWidth / inSampleSize) >= maxWidth || (halfHeight / inSampleSize) >= maxHeight ||
-            (width / inSampleSize) > maxWidth || (height / inSampleSize) > maxHeight
+            (width / inSampleSize) > maxWidth || (height / inSampleSize) > maxHeight ||
+            (width / inSampleSize).toLong() * (height / inSampleSize) > maxPixels
         ) {
             inSampleSize *= 2
         }
 
         return inSampleSize
     }
+
+    /**
+     * Whether the decode reduced the photo. The decoded size is after the EXIF rotation and the stored size before
+     * it, so the pixel counts are compared: a 90° rotation swaps the axes but keeps the count.
+     */
+    fun isDownscaled(
+        storedWidth: Int,
+        storedHeight: Int,
+        decodedWidth: Int,
+        decodedHeight: Int,
+    ): Boolean = decodedWidth.toLong() * decodedHeight < storedWidth.toLong() * storedHeight
 
     /**
      * Converte a orientação EXIF em graus de rotação (0°, 90°, 180°, 270°).
@@ -139,12 +147,16 @@ object PhotoDecoder {
         val sampleSize = calculateInSampleSize(effectiveW, effectiveH, MAX_TEXTURE_WIDTH, MAX_TEXTURE_HEIGHT)
 
         // 4. Decodificação completa com subsample
+        // Native uploads the pixels as sRGB. With no preferred colour space BitmapFactory keeps the image's own, so a
+        // Display P3 photo would reach native as P3 values; with sRGB the codec converts them while decoding
+        // (SkAndroidCodec::computeOutputColorSpace returns the preferred space).
         val decodeOptions =
             BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
-        val rawBitmap = BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null
+        val rawBitmap = toArgb8888(BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null) ?: return null
 
         // 5. Aplicar rotação EXIF se necessário
         val finalBitmap =
@@ -195,12 +207,15 @@ object PhotoDecoder {
         val effectiveH = if (degrees == 90f || degrees == 270f) origW else origH
 
         val sampleSize = calculateInSampleSize(effectiveW, effectiveH, MAX_TEXTURE_WIDTH, MAX_TEXTURE_HEIGHT)
+        // sRGB for the same reason as in decodePhoto(filePath).
         val decodeOptions =
             BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
-        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null
+        val rawBitmap =
+            toArgb8888(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions) ?: return null) ?: return null
 
         val finalBitmap =
             if (degrees != 0f) {
@@ -222,6 +237,18 @@ object PhotoDecoder {
             originalHeight = origH,
             format = format,
         )
+    }
+
+    /**
+     * The native photo loader takes RGBA_8888 only, but BitmapFactory does not honour an ARGB_8888 request for a
+     * high-precision source: Skia's SkAndroidCodec::computeOutputColorType decodes a 16-bit PNG as RGBA_F16 (and a
+     * 10-bit image as RGBA_1010102) whatever the preferred config. Returns null when the copy cannot be allocated.
+     */
+    private fun toArgb8888(bitmap: Bitmap): Bitmap? {
+        if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+        val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        bitmap.recycle()
+        return converted
     }
 
     /**
@@ -253,24 +280,18 @@ object PhotoDecoder {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
         val sampled = BitmapFactory.decodeFile(filePath, decodeOptions) ?: return null
+        if (degrees == 0f && sampled.width == targetWidth && sampled.height == targetHeight) return sampled
 
-        val rotated =
-            if (degrees != 0f) {
-                val matrix = Matrix().apply { postRotate(degrees) }
-                val rot = Bitmap.createBitmap(sampled, 0, 0, sampled.width, sampled.height, matrix, true)
-                if (rot != sampled) sampled.recycle()
-                rot
-            } else {
-                sampled
+        // Rotate and scale in one transform: a single copy of the sampled image instead of two.
+        val rotatedW = if (degrees == 90f || degrees == 270f) sampled.height else sampled.width
+        val rotatedH = if (degrees == 90f || degrees == 270f) sampled.width else sampled.height
+        val matrix =
+            Matrix().apply {
+                postRotate(degrees)
+                postScale(targetWidth.toFloat() / rotatedW, targetHeight.toFloat() / rotatedH)
             }
-
-        // Escalar preservando aspecto ou ajustando para targetWidth/targetHeight
-        return if (rotated.width != targetWidth || rotated.height != targetHeight) {
-            val scaled = Bitmap.createScaledBitmap(rotated, targetWidth, targetHeight, true)
-            if (scaled != rotated) rotated.recycle()
-            scaled
-        } else {
-            rotated
-        }
+        val thumbnail = Bitmap.createBitmap(sampled, 0, 0, sampled.width, sampled.height, matrix, true)
+        if (thumbnail != sampled) sampled.recycle()
+        return thumbnail
     }
 }

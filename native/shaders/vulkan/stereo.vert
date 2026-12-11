@@ -8,22 +8,16 @@ layout(location = 1) in vec2 inTexCoord;
 
 layout(push_constant) uniform PushConstants {
     mat4  mvp;
-    int   eyeIndex;      // 0 = esquerdo, 1 = direito
-    int   swapEyes;      // 1 = inverte qual metade cada olho recebe
-    int   stereoLayout;  // 0 = mono, 1 = SBS, 2 = OU
+    vec4  videoCrop;     // visible area of the decoded frame: UV offset (xy) and scale (zw)
+    // eyeIndex, swapEyes, stereoLayout, cubemapLayout and projectionType packed as in stereo_layout_bits.h; the
+    // cubemap fields are only read by the stereo_cubemap pair, which shares this layout (StereoPushConstants in C++).
+    int   layoutBits;
     int   polar180;      // 0 = 360 completo, 1 = 180 hemisferio frontal
     float sharpness;     // 0.0 = amostragem direta, > 0.0 = forca do SGSR1
     float hdrLuminance; // viewer brightness multiplier on the HDR exposure, 1.0 = neutral
-    // cubemapLayout/projectionType nao sao usados por este shader (so pelo
-    // par stereo_cubemap), mas precisam ficar declarados aqui pra manter o
-    // mesmo layout de offsets do push constant que StereoPushConstants no
-    // C++ (vkCmdPushConstants manda o struct inteiro pra qualquer um dos
-    // pipelines estereo) — sem isso, isHdr logo abaixo leria o byte errado.
-    int   cubemapLayout;
-    int   projectionType;
     int   isHdr;         // T-HDR: 1 = fonte PQ/HLG, aplicar tonemap no fragment shader
-    float texelWidth;    // 1.0 / videoWidth
-    float texelHeight;   // 1.0 / videoHeight
+    float texelWidth;    // 1.0 / buffer width (padding included)
+    float texelHeight;   // 1.0 / buffer height (padding included)
     int   chromaKeyEnabled; // 0 = desligado, 1 = ativo
     uint  chromaColorRgb;   // 0xRRGGBB (ex: 0x00FF00)
     float chromaSimilarity; // corte de distancia cromatica (ex: 0.35)
@@ -45,13 +39,14 @@ layout(location = 10) flat out uint vChromaColorRgb;
 layout(location = 11) flat out float vChromaSimilarity;
 layout(location = 12) flat out float vChromaSmoothness;
 layout(location = 13) flat out float vColorTemperature;
+layout(location = 14) flat out vec4 vVideoCrop;
 
 void main() {
     gl_Position = pc.mvp * vec4(inPosition, 1.0);
     vTexCoord   = inTexCoord;
-    vEye        = pc.eyeIndex;
-    vSwapEyes   = pc.swapEyes;
-    vStereoLayout = pc.stereoLayout;
+    vEye        = pc.layoutBits & 0x1;
+    vSwapEyes   = (pc.layoutBits >> 1) & 0x1;
+    vStereoLayout = (pc.layoutBits >> 2) & 0x3;
     vPolar180   = pc.polar180;
     vSharpness  = pc.sharpness;
     vHdrLuminance = pc.hdrLuminance;
@@ -62,4 +57,5 @@ void main() {
     vChromaSimilarity = pc.chromaSimilarity;
     vChromaSmoothness = pc.chromaSmoothness;
     vColorTemperature = pc.colorTemperature;
+    vVideoCrop = pc.videoCrop;
 }

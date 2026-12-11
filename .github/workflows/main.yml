@@ -259,6 +259,7 @@ jobs:
             native/include/environment_validator.h \
             native/include/browser_pose.h \
             native/include/panel_pick.h \
+            native/include/panel_visibility.h \
             native/include/controls_pose.h \
             native/include/cylinder_hit.h \
             native/include/astc_transcode.h \
@@ -270,7 +271,11 @@ jobs:
             native/include/controls_autohide.h \
             native/include/color_grading.h \
             native/include/video_layer.h \
-            native/include/ycbcr_format.h
+            native/include/ycbcr_format.h \
+            native/include/video_sampling.h \
+            native/include/layer_settings.h \
+            native/include/video_crop.h \
+            native/include/stereo_layout_bits.h
 
       - name: Validate Vulkan Shaders (glslc)
         run: ./scripts/check-shaders.sh
@@ -331,6 +336,13 @@ jobs:
         with:
           cache-provider: basic
           cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Ensure Android SDK 37.0 and Build Tools 36.0.0
+        run: |
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0"
+          fi
 
       - name: Lint Kotlin (ktlint)
         run: ./gradlew ktlintCheck
@@ -494,6 +506,13 @@ jobs:
         if: steps.cache-ndk.outputs.cache-hit != 'true'
         run: |
           echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+
+      - name: Ensure Android SDK 37.0 and Build Tools 36.0.0
+        run: |
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] || [ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0"
+          fi
 
       - name: Cache FFmpeg Build
         id: cache-ffmpeg

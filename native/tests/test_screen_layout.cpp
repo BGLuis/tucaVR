@@ -2,8 +2,11 @@
 
 #include <cassert>
 #include <cmath>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
+#include <string>
 
 static bool Near(float a, float b, float eps = 0.001f) {
     return std::fabs(a - b) <= eps;
@@ -522,6 +525,62 @@ static void TestUserBoundFitKeepsStable16x9Box() {
     std::cout << "[PASS] TestUserBoundFitKeepsStable16x9Box\n";
 }
 
+static void TestScreenAspectPresetsFit() {
+    using vrplayer::ComputeFitBounds;
+    using vrplayer::ComputeUserBoundFit;
+    using vrplayer::kScreenAspectPresets;
+    using vrplayer::ResolveScreenAspect;
+    using vrplayer::ScreenAspect;
+
+    struct Expected {
+        uint32_t width;
+        uint32_t height;
+        float fitX; // inside the default 2.8 x 1.575 bounds
+        float fitY;
+    };
+    // Default follows the content, so its row is checked with a 2.39:1 film below.
+    const Expected expected[] = {
+        {0, 0, 2.8f, 2.8f / 2.39f},
+        {16, 9, 2.8f, 1.575f},
+        {2, 1, 2.8f, 1.4f},
+        {4, 3, 2.1f, 1.575f},
+        {12, 5, 2.8f, 2.8f / 2.4f},
+        {1, 1, 1.575f, 1.575f},
+        {9, 16, 1.575f * 9.0f / 16.0f, 1.575f},
+    };
+    static_assert(std::size(kScreenAspectPresets) == std::size(expected));
+
+    const float film = 2.39f;
+    for (size_t i = 0; i < std::size(expected); ++i) {
+        const ScreenAspect preset = kScreenAspectPresets[i];
+        assert(preset.width == expected[i].width && preset.height == expected[i].height);
+
+        const float aspect = ResolveScreenAspect(film, preset);
+        const auto fit = ComputeFitBounds(aspect);
+        assert(Near(fit.x, expected[i].fitX));
+        assert(Near(fit.y, expected[i].fitY));
+
+        // A forced shape ignores the content: a vertical video takes the same shape as the film.
+        if (preset.width != 0) {
+            assert(Near(ResolveScreenAspect(9.0f / 16.0f, preset), aspect));
+        }
+
+        // Inside a user-chosen width the shape holds and the stable 16:9 box still bounds it.
+        const auto user = ComputeUserBoundFit(aspect, 4.0f);
+        assert(Near(user.x / user.y, aspect, aspect * 1e-3f));
+        assert(user.x <= 4.0f + 1e-4f && user.y <= 2.25f + 1e-4f);
+    }
+
+    // A half-set shape is not a shape: the content aspect is kept.
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{16, 0}), film));
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{0, 9}), film));
+    // Manual shapes are clamped like content aspects.
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{32, 1}), 20.0f));
+    assert(Near(ResolveScreenAspect(film, ScreenAspect{21, 9}), 21.0f / 9.0f));
+
+    std::cout << "[PASS] TestScreenAspectPresetsFit\n";
+}
+
 static void TestSampleAspectRatioCompensation() {
     using vrplayer::CalculateContentAspectRatio;
     using vrplayer::SampleAspectRatio;
@@ -660,6 +719,78 @@ static void TestComputePanelTargetVideoExtent() {
     std::cout << "[PASS] TestComputePanelTargetVideoExtent\n";
 }
 
+// Issue #300: the Cinema screen (6.0 x 3.375 m at 7.5 m) shows a 16:9 picture ~2180 panel lines wide and ~1268 tall
+// at 25 PPD x 2. A squeezed stereo eye is shown with that same footprint, not with the shape of its pixels.
+static void TestPanelTargetUsesDisplayAspect() {
+    using vrplayer::ComputePanelTargetVideoExtent;
+    constexpr float kWidth = 6.0f;
+    constexpr float kHeight = 3.375f;
+    constexpr float kDistance = 7.5f;
+    constexpr float k16x9 = 16.0f / 9.0f;
+
+    const auto flat4k = ComputePanelTargetVideoExtent(3840, 2160, kWidth, kHeight, kDistance);
+    assert(flat4k.height >= 1226 && flat4k.height < 2160);
+
+    // Half SBS 3840x2160: each eye is 1920x2160. Its 1920 columns are fewer than the ~2180 lines the screen is wide,
+    // so no column is dropped. Read as a 0.89 portrait, it was fitted to 1132x1272.
+    const auto halfSbs = ComputePanelTargetVideoExtent(1920, 2160, kWidth, kHeight, kDistance, k16x9);
+    assert(halfSbs.width == 1920 && halfSbs.height == 2160);
+    assert(halfSbs.height >= flat4k.height);
+
+    // Half OU 3840x2160: each eye is 3840x1080, fewer rows than the ~1268 lines the screen is tall.
+    const auto halfOu = ComputePanelTargetVideoExtent(3840, 1080, kWidth, kHeight, kDistance, k16x9);
+    assert(halfOu.width == 3840 && halfOu.height == 1080);
+
+    // Square pixels keep their aspect and are never upscaled, whether the aspect is passed or left out.
+    const auto flat1080 = ComputePanelTargetVideoExtent(1920, 1080, kWidth, kHeight, kDistance, k16x9);
+    assert(flat1080.width == 1920 && flat1080.height == 1080);
+    const auto flat4kAspect = ComputePanelTargetVideoExtent(3840, 2160, kWidth, kHeight, kDistance, k16x9);
+    assert(flat4kAspect.width == flat4k.width && flat4kAspect.height == flat4k.height);
+
+    // Full SBS 7680x1080: each eye is a 3840x1080 32:9 picture, downscaled keeping its aspect.
+    const auto fullSbs = ComputePanelTargetVideoExtent(3840, 1080, kWidth, kHeight, kDistance, 3840.0f / 1080.0f);
+    assert(fullSbs.width < 3840 && fullSbs.height < 1080);
+    assert(Near(static_cast<float>(fullSbs.width) / static_cast<float>(fullSbs.height), 3840.0f / 1080.0f, 0.02f));
+
+    // A degenerate aspect falls back to the pixels' own.
+    const auto nanAspect =
+        ComputePanelTargetVideoExtent(3840, 2160, kWidth, kHeight, kDistance, std::numeric_limits<float>::quiet_NaN());
+    assert(nanAspect.width == flat4k.width && nanAspect.height == flat4k.height);
+
+    std::cout << "[PASS] TestPanelTargetUsesDisplayAspect\n";
+}
+
+static void TestFallbackScreenAndInteractivityPredicates() {
+    using vrplayer::IsScreenInteractive;
+    using vrplayer::ShouldDrawFallbackScreenQuad;
+
+    assert(!ShouldDrawFallbackScreenQuad(false));
+    assert(ShouldDrawFallbackScreenQuad(true));
+
+    assert(!IsScreenInteractive(false, false));
+    assert(IsScreenInteractive(true, false));
+    assert(IsScreenInteractive(false, true));
+    assert(IsScreenInteractive(true, true));
+
+    {
+        std::ifstream appFile("native/src/vr_player_app_vulkan.cpp");
+        assert(appFile.good() && "run from repository root");
+        const std::string appSrc((std::istreambuf_iterator<char>(appFile)), std::istreambuf_iterator<char>());
+        assert(appSrc.find("vrplayer::ShouldDrawFallbackScreenQuad(state.hasActiveMedia)") != std::string::npos);
+        assert(appSrc.find("state.mediaStoppedExplicitly") != std::string::npos);
+    }
+
+    {
+        std::ifstream inputFile("native/src/vr_player_input_vulkan.h");
+        assert(inputFile.good() && "run from repository root");
+        const std::string inputSrc((std::istreambuf_iterator<char>(inputFile)), std::istreambuf_iterator<char>());
+        assert(inputSrc.find("vrplayer::IsScreenInteractive(state.hasActiveMedia, state.photoActive)") !=
+               std::string::npos);
+    }
+
+    std::cout << "[PASS] TestFallbackScreenAndInteractivityPredicates\n";
+}
+
 int main() {
     std::cout << "--- Executing unit tests for screen_layout.h ---\n";
     TestCalculateContentAspectRatio();
@@ -668,10 +799,13 @@ int main() {
     TestCalculateVideoFitBounds();
     TestAspectRatioPreservationDuringResizing();
     TestUserBoundFitKeepsStable16x9Box();
+    TestScreenAspectPresetsFit();
     TestCurvedScreenParamsCalculation();
     TestGenerateCurvedScreenVertices();
     TestProjectToCurvedScreen();
     TestComputePanelTargetVideoExtent();
+    TestPanelTargetUsesDisplayAspect();
+    TestFallbackScreenAndInteractivityPredicates();
     std::cout << "--- All screen_layout.h unit tests passed successfully! ---\n";
     return 0;
 }

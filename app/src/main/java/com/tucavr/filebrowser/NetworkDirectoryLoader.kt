@@ -108,11 +108,12 @@ class NetworkDirectoryLoader(
                 val mtimeSec = parts.getOrNull(3)?.toLongOrNull() ?: 0L
                 val childPath = if (basePath.isEmpty()) name else "$basePath/$name"
 
+                val ext = if ('.' in name) name.substringAfterLast('.') else ""
                 val type =
                     if (isDir) {
                         MediaType.DIRECTORY
                     } else {
-                        mediaTypeForExtension(name.substringAfterLast('.', "")) ?: MediaType.VIDEO
+                        mediaTypeForExtension(ext) ?: return@mapNotNull null
                     }
                 val f3d =
                     if (type == MediaType.VIDEO) {
@@ -180,6 +181,7 @@ class NetworkDirectoryLoader(
         proberConfig: FolderProberConfig? = null,
         forceRefresh: Boolean = false,
         historyFor: (suspend (MediaEntry) -> PlaybackHistory?)? = null,
+        historyBatchFor: (suspend (List<MediaEntry>) -> Map<String, PlaybackHistory>)? = null,
         onStateChange: (NetworkDirectoryState) -> Unit,
     ) {
         val requestId = ++currentRequestId
@@ -232,7 +234,19 @@ class NetworkDirectoryLoader(
                     return@launch
                 }
 
-                if (historyFor != null) {
+                if (historyBatchFor != null) {
+                    val videos = entries.filter { it.type == MediaType.VIDEO }
+                    val historyByPath =
+                        if (videos.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            withContext(ioDispatcher) { historyBatchFor(videos) }
+                        }
+                    if (requestId != currentRequestId) return@launch
+                    if (historyByPath.isNotEmpty()) {
+                        entries = entries.map { if (it.type == MediaType.VIDEO) it.withHistory(historyByPath[it.path]) else it }
+                    }
+                } else if (historyFor != null) {
                     entries =
                         withContext(ioDispatcher) {
                             entries.map { it.withHistory(if (it.type == MediaType.VIDEO) historyFor(it) else null) }

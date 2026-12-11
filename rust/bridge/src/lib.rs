@@ -451,6 +451,17 @@ pub extern "C" fn set_device_total_memory_bytes(bytes: u64) {
     core::playback::DEVICE_TOTAL_MEMORY_BYTES.store(bytes, Ordering::Relaxed);
 }
 
+/// The device's video decoders, one `mime<TAB>name<TAB>hardware(0|1)` line each in
+/// MediaCodecList order, reported once by Kotlin (`VRActivity.onCreate`) so a hardware decoder
+/// that refuses to configure or start falls back to the next one. Until it arrives, decoders are
+/// created by MIME type.
+#[no_mangle]
+pub extern "C" fn set_video_decoders(list: *const std::os::raw::c_char) {
+    if let Some(list) = unsafe { cstr_to_string(list) } {
+        core::decoder::set_video_decoders(&list);
+    }
+}
+
 // Upscaling de vídeo (Vulkan-only, MQSR, SGSR1):
 // 0=OFF, 1=QUALITY, 2=PERFORMANCE, 3=AUTO
 static UPSCALING_MODE: AtomicU32 = AtomicU32::new(0);
@@ -814,6 +825,25 @@ pub extern "C" fn get_current_video_frame() -> *mut c_void {
         Ok(controller) => controller.get_current_frame(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// `get_current_video_frame` plus the frame's visible area, written to `crop` packed as
+/// `left << 48 | top << 32 | right << 16 | bottom` (right/bottom exclusive, see
+/// media_logic::crop::pack_crop). `0` means "sample the whole buffer". `crop` is left as is when
+/// no frame is returned.
+#[no_mangle]
+pub extern "C" fn get_current_video_frame_with_crop(crop: *mut u64) -> *mut c_void {
+    // try_lock for the same reason as get_current_video_frame.
+    let Ok(controller) = CONTROLLER.try_lock() else {
+        return std::ptr::null_mut();
+    };
+    let (frame, packed) = controller.get_current_frame_with_crop();
+    if !frame.is_null() && !crop.is_null() {
+        unsafe {
+            *crop = packed;
+        }
+    }
+    frame
 }
 
 // Cache do ultimo valor lido de cada contador de instrumentacao — usado

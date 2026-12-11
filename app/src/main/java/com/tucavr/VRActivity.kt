@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -34,12 +36,14 @@ import com.tucavr.browser.engine.VRBrowserController
 import com.tucavr.browser.presentation.VRWebBrowserPresentation
 import com.tucavr.chroma.PackedAlphaDetector
 import com.tucavr.chroma.PassthroughMaskMode
+import com.tucavr.codec.CodecCapabilityManager
 import com.tucavr.debug.DebugTelemetryExporter
 import com.tucavr.debug.VRLog
 import com.tucavr.designsystem.KeyboardBinding
 import com.tucavr.environment.CustomEnvironmentInstaller
 import com.tucavr.environment.InstallResult
 import com.tucavr.filebrowser.NetworkThumbnailGenerator
+import com.tucavr.filebrowser.ThumbnailCache
 import com.tucavr.history.AppDatabase
 import com.tucavr.history.PlaybackHistoryTracker
 import com.tucavr.history.historyKey
@@ -123,7 +127,7 @@ class VRActivity : NativeActivity() {
                             rawError.contains("não possui suporte de hardware", ignoreCase = true) ||
                             rawError.contains("nao possui suporte de hardware", ignoreCase = true)
                         ) {
-                            getString(R.string.codec_hw_unsupported_error)
+                            localizedContext().getString(R.string.codec_hw_unsupported_error)
                         } else {
                             rawError
                         }
@@ -144,10 +148,14 @@ class VRActivity : NativeActivity() {
     val upscalingStore: UpscalingModeStore by lazy { UpscalingModeStore(this) }
     val thermalMonitor: ThermalMonitor by lazy { ThermalMonitor(this) }
     val screenTransformStore: ScreenTransformStore by lazy { ScreenTransformStore(this) }
+    val screenPreferencesStore: ScreenPreferencesStore by lazy { ScreenPreferencesStore(this) }
     val environmentStore: EnvironmentStore by lazy { EnvironmentStore(this) }
     val lutStore: LutStore by lazy { LutStore(this) }
     val languageStore: LanguagePreferenceStore by lazy { LanguagePreferenceStore(this) }
     val networkPreferenceStore: NetworkPreferenceStore by lazy { NetworkPreferenceStore(this) }
+    val browserSearchEngineStore: com.tucavr.browser.domain.BrowserSearchEngineStore by lazy {
+        com.tucavr.browser.domain.BrowserSearchEngineStore(this)
+    }
 
     fun applySavedScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
         val t = screenTransformStore.get(environmentId)
@@ -191,9 +199,9 @@ class VRActivity : NativeActivity() {
         if (state.actions.contains(ThermalMonitor.ThermalAction.PAUSE_PLAYBACK)) {
             // T14.1/T14.2: Em nível crítico/shutdown, pausa a reprodução imediatamente para resfriamento
             nativeTogglePlayPause()
-            Toast.makeText(this, getString(R.string.thermal_critical_pause), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, localizedContext().getString(R.string.thermal_critical_pause), Toast.LENGTH_LONG).show()
         } else if (state.actions.contains(ThermalMonitor.ThermalAction.WARN_USER) && state.level == ThermalMonitor.ThermalLevel.SEVERE) {
-            Toast.makeText(this, getString(R.string.thermal_warning_reducing_quality), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, localizedContext().getString(R.string.thermal_warning_reducing_quality), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -213,7 +221,7 @@ class VRActivity : NativeActivity() {
                     else -> null
                 }
             if (messageRes != null) {
-                Toast.makeText(this, getString(messageRes), Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, localizedContext().getString(messageRes), Toast.LENGTH_SHORT).show()
             }
             lastQualityReasonSeen = qualityReason
         }
@@ -436,7 +444,7 @@ class VRActivity : NativeActivity() {
      * que ainda garante a parte que importa aqui (o nome).
      */
     private fun applyTaskDescription() {
-        val label = getString(R.string.app_name)
+        val label = localizedContext().getString(R.string.app_name)
         // setPrimaryColor exige cor 100% opaca — colorBackground e #121212 (alpha FF).
         val primaryColor = com.tucavr.designsystem.VoidTheme.colorBackground
         val description =
@@ -464,9 +472,29 @@ class VRActivity : NativeActivity() {
     override fun attachBaseContext(newBase: Context) {
         val locales = newBase.resources.configuration.locales
         startupSystemLocale = if (!locales.isEmpty) locales[0] else java.util.Locale.getDefault()
-        super.attachBaseContext(
-            LanguagePreferenceStore(newBase).createLocalizedContext(newBase, systemLocale = startupSystemLocale),
+        val store = LanguagePreferenceStore(newBase)
+        java.util.Locale.setDefault(store.resolveLocale(startupSystemLocale))
+        super.attachBaseContext(store.createLocalizedContext(newBase, systemLocale = startupSystemLocale))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val previousLocale = languageStore.resolveLocale(startupSystemLocale)
+        if (!newConfig.locales.isEmpty) startupSystemLocale = newConfig.locales[0]
+        applyLanguagePreference()
+        // configChanges also routes density, orientation and uiMode changes here; only a new UI
+        // language, which under AUTO follows the system locale, is worth rebuilding the panels for.
+        if (languageStore.resolveLocale(startupSystemLocale) == previousLocale) return
+        nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
+        rebuildPresentations(
+            destination = presentation?.currentDestination ?: com.tucavr.navigation.Destination.Home,
+            settingsCategory = presentation?.currentSettingsCategory ?: com.tucavr.screens.SettingsScreen.Category.VIDEO,
         )
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        ThumbnailCache.onTrimMemory(level)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -499,7 +527,7 @@ class VRActivity : NativeActivity() {
             LegacyCredentialMigrator(
                 this@VRActivity,
                 AppDatabase.getInstance(this@VRActivity).savedServerDao(),
-                ServerCredentialStore(this@VRActivity),
+                ServerCredentialStore.getInstance(this@VRActivity),
             ).migrateIfNeeded()
         }
 
@@ -552,6 +580,11 @@ class VRActivity : NativeActivity() {
         val memoryInfo = ActivityManager.MemoryInfo()
         (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memoryInfo)
         nativeSetDeviceTotalMemoryBytes(memoryInfo.totalMem)
+        // MediaCodecList is read off the main thread; until the list arrives, the native side
+        // creates decoders by MIME type.
+        CoroutineScope(Dispatchers.IO).launch {
+            nativeSetVideoDecoders(CodecCapabilityManager.nativeDecoderList())
+        }
 
         // Set before the first XR frame so the environment never shows behind the intro; VRPresentation clears it.
         nativeSetIntroActive(!IntroSequenceController.hasCompletedIntroOnce)
@@ -657,14 +690,36 @@ class VRActivity : NativeActivity() {
         nativeSetMatchContentFrameRate(FeatureFlags.isEnabled(this, FeatureFlags.Flag.MATCH_CONTENT_FRAME_RATE))
         nativeSetNetworkConnectTimeoutSecs(networkPreferenceStore.getConnectTimeoutSeconds())
         nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
+        applyScreenPreferencesToNative()
     }
 
-    private fun localizedOuterContext(): Context =
-        languageStore.createLocalizedContext(
-            this,
-            systemLocale = startupSystemLocale,
-            forceOverride = true,
-        )
+    private fun applyScreenPreferencesToNative() {
+        val curvature = screenPreferencesStore.getCurvature()
+        nativeSetScreenCurvature(curvature.value)
+        // The browser panel is left flat: its toolbar always starts showing flat geometry, so curving it here
+        // would make the first press of its geometry toggle do nothing.
+        val aspect = screenPreferencesStore.getAspect()
+        nativeSetScreenAspect(aspect.width, aspect.height)
+        nativeSetBedMode(screenPreferencesStore.isBedMode())
+    }
+
+    // The Activity's own resources keep the language it was launched in, so its string lookups go
+    // through this context, rebuilt after a language switch.
+    @Volatile
+    private var localizedContextCache: Context? = null
+
+    private fun localizedContext(): Context =
+        localizedContextCache
+            ?: languageStore.createLocalizedContext(
+                this,
+                systemLocale = startupSystemLocale,
+                forceOverride = true,
+            ).also { localizedContextCache = it }
+
+    private fun applyLanguagePreference() {
+        localizedContextCache = null
+        java.util.Locale.setDefault(languageStore.resolveLocale(startupSystemLocale))
+    }
 
     /**
      * Switches the active UI and subtitle language live by rebuilding the VirtualDisplay Presentations
@@ -672,9 +727,10 @@ class VRActivity : NativeActivity() {
      */
     fun setAppLanguage(language: LanguagePreferenceStore.AppLanguage) {
         languageStore.set(language)
+        applyLanguagePreference()
         nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
         runOnUiThread {
-            rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.LANGUAGE)
+            rebuildPresentations(com.tucavr.navigation.Destination.Settings, com.tucavr.screens.SettingsScreen.Category.LANGUAGE)
         }
     }
 
@@ -684,9 +740,10 @@ class VRActivity : NativeActivity() {
      */
     fun restoreAllSettingsDefaults() {
         SettingsResetter.resetAll(this)
-        debugStatsMode = DebugStatsDisplayMode.CLOSED
-        nativeSetFullStatsActive(false)
-        nativeSetModalDocked(false, 0.0f)
+        applyLanguagePreference()
+        modalStatsCoordinator.resetAll()
+        nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
+        nativeSetModalDocked(modalStatsCoordinator.isModalDocked, modalStatsCoordinator.dockedAzimuthDeg)
         nativeHideModalPanel()
         presentation?.hideFullDebugStats()
         ambientAudioManager.stopAmbient()
@@ -694,12 +751,14 @@ class VRActivity : NativeActivity() {
         nativeResetScreenPosition()
         applyPersistedSettingsToNative()
         runOnUiThread {
-            rebuildPresentationsOnSettings(com.tucavr.screens.SettingsScreen.Category.ABOUT)
+            rebuildPresentations(com.tucavr.navigation.Destination.Settings, com.tucavr.screens.SettingsScreen.Category.ABOUT)
         }
     }
 
-    private fun rebuildPresentationsOnSettings(category: com.tucavr.screens.SettingsScreen.Category) {
-        val outer = localizedOuterContext()
+    private fun rebuildPresentations(
+        destination: com.tucavr.navigation.Destination,
+        settingsCategory: com.tucavr.screens.SettingsScreen.Category,
+    ) {
         val controlsSnapshot = controlsPresentation?.snapshotUiState()
 
         virtualDisplay?.display?.let { display ->
@@ -709,17 +768,17 @@ class VRActivity : NativeActivity() {
             }
             presentation =
                 VRPresentation(
-                    outerContext = outer,
                     display = display,
                     activity = this,
-                    initialDestination = com.tucavr.navigation.Destination.Settings,
-                    initialSettingsCategory = category,
+                    initialDestination = destination,
+                    initialSettingsCategory = settingsCategory,
                 ).also { p ->
                     p.show()
                     if (xrSessionFocused) p.onXrSessionFocused()
                     if (currentPlaybackSource != null) {
                         p.updateMediaState(lastKnownMediaIsLoading, lastKnownMediaIsPlaying)
                     }
+                    if (modalStatsCoordinator.isFullStatsActive) p.showFullDebugStats()
                 }
         }
 
@@ -729,7 +788,7 @@ class VRActivity : NativeActivity() {
             } catch (_: Exception) {
             }
             controlsPresentation =
-                VRControlsPresentation(outer, display, this) {
+                VRControlsPresentation(display, this) {
                     nativeTogglePlayPause()
                 }.also { cp ->
                     cp.show()
@@ -742,15 +801,23 @@ class VRActivity : NativeActivity() {
         }
 
         modalVirtualDisplay?.display?.let { display ->
+            // Presentation.dismiss() does not hide the native modal quad, which would stay up empty
+            // and swallow the next outside click. Compact stats keep the quad up instead: native
+            // applies a pending show before a pending hide, so hiding and re-showing them below in
+            // the same frame would leave the quad hidden.
+            if (debugStatsMode != DebugStatsDisplayMode.COMPACT) modalPresentation?.dismissModal()
             try {
                 modalPresentation?.dismiss()
             } catch (_: Exception) {
             }
             modalPresentation =
-                VRModalPresentation(this, display, outer).also { mp ->
+                VRModalPresentation(this, display).also { mp ->
                     mp.show()
+                    if (debugStatsMode == DebugStatsDisplayMode.COMPACT) mp.showCompactDebugStats()
                 }
         }
+
+        browserPresentation?.refreshLocalization()
     }
 
     override fun onDestroy() {
@@ -867,7 +934,12 @@ class VRActivity : NativeActivity() {
         nativeKeyboardProxy.postDelayed({
             nativeKeyboardProxy.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            val shown = imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            VRLog.d(
+                "showNativeKeyboardFor: shown=$shown " +
+                    "proxyDisplay=${nativeKeyboardProxy.display?.displayId} " +
+                    "hasFocus=${nativeKeyboardProxy.hasFocus()}",
+            )
         }, 300L)
     }
 
@@ -1093,7 +1165,7 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.virtualDisplay?.display?.let { display ->
-                    activity.presentation = VRPresentation(activity.localizedOuterContext(), display, activity)
+                    activity.presentation = VRPresentation(display, activity)
                     activity.presentation?.show()
                     if (activity.xrSessionFocused) activity.presentation?.onXrSessionFocused()
                 }
@@ -1183,7 +1255,7 @@ class VRActivity : NativeActivity() {
 
                 activity.controlsVirtualDisplay?.display?.let { display ->
                     activity.controlsPresentation =
-                        VRControlsPresentation(activity.localizedOuterContext(), display, activity) {
+                        VRControlsPresentation(display, activity) {
                             activity.nativeTogglePlayPause()
                         }
                     activity.controlsPresentation?.show()
@@ -1251,7 +1323,7 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.modalVirtualDisplay?.display?.let { display ->
-                    activity.modalPresentation = VRModalPresentation(activity, display, activity.localizedOuterContext())
+                    activity.modalPresentation = VRModalPresentation(activity, display)
                     activity.modalPresentation?.show()
                 }
             }
@@ -1331,7 +1403,11 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.browserVirtualDisplay?.display?.let { display ->
-                    val controller = VRBrowserController(activity, width, height, dpi)
+                    // Isolate WebView onto the VirtualDisplay's own DisplayContext so Chromium
+                    // never mutates VRActivity's displayId (which would break InputMethodManager
+                    // for nativeKeyboardProxy on display 0 with b/117267690).
+                    val browserContext = activity.createDisplayContext(display)
+                    val controller = VRBrowserController(browserContext, width, height, dpi)
                     activity.browserController = controller
                     activity.browserPresentation =
                         VRWebBrowserPresentation(
@@ -1407,6 +1483,11 @@ class VRActivity : NativeActivity() {
         }
 
         @JvmStatic
+        fun dismissFullStatsFromNative(activity: VRActivity) {
+            activity.runOnUiThread { activity.dismissFullStats() }
+        }
+
+        @JvmStatic
         fun handleBackFromNative(activity: VRActivity): Boolean {
             val latch = java.util.concurrent.CountDownLatch(1)
             var handled = false
@@ -1414,7 +1495,7 @@ class VRActivity : NativeActivity() {
                 try {
                     if (activity.controlsPresentation?.hasOpenPopup() == true) {
                         handled = activity.controlsPresentation?.dismissOpenPopup() ?: false
-                    } else if (activity.modalPresentation?.isShowing == true) {
+                    } else if (activity.modalPresentation?.hasActiveModal() == true) {
                         activity.onModalDismissedFromNative()
                         activity.modalPresentation?.dismissModal()
                         handled = true
@@ -1600,7 +1681,7 @@ class VRActivity : NativeActivity() {
                     InstallResult.Failed -> R.string.env_import_failed
                 }
             withContext(Dispatchers.Main) {
-                val text = getString(messageRes.takeIf { it != 0 } ?: R.string.env_import_failed)
+                val text = localizedContext().getString(messageRes.takeIf { it != 0 } ?: R.string.env_import_failed)
                 Toast.makeText(this@VRActivity, text, Toast.LENGTH_LONG).show()
             }
         }
@@ -1621,6 +1702,15 @@ class VRActivity : NativeActivity() {
     // F6: log de eventos por sessão — ver com.tucavr.debug.DebugEventLog.
     private val debugEventLogWriter by lazy { com.tucavr.debug.DebugEventLogWriter(this) }
 
+    // Set while the playlist queue starts an item. With the browser or Full Stats up, Home and the
+    // controls are hidden, so the queue only gets there by advancing on its own (#298).
+    private var queueDrivenStart = false
+
+    // Set while playback is launched from the in-app browser (#115) so startSession preserves the
+    // suspended browser page and stopPlayback returns directly to it instead of Home.
+    private var browserDrivenStart = false
+    private var returnToBrowserOnPlaybackExit = false
+
     private fun startSession(source: PlaybackSource) {
         val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         currentSessionId = sessionId
@@ -1630,6 +1720,15 @@ class VRActivity : NativeActivity() {
         VRLog.i("Starting playback session $sessionId for $sourceType $sourceRedacted")
         nativeSetSessionId(sessionId)
         ambientAudioManager.setDucked(true)
+        // The browser and Full Stats would otherwise stay up over the video. A playlist advancing
+        // on its own leaves them alone: the user is reading the page or watching the stats (#298).
+        if (!queueDrivenStart && !browserDrivenStart) {
+            returnToBrowserOnPlaybackExit = false
+            closeBrowserSession()
+            runOnUiThread { dismissFullStats() }
+        } else if (browserDrivenStart) {
+            runOnUiThread { dismissFullStats() }
+        }
         // T7.6: informa o idioma ativo para a auto-selecao de faixa de
         // legenda embutida (aplicada no proximo load nativo, se o usuario nao
         // tiver escolhido uma faixa manualmente).
@@ -1856,7 +1955,7 @@ class VRActivity : NativeActivity() {
         controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
         applyFormat3dOverride(source)
 
-        val password = com.tucavr.network.ServerCredentialStore(this).getPassword(server.id)
+        val password = com.tucavr.network.ServerCredentialStore.getInstance(this).getPassword(server.id)
         var useHttps = false
         var acceptInvalidCerts = false
         if (!server.extraJson.isNullOrEmpty()) {
@@ -1922,12 +2021,18 @@ class VRActivity : NativeActivity() {
             lastMediaProgressTotal = 0f
             nativeStopVideo()
             controlsPresentation?.resetPlaybackState()
+            val shouldReturnToBrowser = returnToBrowserOnPlaybackExit
+            returnToBrowserOnPlaybackExit = false
             // Se a Activity estiver finalizando ou destruída, não tenta recarregar painéis
             if (!isFinishing && !isDestroyed) {
-                nativeRequestUiPanelVisible()
-                presentation?.popPlayer()
-                presentation?.loadFiles()
-                presentation?.onPlaybackStopped()
+                if (shouldReturnToBrowser) {
+                    resumeBrowserSession()
+                } else {
+                    nativeRequestUiPanelVisible()
+                    presentation?.popPlayer()
+                    presentation?.loadFiles()
+                    presentation?.onPlaybackStopped()
+                }
             }
         }
     }
@@ -2028,12 +2133,10 @@ class VRActivity : NativeActivity() {
     external fun nativeTakeLastPlaybackError(): String?
 
     // Fase 0.3 Seção 8: Fotos 360° e Fotos 3D estéreo (T8.3, T8.4)
-    external fun nativeLoadPhoto(
-        rgba: ByteArray,
-        width: Int,
-        height: Int,
+    external fun nativeLoadPhotoBitmap(
+        bitmap: Bitmap,
         screenMode: Int,
-    )
+    ): Boolean
 
     external fun nativeClearPhoto()
 
@@ -2044,14 +2147,13 @@ class VRActivity : NativeActivity() {
         panY: Float,
     )
 
+    /**
+     * Hands [bitmap] to native; false when native did not take it (always on the GLES backend, which shows no photos).
+     */
     fun loadPhoto(
-        rgba: ByteArray,
-        width: Int,
-        height: Int,
+        bitmap: Bitmap,
         screenMode: Int,
-    ) {
-        nativeLoadPhoto(rgba, width, height, screenMode)
-    }
+    ): Boolean = nativeLoadPhotoBitmap(bitmap, screenMode)
 
     fun clearPhoto() {
         nativeClearPhoto()
@@ -2110,7 +2212,7 @@ class VRActivity : NativeActivity() {
      */
     fun openPassthroughSettingsModal() {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showPassthroughSettingsModal()
         }
     }
@@ -2169,7 +2271,7 @@ class VRActivity : NativeActivity() {
      */
     fun openEnvironmentSelectorModal() {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showEnvironmentSelectorModal()
         }
     }
@@ -2249,6 +2351,7 @@ class VRActivity : NativeActivity() {
 
     fun openBrowserSession() {
         runOnUiThread {
+            returnToBrowserOnPlaybackExit = false
             browserPresentation?.navigateToHome()
             nativeSetBrowserActive(true)
         }
@@ -2256,25 +2359,61 @@ class VRActivity : NativeActivity() {
 
     fun closeBrowserSession() {
         runOnUiThread {
+            returnToBrowserOnPlaybackExit = false
             nativeSetBrowserActive(false)
             browserPresentation?.navigateToHome()
+            if (currentPlaybackSource == null && !isFinishing && !isDestroyed) {
+                nativeRequestUiPanelVisible()
+            }
         }
+    }
+
+    private fun suspendBrowserForPlayback() {
+        nativeSetBrowserActive(false)
+        browserPresentation?.suspendForPlayback()
+    }
+
+    private fun resumeBrowserSession() {
+        browserPresentation?.resumeFromPlayback()
+        nativeSetBrowserActive(true)
     }
 
     fun setBrowserGeometryMode(isCurved: Boolean) {
         nativeSetBrowserGeometryMode(isCurved)
     }
 
-    enum class DebugStatsDisplayMode {
-        CLOSED,
-        COMPACT,
-        FULL,
+    fun canOpenInMetaBrowser(): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.isMetaBrowserInstalled(this)
+
+    fun openUrlInMetaBrowser(url: String): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.openInMetaBrowser(this, url)
+
+    fun playBrowserMedia(url: String) {
+        runOnUiThread {
+            returnToBrowserOnPlaybackExit = true
+            suspendBrowserForPlayback()
+            browserDrivenStart = true
+            try {
+                playUrl(url)
+            } finally {
+                browserDrivenStart = false
+            }
+        }
     }
 
-    var debugStatsMode: DebugStatsDisplayMode = DebugStatsDisplayMode.CLOSED
-        private set
+    val modalStatsCoordinator = ModalStatsCoordinator()
+
+    val debugStatsMode: DebugStatsDisplayMode
+        get() = modalStatsCoordinator.debugStatsMode
 
     val statsTelemetryListeners = mutableListOf<(String) -> Unit>()
+
+    private fun prepareCenteredModal() {
+        modalStatsCoordinator.prepareForCenteredModal()
+        nativeSetModalDocked(
+            modalStatsCoordinator.isModalDocked,
+            modalStatsCoordinator.dockedAzimuthDeg,
+        )
+        nativeShowModalPanel()
+    }
 
     /**
      * Alterna o modo de exibição de estatísticas técnicas no ciclo de 3 estados (#99):
@@ -2282,27 +2421,30 @@ class VRActivity : NativeActivity() {
      */
     fun cycleDebugStatsMode() {
         runOnUiThread {
-            when (debugStatsMode) {
-                DebugStatsDisplayMode.CLOSED -> {
-                    debugStatsMode = DebugStatsDisplayMode.COMPACT
-                    nativeSetModalDocked(true, 38.0f)
-                    nativeSetFullStatsActive(false)
+            when (modalStatsCoordinator.cycleMode()) {
+                DebugStatsDisplayMode.COMPACT -> {
+                    nativeSetModalDocked(
+                        modalStatsCoordinator.isModalDocked,
+                        modalStatsCoordinator.dockedAzimuthDeg,
+                    )
+                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
                     nativeShowModalPanel()
                     modalPresentation?.showCompactDebugStats()
                     presentation?.hideFullDebugStats()
                 }
-                DebugStatsDisplayMode.COMPACT -> {
-                    debugStatsMode = DebugStatsDisplayMode.FULL
+                DebugStatsDisplayMode.FULL -> {
                     modalPresentation?.dismissModal()
-                    nativeSetModalDocked(false, 0.0f)
-                    nativeSetFullStatsActive(true)
+                    nativeSetModalDocked(
+                        modalStatsCoordinator.isModalDocked,
+                        modalStatsCoordinator.dockedAzimuthDeg,
+                    )
+                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
                     nativeRequestUiPanelVisible()
                     presentation?.showFullDebugStats()
                 }
-                DebugStatsDisplayMode.FULL -> {
-                    debugStatsMode = DebugStatsDisplayMode.CLOSED
+                DebugStatsDisplayMode.CLOSED -> {
                     presentation?.hideFullDebugStats()
-                    nativeSetFullStatsActive(false)
+                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
                     modalPresentation?.dismissModal()
                 }
             }
@@ -2310,23 +2452,31 @@ class VRActivity : NativeActivity() {
     }
 
     fun onCompactStatsDismissed() {
-        if (debugStatsMode == DebugStatsDisplayMode.COMPACT) {
-            debugStatsMode = DebugStatsDisplayMode.CLOSED
-            nativeSetModalDocked(false, 0.0f)
+        if (modalStatsCoordinator.onCompactStatsDismissed()) {
+            nativeSetModalDocked(
+                modalStatsCoordinator.isModalDocked,
+                modalStatsCoordinator.dockedAzimuthDeg,
+            )
         }
     }
 
+    private fun dismissFullStats() {
+        presentation?.hideFullDebugStats()
+        onFullStatsDismissed()
+    }
+
     fun onFullStatsDismissed() {
-        if (debugStatsMode == DebugStatsDisplayMode.FULL) {
-            debugStatsMode = DebugStatsDisplayMode.CLOSED
-            nativeSetFullStatsActive(false)
+        if (modalStatsCoordinator.onFullStatsDismissed()) {
+            nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
         }
     }
 
     fun onModalDismissedFromNative() {
-        if (debugStatsMode == DebugStatsDisplayMode.COMPACT) {
-            debugStatsMode = DebugStatsDisplayMode.CLOSED
-            nativeSetModalDocked(false, 0.0f)
+        if (modalStatsCoordinator.onModalDismissedFromNative()) {
+            nativeSetModalDocked(
+                modalStatsCoordinator.isModalDocked,
+                modalStatsCoordinator.dockedAzimuthDeg,
+            )
         }
     }
 
@@ -2357,7 +2507,7 @@ class VRActivity : NativeActivity() {
         onRestart: () -> Unit,
     ) {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showResumePromptModal(entry, onResume, onRestart)
         }
     }
@@ -2368,13 +2518,13 @@ class VRActivity : NativeActivity() {
     fun openConfirmDeleteModal(
         title: String,
         message: String,
-        confirmText: String = getString(R.string.network_delete_server_confirm),
-        cancelText: String = getString(R.string.network_delete_server_cancel),
+        confirmText: String = localizedContext().getString(R.string.network_delete_server_confirm),
+        cancelText: String = localizedContext().getString(R.string.network_delete_server_cancel),
         onCancel: () -> Unit = {},
         onConfirm: () -> Unit,
     ) {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showConfirmDeleteModal(
                 title = title,
                 message = message,
@@ -2391,7 +2541,7 @@ class VRActivity : NativeActivity() {
      */
     fun openPlaylistModal() {
         runOnUiThread {
-            nativeShowModalPanel()
+            prepareCenteredModal()
             modalPresentation?.showPlaylistModal(playlistQueueManager) { index ->
                 playlistQueueManager.skipTo(index)
             }
@@ -2414,9 +2564,9 @@ class VRActivity : NativeActivity() {
      */
     fun playPlaylistItem(item: PlaylistItem) {
         CoroutineScope(Dispatchers.Main).launch {
-            val smbStore = SmbCredentialStore(this@VRActivity)
-            val ftpStore = FtpCredentialStore(this@VRActivity)
-            val sftpStore = SftpCredentialStore(this@VRActivity)
+            val smbStore = SmbCredentialStore.getInstance(this@VRActivity)
+            val ftpStore = FtpCredentialStore.getInstance(this@VRActivity)
+            val sftpStore = SftpCredentialStore.getInstance(this@VRActivity)
             val savedServerDao = AppDatabase.getInstance(this@VRActivity).savedServerDao()
             val source =
                 withContext(Dispatchers.IO) {
@@ -2425,21 +2575,27 @@ class VRActivity : NativeActivity() {
             if (source == null) {
                 // Item indisponível (servidor offline / desconhecido). Pular para o próximo sem crashar.
                 runOnUiThread {
-                    Toast.makeText(this@VRActivity, getString(R.string.playlists_item_unavailable, item.title), Toast.LENGTH_SHORT).show()
+                    val text = localizedContext().getString(R.string.playlists_item_unavailable, item.title)
+                    Toast.makeText(this@VRActivity, text, Toast.LENGTH_SHORT).show()
                     playlistQueueManager.playNext()
                 }
                 return@launch
             }
 
-            when (source) {
-                is PlaybackSource.LocalFile -> playFile(source.path, source.sizeBytes)
-                is PlaybackSource.Http -> playUrl(source.url)
-                is PlaybackSource.Smb -> playSmb(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Nfs -> playNfs(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Dlna -> playDlna(source.server, source.title, source.url, source.sizeBytes)
-                is PlaybackSource.Ftp -> playFtp(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Sftp -> playSftp(source.server, source.path, source.sizeBytes)
-                is PlaybackSource.Webdav -> playWebdav(source.server, source.path, source.sizeBytes)
+            queueDrivenStart = true
+            try {
+                when (source) {
+                    is PlaybackSource.LocalFile -> playFile(source.path, source.sizeBytes)
+                    is PlaybackSource.Http -> playUrl(source.url)
+                    is PlaybackSource.Smb -> playSmb(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Nfs -> playNfs(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Dlna -> playDlna(source.server, source.title, source.url, source.sizeBytes)
+                    is PlaybackSource.Ftp -> playFtp(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Sftp -> playSftp(source.server, source.path, source.sizeBytes)
+                    is PlaybackSource.Webdav -> playWebdav(source.server, source.path, source.sizeBytes)
+                }
+            } finally {
+                queueDrivenStart = false
             }
         }
     }
@@ -2917,6 +3073,12 @@ class VRActivity : NativeActivity() {
 
     external fun nativeGetScreenCurvature(): Float
 
+    /** Forces the video screen to [width]:[height]; 0 for either follows the content's aspect. Vulkan only. */
+    external fun nativeSetScreenAspect(
+        width: Int,
+        height: Int,
+    )
+
     external fun nativeSetEnvironment(environmentId: String)
 
     // T13.1: metadados de midia (container/duracao/bitrate/trilhas) pra tela
@@ -3021,6 +3183,10 @@ class VRActivity : NativeActivity() {
     // buffer profundo pausado pelo dispositivo real em vez de um número
     // fixo cravado pro Quest 3.
     external fun nativeSetDeviceTotalMemoryBytes(bytes: Long)
+
+    // The device's video decoders for the native hardware-decoder fallback (#178), see
+    // CodecCapabilityManager.nativeDecoderList.
+    external fun nativeSetVideoDecoders(list: String)
 
     // Painel de Estatísticas Técnicas / Stats for Nerds (ver docs/DEBUGGING.md)
     external fun nativeSetDebugStatsEnabled(enabled: Boolean)

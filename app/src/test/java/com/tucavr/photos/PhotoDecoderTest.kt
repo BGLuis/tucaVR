@@ -2,6 +2,7 @@ package com.tucavr.photos
 
 import androidx.exifinterface.media.ExifInterface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,6 +48,41 @@ class PhotoDecoderTest {
         val sampleV = PhotoDecoder.calculateInSampleSize(2000, 6000, 8192, 4096)
         assertEquals(2, sampleV)
         assertTrue(6000 / sampleV <= 4096)
+    }
+
+    @Test
+    fun tallPhoneAndWidePhotosKeepFullResolutionWithDefaultLimits() {
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(4000, 6000))
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(6000, 4000))
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(4096, 8192))
+    }
+
+    @Test
+    fun defaultLimitsKeepTheDecodedImageWithinThePixelBudget() {
+        // Square 8K stills (8192x8192, 7680x7680 OU) keep full resolution: the pixels reach native without a
+        // Java-heap copy, so the 256 MiB heap growth limit of a Quest 3 no longer bounds them.
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(8192, 8192))
+        assertEquals(1, PhotoDecoder.calculateInSampleSize(7680, 7680))
+        assertEquals(2, PhotoDecoder.calculateInSampleSize(16384, 16384))
+        for ((w, h) in listOf(8192 to 8192, 7680 to 7680, 12000 to 9000, 9000 to 12000, 16384 to 16384)) {
+            val s = PhotoDecoder.calculateInSampleSize(w, h)
+            assertTrue((w / s).toLong() * (h / s) <= PhotoDecoder.MAX_TEXTURE_PIXELS)
+            assertTrue(w / s <= PhotoDecoder.MAX_TEXTURE_WIDTH && h / s <= PhotoDecoder.MAX_TEXTURE_HEIGHT)
+        }
+    }
+
+    @Test
+    fun exifRotatedPhotoDecodedAtFullResolutionIsNotDownscaled() {
+        // A portrait phone photo is stored as 4000x3000 with ORIENTATION_ROTATE_90 and shown as 3000x4000.
+        assertFalse(PhotoDecoder.isDownscaled(4000, 3000, 3000, 4000))
+        assertFalse(PhotoDecoder.isDownscaled(4000, 3000, 4000, 3000))
+    }
+
+    @Test
+    fun subsampledPhotoIsDownscaledWhetherRotatedOrNot() {
+        val inSampleSize = 2
+        assertTrue(PhotoDecoder.isDownscaled(8192, 8192, 8192 / inSampleSize, 8192 / inSampleSize))
+        assertTrue(PhotoDecoder.isDownscaled(12000, 9000, 9000 / inSampleSize, 12000 / inSampleSize))
     }
 
     @Test

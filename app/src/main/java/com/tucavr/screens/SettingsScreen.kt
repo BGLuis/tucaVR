@@ -62,8 +62,10 @@ class SettingsScreen(
         ABOUT(R.string.settings_section_about, R.string.settings_about_description),
     }
 
-    private var selectedCategory = initialCategory
+    var selectedCategory = initialCategory
+        private set
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var isShown = false
     private lateinit var categoryViews: Map<Category, LinearLayout>
     private lateinit var optionsContainer: FrameLayout
 
@@ -109,6 +111,7 @@ class SettingsScreen(
     }
 
     fun render() {
+        isShown = true
         if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive != true) {
             scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         }
@@ -117,7 +120,7 @@ class SettingsScreen(
             VoidPanelChrome.buildHeader(
                 context,
                 title = context.getString(R.string.settings_title),
-                onBack = { handleExit() },
+                onBack = onBack,
             ),
         )
 
@@ -185,15 +188,16 @@ class SettingsScreen(
         host.showScreen(root)
     }
 
+    /**
+     * Stops the live telemetry and clears the preview rail. VRPresentation calls it whenever it renders a screen other
+     * than Settings, as it does for the photo viewer; a no-op when Settings is not shown.
+     */
     fun cleanup() {
+        if (!isShown) return
+        isShown = false
         scope.cancel()
         activity.statsTelemetryListeners.remove(telemetryListener)
         host.resetContextContent()
-    }
-
-    private fun handleExit() {
-        cleanup()
-        onBack()
     }
 
     private fun buildCategoriesColumn(): LinearLayout {
@@ -693,7 +697,6 @@ class SettingsScreen(
         val licenseEntries =
             listOf(
                 R.string.settings_about_component_ffmpeg to R.string.settings_about_license_ffmpeg,
-                R.string.settings_about_component_geckoview to R.string.settings_about_license_geckoview,
                 R.string.settings_about_component_meta_openxr to R.string.settings_about_license_meta_openxr,
                 R.string.settings_about_component_rust_crates to R.string.settings_about_license_rust,
             )

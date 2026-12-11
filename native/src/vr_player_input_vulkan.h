@@ -20,9 +20,12 @@ extern std::atomic<float> g_requestedScreenScaleX;
 extern std::atomic<float> g_requestedScreenScaleY;
 extern "C" bool get_hand_tracking_enabled();
 
-// Display aspect of the current video: buffer size, sample aspect ratio and stereo packing.
+// Aspect the video screen is shown with: the viewer's forced shape, else the video's display aspect (visible size,
+// sample aspect ratio and stereo packing).
 inline float VideoContentAspect(const AppState& state) {
-    return vrplayer::CalculateContentAspectRatio(state.videoWidth, state.videoHeight, state.screenMode, state.videoSar);
+    return vrplayer::ResolveScreenAspect(
+        vrplayer::CalculateContentAspectRatio(state.videoWidth, state.videoHeight, state.screenMode, state.videoSar),
+        state.screenAspect);
 }
 
 // Aspect of the content currently on the virtual screen (photo, else video, else 16:9).
@@ -132,6 +135,7 @@ inline void FireHaptic(AppState& state, XrPath hand, float amplitude, XrDuration
 constexpr XrVector3f kBaseModalPos = {0.0f, 1.35f, -1.35f};
 constexpr float kModalPanelScaleX = 1.2f;
 constexpr float kModalPanelScaleY = 0.9f;
+constexpr float kModalDockedDistance = 2.4f;
 
 // Transforms de cena computados uma vez por frame e compartilhados entre
 // UpdateInteraction (hit-test) e DrawUiQuads (render) — antes cada um
@@ -219,13 +223,13 @@ inline SceneTransforms ComputeSceneTransforms(const AppState& state, const XrVec
     t.controlsOrientation = QuatFromMat4(controlsRot);
 
     // Modal (3rd front quad): aligned with video screen and controls at scene center,
-    // or docked at lateral azimuth (~38 deg) when modalDocked is active (#99).
+    // or docked at a lateral azimuth that clears the Home and the browser when modalDocked is active (#99, #298).
     XrVector3f localModalPos = kBaseModalPos;
     float modalYaw = state.sceneYawOffset;
     Mat4 modalRot = state.sceneOrientationMatrix;
     if (state.modalDocked) {
         float rad = state.modalDockedAzimuth * (3.14159265358979323846f / 180.0f);
-        localModalPos = { 2.4f * sinf(rad), 1.35f, -2.4f * cosf(rad) };
+        localModalPos = { kModalDockedDistance * sinf(rad), 1.35f, -kModalDockedDistance * cosf(rad) };
         modalYaw = state.sceneYawOffset - rad;
         modalRot = Mat4Multiply(state.sceneOrientationMatrix, Mat4RotationY(-rad));
     }
@@ -256,6 +260,62 @@ inline SceneTransforms ComputeSceneTransforms(const AppState& state, const XrVec
     t.browserOrientation = QuatFromMat4(browserRot);
 
     return t;
+}
+
+// Head distance to each panel's surface center: the key that orders the UI composition layers.
+// UpdateInteraction and the layer submission both use it, so input and drawing agree on which panel
+// is in front.
+inline vrplayer::PerPanel PanelDistancesToHead(const SceneTransforms& scene, const XrVector3f& headCenter) {
+    vrplayer::PerPanel d;
+    d.ui = Vec3Length(Vec3Sub(scene.uiCenter, headCenter));
+    d.controls = Vec3Length(Vec3Sub(scene.controlsCenter, headCenter));
+    d.browser = Vec3Length(Vec3Sub(scene.browserCenter, headCenter));
+    d.modal = Vec3Length(Vec3Sub(scene.modalCenter, headCenter));
+    return d;
+}
+
+// Full Stats pins the Home panel up, so hiding the panels has to close it too or the Home fades back
+// in on the next frame. The flag is cleared here at once; Kotlin removes the view and confirms it.
+inline void DismissFullStatsFromNative(AppState& state) {
+    state.statsFullActive = false;
+    ::g_statsFullActive.store(false);
+    if (!state.app || !state.app->activity || !state.app->activity->vm) return;
+    JNIEnv* env = nullptr;
+    state.app->activity->vm->AttachCurrentThread(&env, nullptr);
+    if (!env) return;
+    jclass vrActivityClass = env->GetObjectClass(state.app->activity->clazz);
+    if (vrActivityClass) {
+        jmethodID method = env->GetStaticMethodID(vrActivityClass, "dismissFullStatsFromNative", "(Lcom/tucavr/VRActivity;)V");
+        if (method) {
+            env->CallStaticVoidMethod(vrActivityClass, method, state.app->activity->clazz);
+        } else {
+            env->ExceptionClear();
+        }
+        env->DeleteLocalRef(vrActivityClass);
+    }
+}
+
+// B/Y (when the Home did not consume it as back) and the Menu short press.
+inline void ApplyPanelToggle(AppState& state, vrplayer::PanelToggle toggle) {
+    if (toggle == vrplayer::PanelToggle::Hide) {
+        if (state.statsFullActive) {
+            DismissFullStatsFromNative(state);
+        }
+        state.uiIdleTime = kUiAutoHideSeconds;
+        state.controlsIdleTime = kUiAutoHideSeconds;
+        state.controlsAlpha = 0.0f;
+        state.uiAlpha = 0.0f;
+        state.controlsExplicitlyDismissed = true;
+        state.dismissRayDir = state.lastRayDir;
+    } else if (toggle == vrplayer::PanelToggle::Show) {
+        state.uiIdleTime = 0.0f;
+        state.uiAlpha = 1.0f;
+        if (vrplayer::ControlsMayShow(state.hasActiveMedia, state.browserActive, state.statsFullActive)) {
+            state.controlsIdleTime = 0.0f;
+            state.controlsAlpha = 1.0f;
+            state.controlsExplicitlyDismissed = false;
+        }
+    }
 }
 
 inline void SetupOpenXrInputs(AppState& state) {
@@ -505,7 +565,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
             // T5.5: Mapeamento de gestos de palma (Palm Up = mostrar controles, Palm Down = ocultar)
             if (activeHandOut.isPalmUp) {
-                if (state.hasActiveMedia) {
+                if (vrplayer::ControlsMayShow(state.hasActiveMedia, state.browserActive, state.statsFullActive)) {
                     state.controlsIdleTime = 0.0f;
                     state.controlsAlpha = 1.0f;
                     state.controlsExplicitlyDismissed = false;
@@ -558,11 +618,15 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         state.isScreenGrabbed = false;
     }
 
-    state.modalDocked = ::g_modalDocked.load();
-    state.modalDockedAzimuth = ::g_modalDockedAzimuth.load();
     state.statsFullActive = ::g_statsFullActive.load();
     state.uiCylinderRadius = ::g_uiCylinderRadius.load();
     state.uiCylinderCentralAngle = ::g_uiCylinderCentralAngle.load();
+    state.modalDocked = ::g_modalDocked.load();
+    // The docked panel (Compact Stats) moves out past the Home's configurable width and the browser's
+    // spawn width, so neither covers it nor is covered by it.
+    state.modalDockedAzimuth = vrplayer::ClearDockedAzimuthDeg(
+        ::g_modalDockedAzimuth.load(), kModalPanelScaleX, kModalDockedDistance,
+        0.5f * std::max(state.uiCylinderCentralAngle, kBrowserCylinderCentralAngle));
     state.byButtonAsBack = ::g_byButtonAsBack.load();
     state.hoverHapticsEnabled = ::g_hoverHapticsEnabled.load();
 
@@ -577,17 +641,17 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     SceneTransforms scene = ComputeSceneTransforms(state, headCenter);
 
     float uu = 0, vu = 0, uc = 0, vc = 0, um = 0, vm = 0, ub = 0, vb = 0;
-    float tUi = (state.hasRay && state.uiAlpha > 0.01f)
+    float tUi = (state.hasRay && vrplayer::ResolvePanelLayerFade(state.uiAlpha, state.supportsColorScaleBias).submit)
         ? rayHitsCylinder(scene.uiModelNoScale, state.uiCylinderRadius, state.uiCylinderCentralAngle,
                           (float)kUiTexWidth / (float)kUiTexHeight,
                           uu, vu, state.lastRayOrigin, state.lastRayDir)
         : -1.0f;
-    float tControls = (state.hasRay && state.controlsAlpha > 0.01f)
+    float tControls = (state.hasRay && vrplayer::ResolvePanelLayerFade(state.controlsAlpha, state.supportsColorScaleBias).submit)
         ? rayHitsCylinder(scene.controlsModelNoScale, kControlsCylinderRadius, kControlsCylinderCentralAngle,
                           (float)kControlsTexWidth / (float)kControlsTexHeight,
                           uc, vc, state.lastRayOrigin, state.lastRayDir)
         : -1.0f;
-    float tModal = (state.hasRay && state.modalAlpha > 0.01f)
+    float tModal = (state.hasRay && vrplayer::ResolvePanelLayerFade(state.modalAlpha, state.supportsColorScaleBias).submit)
         ? rayHitsQuad(scene.modalModelNoScale, scene.modalNormal, scene.modalCenter,
                       kModalPanelScaleX, kModalPanelScaleY, um, vm, state.lastRayOrigin, state.lastRayDir)
         : -1.0f;
@@ -619,8 +683,10 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             state.lastHitDist = -1.0f;
         }
     } else {
-        float effectiveModalT = (state.modalActive && state.modalDocked && state.modalAlpha > 0.01f) ? tModal : -1.0f;
-        switch (vrplayer::PickNearestPanel(tUi, tControls, tBrowser, effectiveModalT)) {
+        float effectiveModalT = (state.modalActive && state.modalDocked) ? tModal : -1.0f;
+        const vrplayer::PanelLayerOrder order =
+            vrplayer::OrderPanelsBackToFront(PanelDistancesToHead(scene, headCenter));
+        switch (vrplayer::PickFrontmostPanel(order, {tUi, tControls, tBrowser, effectiveModalT})) {
             case vrplayer::Panel::Browser:
                 currentHitPanel = 4; hitU = ub; hitV = vb;
                 state.lastHitDist = tBrowser;
@@ -697,23 +763,26 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     // kUiAutoHideSeconds -> fade out. Suprime o auto-hide do Home enquanto o
     // teclado nativo estiver ativo — mesmo motivo do GLES: com o teclado
     // aberto o raio aponta pro overlay do sistema, nao mais pro quad.
+    const bool screenActive = vrplayer::IsScreenInteractive(state.hasActiveMedia, state.photoActive);
     float su = 0, sv = 0;
     float tScreen = -1.0f;
     bool hitScreen = false;
-    if (IsSphereMode(state.screenMode)) {
-        // In spherical mode (180 deg SBS / 360 deg), any forward-pointing controller ray keeps controls visible
-        const Mat4 sphereRot = state.bedModeEnabled ?
-            Mat4Multiply(state.sceneOrientationMatrix, Mat4RotationY(state.videoSphereYawOffset)) :
-            Mat4RotationY(state.sceneYawOffset + state.videoSphereYawOffset);
-        XrVector3f sphereFwd = vrplayer::ExtractForwardVector(sphereRot);
-        hitScreen = state.hasRay && (Vec3Dot(state.lastRayDir, sphereFwd) > 0.1f);
-    } else {
-        if (state.hasRay) {
-            const float effectiveCurvature = state.photoActive ? 0.0f : state.screenCurvature;
-            tScreen = rayHitsScreen(scene.screenModelNoScale, scene.screenNormal, scene.screenCenter,
-                                  state.screenScaleX, state.screenScaleY, effectiveCurvature, su, sv,
-                                  state.lastRayOrigin, state.lastRayDir);
-            hitScreen = (tScreen > 0.0f);
+    if (screenActive) {
+        if (IsSphereMode(state.screenMode)) {
+            // In spherical mode (180 deg SBS / 360 deg), any forward-pointing controller ray keeps controls visible
+            const Mat4 sphereRot = state.bedModeEnabled ?
+                Mat4Multiply(state.sceneOrientationMatrix, Mat4RotationY(state.videoSphereYawOffset)) :
+                Mat4RotationY(state.sceneYawOffset + state.videoSphereYawOffset);
+            XrVector3f sphereFwd = vrplayer::ExtractForwardVector(sphereRot);
+            hitScreen = state.hasRay && (Vec3Dot(state.lastRayDir, sphereFwd) > 0.1f);
+        } else {
+            if (state.hasRay) {
+                const float effectiveCurvature = state.photoActive ? 0.0f : state.screenCurvature;
+                tScreen = rayHitsScreen(scene.screenModelNoScale, scene.screenNormal, scene.screenCenter,
+                                      state.screenScaleX, state.screenScaleY, effectiveCurvature, su, sv,
+                                      state.lastRayOrigin, state.lastRayDir);
+                hitScreen = (tScreen > 0.0f);
+            }
         }
     }
     state.isHoveringScreen = hitScreen && (currentHitPanel == 0) && !state.modalActive;
@@ -731,7 +800,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         }
     }
     if (::g_requestControlsPanelVisible.exchange(false)) {
-        if (state.hasActiveMedia) {
+        if (vrplayer::ControlsMayShow(state.hasActiveMedia, state.browserActive, state.statsFullActive)) {
             state.controlsIdleTime = 0.0f;
             state.controlsAlpha = 1.0f;
             state.controlsExplicitlyDismissed = false;
@@ -789,17 +858,25 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         vrplayer::ControlsAutoHideTimeout(controlsActivity, kUiAutoHideSeconds, kUiAutoHideStationarySeconds);
     float effectiveUiTimeout = (state.isControllerStationary && isVideoPlaying) ? kUiAutoHideStationarySeconds : kUiAutoHideSeconds;
 
-    float uiTargetAlpha = (state.uiIdleTime < effectiveUiTimeout || state.statsFullActive) ? 1.0f : 0.0f;
-    float controlsTargetAlpha = (state.hasActiveMedia && state.controlsIdleTime < effectiveControlsTimeout) ? 1.0f : 0.0f;
+    vrplayer::PanelVisibilityInput visibility;
+    visibility.uiAwake = state.uiIdleTime < effectiveUiTimeout;
+    visibility.controlsAwake = state.controlsIdleTime < effectiveControlsTimeout;
+    visibility.hasActiveMedia = state.hasActiveMedia;
+    visibility.browserActive = state.browserActive;
+    visibility.statsFullActive = state.statsFullActive;
+    visibility.colorScaleBiasSupported = state.supportsColorScaleBias;
+    const vrplayer::PanelAlphaTargets alphaTargets = vrplayer::ResolvePanelAlphaTargets(visibility);
+    float uiTargetAlpha = alphaTargets.ui;
+    float controlsTargetAlpha = alphaTargets.controls;
     if (!state.hasActiveMedia) {
-        controlsTargetAlpha = 0.0f;
         state.controlsIdleTime = kUiAutoHideSeconds;
         state.controlsAlpha = 0.0f;
     }
     float modalTargetAlpha = state.modalActive ? 1.0f : 0.0f;
     float fadeStep = (kUiFadeDuration > 0.0f) ? dt / kUiFadeDuration : 1.0f;
-    state.uiAlpha = MoveTowards(state.uiAlpha, uiTargetAlpha, fadeStep);
-    state.controlsAlpha = MoveTowards(state.controlsAlpha, controlsTargetAlpha, fadeStep);
+    state.uiAlpha = alphaTargets.snap ? uiTargetAlpha : MoveTowards(state.uiAlpha, uiTargetAlpha, fadeStep);
+    state.controlsAlpha =
+        alphaTargets.snap ? controlsTargetAlpha : MoveTowards(state.controlsAlpha, controlsTargetAlpha, fadeStep);
     state.modalAlpha = MoveTowards(state.modalAlpha, modalTargetAlpha, fadeStep);
 
     // Overlay de feedback (paridade com o GLES): mesmo fade dos paineis acima,
@@ -862,9 +939,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     // So despacha toque/hover pra um painel de fato visivel (evita "clique
     // invisivel" num painel escondido pelo auto-hide); a deteccao geometrica
     // acima continua sempre ativa pra poder trazer o painel de volta.
-    bool uiVisible = state.uiAlpha > 0.5f;
-    bool controlsVisible = state.controlsAlpha > 0.5f;
-    bool modalVisible = state.modalAlpha > 0.5f;
+    bool uiVisible = state.uiAlpha > vrplayer::kPanelLayerSwitchAlpha;
+    bool controlsVisible = state.controlsAlpha > vrplayer::kPanelLayerSwitchAlpha;
+    bool modalVisible = state.modalAlpha > vrplayer::kPanelLayerSwitchAlpha;
     bool browserVisible = state.browserHasFrame && state.browserActive;
     int dispatchHitPanel = 0;
     if (currentHitPanel == 3 && modalVisible) {
@@ -1010,7 +1087,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
         if ((buttonPlayPause || triggerPlayPause) && !keyboardActive) {
             toggle_play_pause();
-            if (state.hasActiveMedia) {
+            if (vrplayer::ControlsMayShow(state.hasActiveMedia, state.browserActive, state.statsFullActive)) {
                 state.controlsIdleTime = 0.0f;
                 state.controlsAlpha = 1.0f;
                 state.controlsExplicitlyDismissed = false;
@@ -1022,7 +1099,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         // 2. Se a UI principal estiver visível, chama handleBackFromNative: se tratado, mantém a UI visível.
         // 3. Se não foi tratado pela UI (ou já está na raiz), oculta os painéis (dispensa rápida).
         // 4. Se os painéis estavam ocultos, reabre-os instantaneamente.
-        if (((currB && !state.prevB) || (currY && !state.prevY)) && !keyboardActive && state.byButtonAsBack) {
+        // With the browser open, Home is hidden behind it, so B/Y must not navigate it back either.
+        if (((currB && !state.prevB) || (currY && !state.prevY)) && !keyboardActive && state.byButtonAsBack &&
+            !state.browserActive) {
             bool controlsVisible = (state.controlsAlpha > 0.05f) || (state.controlsIdleTime < kUiAutoHideSeconds);
             bool uiVisible = (state.uiAlpha > 0.05f) || (state.uiIdleTime < kUiAutoHideSeconds);
 
@@ -1042,22 +1121,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             }
 
             if (!backHandled) {
-                if (controlsVisible || uiVisible) {
-                    state.uiIdleTime = kUiAutoHideSeconds;
-                    state.controlsIdleTime = kUiAutoHideSeconds;
-                    state.controlsAlpha = 0.0f;
-                    state.uiAlpha = 0.0f;
-                    state.controlsExplicitlyDismissed = true;
-                    state.dismissRayDir = state.lastRayDir;
-                } else {
-                    state.uiIdleTime = 0.0f;
-                    state.uiAlpha = 1.0f;
-                    if (state.hasActiveMedia) {
-                        state.controlsIdleTime = 0.0f;
-                        state.controlsAlpha = 1.0f;
-                        state.controlsExplicitlyDismissed = false;
-                    }
-                }
+                ApplyPanelToggle(state, vrplayer::ResolvePanelToggle(state.browserActive, controlsVisible || uiVisible));
             }
         }
     }
@@ -1092,22 +1156,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         if (state.prevMenu && !state.recenterFiredThisHold && !keyboardActive) {
             bool controlsVisible = (state.controlsAlpha > 0.05f) || (state.controlsIdleTime < kUiAutoHideSeconds);
             bool uiVisible = (state.uiAlpha > 0.05f) || (state.uiIdleTime < kUiAutoHideSeconds);
-            if (controlsVisible || uiVisible) {
-                state.uiIdleTime = kUiAutoHideSeconds;
-                state.controlsIdleTime = kUiAutoHideSeconds;
-                state.controlsAlpha = 0.0f;
-                state.uiAlpha = 0.0f;
-                state.controlsExplicitlyDismissed = true;
-                state.dismissRayDir = state.lastRayDir;
-            } else {
-                state.uiIdleTime = 0.0f;
-                state.uiAlpha = 1.0f;
-                if (state.hasActiveMedia) {
-                    state.controlsIdleTime = 0.0f;
-                    state.controlsAlpha = 1.0f;
-                    state.controlsExplicitlyDismissed = false;
-                }
-            }
+            ApplyPanelToggle(state, vrplayer::ResolvePanelToggle(state.browserActive, controlsVisible || uiVisible));
         }
         state.menuHoldTime = 0.0f;
         state.recenterFiredThisHold = false;
@@ -1453,7 +1502,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
         if (state.handTrackingActive) {
             // Hand Tracking: pinching and holding aiming at the virtual screen (outside UI panels) triggers Grab & Drag
-            bool pinchGrab = currTrigger && (currentHitPanel == 0) && !state.modalActive && !IsSphereMode(state.screenMode);
+            bool pinchGrab = screenActive && currTrigger && (currentHitPanel == 0) && !state.modalActive && !IsSphereMode(state.screenMode);
             if (!state.isScreenGrabbed && pinchGrab && (tScreen > 0.0f)) {
                 state.isScreenGrabbed = true;
                 state.grabDistance = std::max(0.8f, std::min(tScreen, 8.0f));
@@ -1465,7 +1514,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                     state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
                 }
             } else if (state.isScreenGrabbed) {
-                if (currTrigger && state.hasRay) {
+                if (screenActive && currTrigger && state.hasRay) {
                     XrVector3f targetWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
                     XrVector3f targetBase = vrplayer::WorldPointToBase(targetWorld, sceneAnchor, state.sceneOrientationMatrix);
                     state.screenPosition = Vec3Add(targetBase, state.screenGrabOffsetBase);
@@ -1476,13 +1525,13 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                     state.isScreenGrabbed = false;
                 }
             }
-            if (prevGrabbed && !state.isScreenGrabbed) {
+            if (prevGrabbed && !state.isScreenGrabbed && screenActive) {
                 NotifyScreenTransformChanged(state, state.screenPosition);
             }
         } else {
             // Controller Touch Plus (Option B):
-            bool isAimingScreen = (currentHitPanel == 0 && tScreen > 0.0f && !state.modalActive && !IsSphereMode(state.screenMode));
-            bool directAdjustCombo = gripHeld && currTrigger && (currentHitPanel == 0) && !state.modalActive;
+            bool isAimingScreen = screenActive && (currentHitPanel == 0 && tScreen > 0.0f && !state.modalActive && !IsSphereMode(state.screenMode));
+            bool directAdjustCombo = screenActive && gripHeld && currTrigger && (currentHitPanel == 0) && !state.modalActive;
 
             bool isAimingBrowser = (currentHitPanel == 4 && tBrowser > 0.0f && !state.modalActive);
             bool directBrowserCombo = gripHeld && currTrigger && (currentHitPanel == 4 || state.isBrowserGrabbed) && !state.modalActive;
@@ -1500,7 +1549,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                     state.screenPosition.y = std::max(0.3f, std::min(state.screenPosition.y, 3.5f));
                     state.screenPosition.x = std::max(-4.0f, std::min(state.screenPosition.x, 4.0f));
                 }
-            } else if (gripHeld && !IsSphereMode(state.screenMode) && (state.isScreenGrabbed || isAimingScreen)) {
+            } else if (screenActive && gripHeld && !IsSphereMode(state.screenMode) && (state.isScreenGrabbed || isAimingScreen)) {
                 if (!state.isScreenGrabbed && isAimingScreen) {
                     state.isScreenGrabbed = true;
                     state.grabDistance = std::max(0.8f, std::min(tScreen, 8.0f));
@@ -1592,11 +1641,11 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                 state.isBrowserGrabbed = false;
             }
 
-            if (prevGrabbed && !state.isScreenGrabbed) {
+            if (prevGrabbed && !state.isScreenGrabbed && screenActive) {
                 FireHaptic(state, rightPath, 0.2f, 15000000 /* 15ms */);
                 NotifyScreenTransformChanged(state, state.screenPosition);
             }
-            if (s_prevDirectAdjustActive && !directAdjustCombo) {
+            if (s_prevDirectAdjustActive && !directAdjustCombo && screenActive) {
                 FireHaptic(state, rightPath, 0.2f, 15000000 /* 15ms */);
                 NotifyScreenTransformChanged(state, state.screenPosition);
             }
@@ -1611,7 +1660,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         float ly = (fabsf(leftStick.currentState.y) < kDeadzone) ? 0.0f : leftStick.currentState.y;
 
         if (lx != 0.0f || ly != 0.0f) {
-            if (state.hasActiveMedia) {
+            if (vrplayer::ControlsMayShow(state.hasActiveMedia, state.browserActive, state.statsFullActive)) {
                 state.controlsIdleTime = 0.0f;
                 state.controlsAlpha = 1.0f;
                 state.controlsExplicitlyDismissed = false;

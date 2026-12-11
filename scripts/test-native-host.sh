@@ -26,6 +26,7 @@ TESTS=(
     "test_environment_validator"
     "test_browser_pose"
     "test_panel_pick"
+    "test_panel_visibility"
     "test_cylinder_hit"
     "test_controls_pose"
     "test_astc_transcode"
@@ -39,6 +40,9 @@ TESTS=(
     "test_ycbcr_format"
     "test_dominant_hand"
     "test_controls_autohide"
+    "test_video_sampling"
+    "test_layer_settings"
+    "test_video_crop"
 )
 
 EXTRA_FLAGS=()

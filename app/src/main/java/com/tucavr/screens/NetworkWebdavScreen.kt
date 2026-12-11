@@ -72,7 +72,7 @@ class NetworkWebdavScreen(
     var browsePath: String = ""
 
     private val directoryLoader = NetworkDirectoryLoader(scope)
-    private val folderConfigStore = FolderConfigStore(context)
+    private val folderConfigStore = FolderConfigStore.getInstance(context)
     private var adapter: FileAdapter? = null
     private var recyclerView: RecyclerView? = null
     private var rootLayout: LinearLayout? = null
@@ -662,7 +662,11 @@ class NetworkWebdavScreen(
     ) {
         directoryLoader.loadDirectory(
             forceRefresh = forceRefresh,
-            historyFor = { entry -> activity.historyTracker.findExisting(PlaybackSource.Webdav(server, entry.path, entry.sizeBytes)) },
+            historyBatchFor = { entries ->
+                activity.historyTracker.findExistingForMediaEntries(entries) { entry ->
+                    PlaybackSource.Webdav(server, entry.path, entry.sizeBytes)
+                }
+            },
             path = browsePath,
             fetchRaw = {
                 val password = credentialStore.getPassword(server.id)

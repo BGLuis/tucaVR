@@ -2,6 +2,7 @@ package com.tucavr
 
 import com.tucavr.LanguagePreferenceStore.AppLanguage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.Locale
 
@@ -33,6 +34,20 @@ class LanguagePreferenceStoreTest {
         store.set(AppLanguage.ES)
         assertEquals(Locale("es"), store.resolveLocale(Locale.US))
         assertEquals("es", store.toSubtitleLanguageTag(Locale.US))
+    }
+
+    @Test
+    fun `presentations override the locale only for an explicit language`() {
+        val store = LanguagePreferenceStore(FakeSharedPreferences())
+        assertNull("AUTO keeps the window context's system locale", store.presentationLocaleOverride())
+
+        store.set(AppLanguage.PT_BR)
+        assertEquals(Locale("pt", "BR"), store.presentationLocaleOverride())
+        store.set(AppLanguage.ES)
+        assertEquals(Locale("es"), store.presentationLocaleOverride())
+
+        store.reset()
+        assertNull(store.presentationLocaleOverride())
     }
 
     @Test

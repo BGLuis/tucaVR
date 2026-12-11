@@ -10,7 +10,7 @@
 <br/>
 
 <!-- Badges das Tecnologias Utilizadas -->
-![Kotlin](https://www.shieldcn.dev/badge/Kotlin-1.9.0-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
+![Kotlin](https://www.shieldcn.dev/badge/Kotlin-2.4.21-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
 ![Rust](https://www.shieldcn.dev/badge/Rust-stable-000000.svg?logo=rust&variant=branded&size=sm)
 ![C++](https://www.shieldcn.dev/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&variant=branded&size=sm)
 ![Vulkan](https://www.shieldcn.dev/badge/Vulkan-padr%C3%A3o-AC162C.svg?logo=vulkan&variant=branded&size=sm)
@@ -77,7 +77,7 @@ As leituras remotas passam por um leitor com prefetch e chunking, que dispara *r
 
 ### Qualidade de vida
 
-Navegador web embutido (GeckoView) em um painel próprio, visualização de fotos e fotos 360°/3D, hand tracking, passthrough, ambientes 3D selecionáveis, downloads e playlists.
+Navegador web embutido (Android System WebView) em um painel próprio, visualização de fotos e fotos 360°/3D, hand tracking, passthrough, ambientes 3D selecionáveis, downloads e playlists.
 
 Histórico de reprodução com "continuar assistindo" e prompt de retomada, thumbnails geradas para arquivos locais e de rede, armazenamento criptografado de credenciais (`EncryptedSharedPreferences`), servidores salvos, ordenação e filtros no navegador de arquivos, monitoramento térmico e uma UI totalmente localizada (inglês, português-BR e espanhol; veja [`docs/i18n.md`](docs/i18n.md) para diretrizes de contribuição de tradução).
 
@@ -107,7 +107,7 @@ O projeto foi criado com a ideia de poder acessar os meus próprios arquivos do 
 | [Android Platform Tools (adb)](https://developer.android.com/tools/releases/platform-tools) | mais recente | developer.android.com |
 | [Docker + Compose](https://docs.docker.com/get-docker/) | *opcional* — só para os testes de integração dos protocolos de rede | docs.docker.com |
 
-> **O Gradle não está nessa lista de propósito** — o repositório já traz o Gradle Wrapper (8.7), então o `./gradlew` cuida disso pra você.
+> **O Gradle não está nessa lista de propósito** — o repositório já traz o Gradle Wrapper (9.9.3), então o `./gradlew` cuida disso pra você.
 
 **Meta OpenXR SDK**
 
@@ -230,3 +230,7 @@ Contribuições são bem-vindas — comece pelo [`CONTRIBUTING.md`](CONTRIBUTING
 # 📄 Licença
 
 Distribuído sob a Licença MIT. Veja [`LICENSE`](LICENSE) para os detalhes.
+
+# 🔒 Privacidade
+
+O tucaVR não tem analytics nem rastreamento e não envia nada ao desenvolvedor. Veja a [Política de Privacidade](docs/PRIVACY.md) (em inglês).

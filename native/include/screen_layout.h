@@ -13,6 +13,9 @@ namespace vrplayer {
 constexpr float kDefaultBaseScreenWidth = 2.8f;
 constexpr float kDefaultBaseScreenHeight = 1.575f;
 constexpr float kDefaultAspectRatio = 16.0f / 9.0f;
+// Tallest and widest aspect the screen is drawn with, for content and forced shapes alike.
+constexpr float kMinScreenAspect = 0.05f;
+constexpr float kMaxScreenAspect = 20.0f;
 
 // Curved cylindrical video screen constants & parameters
 constexpr float kMaxScreenCurvatureAngle = 120.0f * (3.14159265358979323846f / 180.0f); // ~2.0943951 rad (120 deg)
@@ -38,6 +41,26 @@ struct CurvedScreenParams {
     float sagitta = 0.0f;      // Sagitta / depth offset at the edges: R * (1 - cos(theta/2))
     bool isCurved = false;     // True if curvature > 1e-4f
 };
+
+// A screen shape forced by the viewer, as integer width:height. {0, 0} means none: the screen follows the content.
+struct ScreenAspect {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// Aspect presets offered by the Screen menu, in menu order. ScreenPreferencesStore.ASPECT_PRESETS mirrors this
+// list (ScreenPreferencesStoreTest checks the two stay equal).
+constexpr ScreenAspect kScreenAspectPresets[] = {{0, 0}, {16, 9}, {2, 1}, {4, 3}, {12, 5}, {1, 1}, {9, 16}};
+
+// Aspect the video screen is shown with: the forced shape when one is set, otherwise the content's own aspect.
+// A forced shape stretches the picture to it, so it is clamped like a content aspect.
+inline float ResolveScreenAspect(float contentAspect, ScreenAspect forced) {
+    if (forced.width == 0 || forced.height == 0) {
+        return contentAspect;
+    }
+    return std::clamp(static_cast<float>(forced.width) / static_cast<float>(forced.height), kMinScreenAspect,
+                      kMaxScreenAspect);
+}
 
 struct ScreenScale {
     float x = kDefaultBaseScreenWidth;
@@ -66,7 +89,7 @@ inline SampleAspectRatio UnpackSampleAspectRatio(uint64_t packed) {
 
 // Calculates the effective content display aspect ratio (W / H) for a video frame,
 // accounting for the sample aspect ratio (anamorphic pixels, e.g. 720x576 flagged 16:9)
-// and anamorphic stereoscopic packing modes. Crop rectangles are not applied (issue #176).
+// and anamorphic stereoscopic packing modes. The size is the visible area, after the decoder crop (video_crop.h).
 inline float CalculateContentAspectRatio(uint32_t videoWidth, uint32_t videoHeight, ScreenMode mode,
                                          SampleAspectRatio sar = {}) {
     if (videoWidth == 0 || videoHeight == 0) {
@@ -109,7 +132,7 @@ inline float CalculateContentAspectRatio(uint32_t videoWidth, uint32_t videoHeig
     }
 
     // Clamp to reasonable bounds to prevent rendering anomalies on degenerate video metadata
-    return std::clamp(aspect, 0.05f, 20.0f);
+    return std::clamp(aspect, kMinScreenAspect, kMaxScreenAspect);
 }
 
 // Computes proportional fit bounds for a given content aspect ratio,
@@ -164,9 +187,13 @@ inline ScreenScale CalculateVideoFitBounds(uint32_t videoWidth, uint32_t videoHe
 // Preserves the video's aspect ratio and ensures that content is never upscaled above its
 // native dimensions (videoWidth x videoHeight). Dimensions are aligned to even values for
 // hardware video/YCbCr swapchains.
+//
+// `displayAspect` is the shape the content is shown with (see CalculateContentAspectRatio). It differs from
+// videoWidth / videoHeight for anamorphic pixels, such as a Half SBS eye (1920x2160 shown as 16:9). A value <= 0
+// means square pixels.
 inline PanelTargetExtent ComputePanelTargetVideoExtent(uint32_t videoWidth, uint32_t videoHeight, float screenWidthM,
-                                                       float screenHeightM, float distanceM, float panelPpd = 25.0f,
-                                                       float oversampleFactor = 2.0f) {
+                                                       float screenHeightM, float distanceM, float displayAspect = 0.0f,
+                                                       float panelPpd = 25.0f, float oversampleFactor = 2.0f) {
     if (videoWidth == 0 || videoHeight == 0) {
         return {0, 0};
     }
@@ -178,7 +205,9 @@ inline PanelTargetExtent ComputePanelTargetVideoExtent(uint32_t videoWidth, uint
     }
 
     constexpr float kPi = 3.14159265358979323846f;
-    const float videoAspect = static_cast<float>(videoWidth) / static_cast<float>(videoHeight);
+    const float videoAspect = (std::isfinite(displayAspect) && displayAspect > 0.001f)
+                                  ? displayAspect
+                                  : static_cast<float>(videoWidth) / static_cast<float>(videoHeight);
 
     float contentW = 0.0f;
     float contentH = 0.0f;
@@ -312,6 +341,16 @@ inline CurvedPointOffset ProjectToCurvedScreen(const CurvedScreenParams &params,
     res.z = params.radius * (1.0f - std::cos(phi)) + normalOffsetZ;
     res.yaw = -phi;
     return res;
+}
+
+// Returns true only when active media playback should show the fallback screen quad.
+inline bool ShouldDrawFallbackScreenQuad(bool hasActiveMedia) {
+    return hasActiveMedia;
+}
+
+// Returns true when the virtual screen is present in the scene and eligible for raycast hover/grab/drag.
+inline bool IsScreenInteractive(bool hasActiveMedia, bool photoActive) {
+    return hasActiveMedia || photoActive;
 }
 
 } // namespace vrplayer
