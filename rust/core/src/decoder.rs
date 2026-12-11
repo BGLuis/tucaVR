@@ -19,6 +19,17 @@ use std::time::Duration;
 // new_configured_and_started.
 static SESSION_SETUP_LOCK: Mutex<()> = Mutex::new(());
 
+// The NDK has no codec enumeration below API 36 (AMediaCodecStore), so Kotlin reports the
+// device's MediaCodecList once at startup. Empty until then: decoders are created by MIME type.
+static VIDEO_DECODERS: Mutex<Vec<media_logic::codec::DecoderEntry>> = Mutex::new(Vec::new());
+
+/// Stores the decoder list sent from Kotlin (`media_logic::codec::parse_decoder_list` format).
+pub fn set_video_decoders(wire: &str) {
+    let list = media_logic::codec::parse_decoder_list(wire);
+    crate::log_info!("decoder list: {} entries", list.len());
+    *VIDEO_DECODERS.lock().unwrap() = list;
+}
+
 /// Mime do MediaCodec de hardware + se o stream usa framing NAL (avcC/hvcC,
 /// precisa converter pra Annex-B antes de decodificar) pro `codec_id` do
 /// ffmpeg. Compartilhado entre `playback.rs` (reproducao real) e
@@ -67,12 +78,16 @@ impl HwDecoder {
                 format!("Failed to create MediaCodec for mime: {}", mime)
             }
         })?;
-        Ok(Self {
+        Ok(Self::from_codec(codec))
+    }
+
+    fn from_codec(codec: MediaCodec) -> Self {
+        Self {
             codec: Some(codec),
             frames_output: Arc::new(AtomicU64::new(0)),
             frames_dropped: Arc::new(AtomicU64::new(0)),
             decode_errors: Arc::new(AtomicU64::new(0)),
-        })
+        }
     }
 
     /// Clones dos contadores de saida real do MediaCodec — `frames_output`
@@ -97,15 +112,48 @@ impl HwDecoder {
     /// comentario no lock acima. Usar isto em vez de chamar os tres
     /// separadamente sempre que a chamada puder acontecer concorrente com
     /// outra sessao MediaCodec (decode principal vs scrub em background).
+    ///
+    /// When Kotlin has reported the decoder list, walks the hardware decoders for `mime` in
+    /// MediaCodecList order and keeps the first that configures and starts, so one refusing
+    /// decoder does not end playback; the fallback never adds a software decoder. Without the list,
+    /// or with no hardware entry for `mime`, the decoder is created by MIME type, which may pick a
+    /// software one.
     pub fn new_configured_and_started(
         mime: &str,
         format: &MediaFormat,
         window: Option<&NativeWindow>,
     ) -> Result<Self, String> {
         let _guard = SESSION_SETUP_LOCK.lock().unwrap();
-        let mut decoder = Self::new(mime)?;
-        decoder.configure(format, window)?;
-        decoder.start()?;
+        let list = VIDEO_DECODERS.lock().unwrap().clone();
+        let candidates = media_logic::codec::hardware_candidates(&list, mime);
+        if candidates.is_empty() {
+            let mut decoder = Self::new(mime)?;
+            decoder.configure(format, window)?;
+            decoder.start()?;
+            return Ok(decoder);
+        }
+        let (decoder, index) = media_logic::codec::open_with_fallback(&candidates, |name| {
+            let open = || -> Result<Self, String> {
+                let codec = MediaCodec::from_codec_name(name)
+                    .ok_or_else(|| "AMediaCodec_createCodecByName failed".to_string())?;
+                let mut decoder = Self::from_codec(codec);
+                decoder.configure(format, window)?;
+                decoder.start()?;
+                Ok(decoder)
+            };
+            // Logged here because a later decoder that starts would otherwise hide the reason.
+            open().map_err(|e| {
+                crate::log_warn!("decoder {name} ({mime}) failed: {e}");
+                e
+            })
+        })
+        .map_err(|e| format!("No hardware decoder for {mime} started: {e}"))?;
+        if index > 0 {
+            crate::log_warn!(
+                "decoder fallback: {mime} opened with {} after {index} failed",
+                candidates[index]
+            );
+        }
         Ok(decoder)
     }
 
@@ -142,6 +190,16 @@ impl HwDecoder {
         } else {
             Err("Codec not initialized".to_string())
         }
+    }
+
+    /// Updates `KEY_OPERATING_RATE` on the running codec, e.g. after a playback speed change.
+    pub fn set_operating_rate(&self, rate: f32) -> Result<(), String> {
+        let codec = self.codec.as_ref().ok_or("Codec not initialized")?;
+        let mut params = MediaFormat::new();
+        params.set_f32("operating-rate", rate);
+        codec
+            .set_parameters(params)
+            .map_err(|e| format!("Failed to set operating-rate: {:?}", e))
     }
 
     /// Descarta estado de referencia interno sem destruir o codec — permite

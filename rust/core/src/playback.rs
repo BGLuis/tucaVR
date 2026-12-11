@@ -661,28 +661,29 @@ impl PlaybackController {
 
         let mut format = MediaFormat::new();
         format.set_str("mime", mime);
-        format.set_i32("width", width as i32);
-        format.set_i32("height", height as i32);
-
-        // F3 (T1.1): max-input-size dimensionado para 8K/4K para evitar estouro de buffer de entrada
-        let max_dim = width.max(height);
-        let max_input_size = if max_dim >= 7000 {
-            4 * 1024 * 1024 // 4 MB para 8K
-        } else if max_dim >= 3800 {
-            2 * 1024 * 1024 // 2 MB para 4K
-        } else {
-            1024 * 1024 // 1 MB para 1080p
-        };
-        format.set_i32("max-input-size", max_input_size);
         // Prioridade de decodificação realtime (0 = realtime / baixa latência)
         format.set_i32("priority", 0);
         // With realtime priority the codec sizes its clocks and bandwidth from the frame rate
         // (MediaFormat KEY_FRAME_RATE / KEY_OPERATING_RATE). Without it, an 8192x4096 HEVC
         // stream at ~122 Mbps decoded at ~47-57 of 60 fps on Quest 3.
-        if video_fps > 0.0 {
-            format.set_f32("frame-rate", video_fps);
-            format.set_f32("operating-rate", video_fps);
+        let configured_speed_bits = self.speed_bits.load(Ordering::Relaxed);
+        let decoder_fps = media_logic::codec::max_frame_rate(mime, video_fps, &demuxer.variants);
+        let format_keys = media_logic::codec::adaptive_format_keys(
+            mime,
+            width,
+            height,
+            video_fps,
+            &demuxer.variants,
+            f32::from_bits(configured_speed_bits),
+        );
+        for (key, value) in &format_keys {
+            match *value {
+                media_logic::codec::FormatValue::I32(v) => format.set_i32(key, v),
+                media_logic::codec::FormatValue::F32(v) => format.set_f32(key, v),
+            }
         }
+        crate::log_info!("decoder format: {:?}", format_keys);
+        let max_dim = width.max(height);
 
         // Repassa ao MediaCodec o espaco de cor declarado pelo container: o
         // dataspace do buffer decodificado vira o `suggestedYcbcrModel/Range`
@@ -1126,8 +1127,10 @@ impl PlaybackController {
         let sync_v = sync_manager.clone();
         let video_present_pending_v = self.video_present_pending.clone();
         let late_skip_sec = media_logic::frame_timing::late_skip_sec_from_fps(video_fps);
+        let speed_bits_v = self.speed_bits.clone();
         let video_thread = thread::spawn(move || {
             VIDEO_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            let mut applied_speed_bits = configured_speed_bits;
             if let Some(sps) = sps_pps {
                 let _ = video_decoder.decode_packet(&sps, 0, 2, |_| true, || {}, || true);
             }
@@ -1198,6 +1201,20 @@ impl PlaybackController {
                     pending.clear();
                     preroll.begin();
                     last_epoch_change_at = Some(std::time::Instant::now());
+                }
+
+                let speed_bits = speed_bits_v.load(Ordering::Relaxed);
+                if speed_bits != applied_speed_bits {
+                    applied_speed_bits = speed_bits;
+                    let speed = f32::from_bits(speed_bits);
+                    if let Some(rate) = media_logic::codec::operating_rate(decoder_fps, speed) {
+                        match video_decoder.set_operating_rate(rate) {
+                            Ok(()) => crate::log_info!(
+                                "decoder operating-rate={rate:.2} (speed {speed:.2}x)"
+                            ),
+                            Err(e) => crate::log_warn!("decoder operating-rate={rate:.2}: {e}"),
+                        }
+                    }
                 }
 
                 if !*is_playing_v.lock().unwrap() && !preroll.is_awaiting_landing() {
