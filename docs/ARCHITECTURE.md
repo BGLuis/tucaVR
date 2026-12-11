@@ -282,6 +282,7 @@ graph TD
 3. The **`ndk::MediaCodec`** decoder decodes the packets directly into a native Android surface bound to an `AImageReader`.
 4. The `AImageReader` retains the output buffers as opaque `AHardwareBuffer*` pointers.
 5. C++ obtains the pointer through `get_current_video_frame()` and maps it directly into the Vulkan GPU via `VkImportAndroidHardwareBufferInfoANDROID`, without a single pixel byte passing through the CPU.
+6. The Vulkan renderer calls `get_current_video_frame_with_crop()` instead, which also returns the `AImage` crop rectangle: hardware decoders pad the buffer (an H.264 1080p frame can arrive in 1920x1088), and the imported `VkImage` must keep the buffer's full size, so the shaders sample only the visible area through a UV offset and scale (`native/include/video_crop.h`).
 
 ### 5.2 A/V Sync and Master Clock (`SyncManager`)
 
@@ -412,9 +413,9 @@ sequenceDiagram
     loop Sustained Graphics Loop (72 / 90 / 120 Hz)
         Cpp->>Ovr: xrWaitFrame()
         Cpp->>Ovr: xrBeginFrame()
-        Cpp->>Rust: get_current_video_frame() [try_lock]
+        Cpp->>Rust: get_current_video_frame_with_crop() [try_lock]
         alt New Frame Available
-            Rust-->>Cpp: AHardwareBuffer*
+            Rust-->>Cpp: AHardwareBuffer* + crop rectangle
             Cpp->>Vk: GetOrImportVideoFrame() (VkImage + YCbCr Sampler)
         else Lock Busy or No Frame
             Rust-->>Cpp: nullptr
@@ -444,12 +445,12 @@ sequenceDiagram
     Vid->>GPU: Decoding on dedicated silicon (Qualcomm VPU)
     GPU-->>IR: Decoded frame written to the internal Surface
     IR->>IR: AImageReader_acquireLatestImage()
-    IR-->>Vid: AHardwareBuffer*
-    Cpp->>Vid: get_current_video_frame()
-    Vid-->>Cpp: AHardwareBuffer*
+    IR-->>Vid: AHardwareBuffer* + AImage crop rectangle
+    Cpp->>Vid: get_current_video_frame_with_crop()
+    Vid-->>Cpp: AHardwareBuffer* + crop rectangle
     Cpp->>GPU: vkCreateImage(VkExternalMemoryImageCreateInfo)
     Cpp->>GPU: vkAllocateMemory(VkImportAndroidHardwareBufferInfoANDROID)
-    Cpp->>GPU: Fragment shader samples the texture via VkSamplerYcbcrConversion
+    Cpp->>GPU: Fragment shader samples the crop's visible area via VkSamplerYcbcrConversion
 ```
 
 ### 9.3 UI Interaction by Raycast and Touch Dispatch

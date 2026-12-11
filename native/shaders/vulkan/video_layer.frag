@@ -7,6 +7,7 @@
 #include "video_common.glsl"
 
 layout(push_constant) uniform PushConstants {
+    vec4  videoCrop;
     vec2  uvOffset;
     vec2  uvScale;
     float sharpness;
@@ -22,6 +23,7 @@ layout(location = 0) in vec2 vTexCoord;
 layout(location = 0) out vec4 outColor;
 
 void main() {
+    videoCrop = pc.videoCrop;
     const vec2 texelSize = vec2(pc.texelWidth, pc.texelHeight);
     vec3 color = SampleVideoSgsrOrLinear(vTexCoord, pc.sharpness, texelSize);
     if (pc.isHdr != 0) {

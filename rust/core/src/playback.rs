@@ -1791,17 +1791,23 @@ impl PlaybackController {
     }
 
     pub fn get_current_frame(&self) -> *mut std::os::raw::c_void {
+        self.get_current_frame_with_crop().0
+    }
+
+    /// The current frame and its visible area packed by
+    /// `media_logic::crop::pack_crop`, read under one lock so the crop always
+    /// belongs to the returned buffer.
+    pub fn get_current_frame_with_crop(&self) -> (*mut std::os::raw::c_void, u64) {
         if let Ok(mut tex) = self.texture_output.lock() {
             // Tenta adquirir o frame mais recente liberado pelo MediaCodec/Surface
             // para entrega com latência zero ao render loop do OpenXR (C++).
-            if let Some(buffer) = tex.acquire_latest_buffer() {
-                return buffer.as_ptr() as *mut std::os::raw::c_void;
-            }
+            tex.acquire_latest_buffer();
             if let Some(buffer) = tex.current_buffer.as_ref() {
-                return buffer.as_ptr() as *mut std::os::raw::c_void;
+                let crop = tex.current_crop.map_or(0, media_logic::crop::pack_crop);
+                return (buffer.as_ptr() as *mut std::os::raw::c_void, crop);
             }
         }
-        std::ptr::null_mut()
+        (std::ptr::null_mut(), 0)
     }
 
     /// Debug (docs/DEBUGGING.md) — ver comentario em TextureOutput::frames_decoded.

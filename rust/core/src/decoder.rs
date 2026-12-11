@@ -310,6 +310,10 @@ impl HwDecoder {
                     Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => {
                         break;
                     }
+                    Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                        log_output_format(codec);
+                        continue;
+                    }
                     Ok(_) => continue,
                     Err(_) => break,
                 }
@@ -406,6 +410,10 @@ impl HwDecoder {
                     return Some(buf);
                 }
                 Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => return None,
+                Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
+                    log_output_format(codec);
+                    continue;
+                }
                 Ok(_) => continue,
                 Err(_) => return None,
             }
@@ -487,6 +495,34 @@ impl HwDecoder {
             Err(_) => Ok(None),
         }
     }
+}
+
+/// One line per output format change, so the buffer size and crop the renderer
+/// will receive can be read in `adb logcat`. The renderer takes the crop from each
+/// `AImage` (TextureOutput), not from here.
+fn log_output_format(codec: &MediaCodec) {
+    let format = codec.output_format();
+    let dimension = |key: &str| format.i32(key).unwrap_or(-1);
+    // The format's right and bottom are inclusive (ACodec stores `left + width - 1`), unlike
+    // the AImage crop, so the visible size is printed too and matches the renderer's log.
+    let crop = format.rect("crop").map_or_else(
+        || "none".to_string(),
+        |(l, t, r, b)| {
+            format!(
+                "{}x{} (l,t,r,b inclusive={l},{t},{r},{b})",
+                i64::from(r) - i64::from(l) + 1,
+                i64::from(b) - i64::from(t) + 1
+            )
+        },
+    );
+    crate::log_info!(
+        "Decoder output format changed: {}x{} stride={} slice-height={} crop={}",
+        dimension("width"),
+        dimension("height"),
+        dimension("stride"),
+        dimension("slice-height"),
+        crop
+    );
 }
 
 /// Bytes YUV crus de UM frame de saida do MediaCodec sem Surface, junto do
