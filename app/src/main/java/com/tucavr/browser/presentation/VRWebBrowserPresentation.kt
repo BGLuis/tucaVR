@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.webkit.WebView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.LifecycleOwner
@@ -17,17 +18,17 @@ import com.tucavr.browser.controller.BrowserMediaController
 import com.tucavr.browser.domain.BrowserBookmarkManager
 import com.tucavr.browser.engine.BrowserScroll
 import com.tucavr.browser.engine.VRBrowserController
+import com.tucavr.browser.state.WebBrowserEvent
 import com.tucavr.browser.ui.WebBrowserScreen
 import com.tucavr.browser.viewmodel.WebBrowserViewModel
 import com.tucavr.browser.viewmodel.WebBrowserViewModelFactory
 import com.tucavr.debug.VRLog
 import com.tucavr.history.AppDatabase
 import com.tucavr.presentation.BaseComposePresentation
-import org.mozilla.geckoview.GeckoSession
 
 /**
  * Concrete Presentation dialog for the VR 2D Web Browser panel.
- * Collects ViewModel state and renders the WebBrowserScreen Compose component with GeckoView session.
+ * Collects ViewModel state and renders the WebBrowserScreen Compose component with Android System WebView.
  */
 class VRWebBrowserPresentation(
     context: Context,
@@ -69,8 +70,8 @@ class VRWebBrowserPresentation(
         return ViewModelProvider(this, factory)[WebBrowserViewModel::class.java]
     }
 
-    val geckoSession: GeckoSession
-        get() = browserController.session
+    val webView: WebView
+        get() = browserController.webView
 
     @Composable
     override fun PresentationContent() {
@@ -80,7 +81,7 @@ class VRWebBrowserPresentation(
         WebBrowserScreen(
             state = state,
             mediaCommands = viewModel.mediaCommands,
-            geckoSession = geckoSession,
+            browserController = browserController,
             onShowNativeKeyboard = { binding -> activity?.showNativeKeyboardFor(binding) },
             onHideNativeKeyboard = { activity?.hideNativeKeyboard() },
             onCloseBrowser = { activity?.closeBrowserSession() },
@@ -106,7 +107,7 @@ class VRWebBrowserPresentation(
         normY: Float,
         scrollDeltaY: Float,
     ) {
-        val wheel = BrowserScroll.wheelAxisValue(scrollDeltaY, geckoSession.panZoomController.scrollFactor)
+        val wheel = BrowserScroll.wheelAxisValue(scrollDeltaY, VRBrowserController.DEFAULT_SCROLL_PIXELS_PER_UNIT)
         val now = SystemClock.uptimeMillis()
         val properties =
             arrayOf(
@@ -134,6 +135,7 @@ class VRWebBrowserPresentation(
 
     fun navigateToHome() {
         VRLog.d("[WEB-Browser] Navigating to home")
+        viewModel.handleEvent(WebBrowserEvent.GoHome)
         browserController.loadUrl("about:blank")
     }
 

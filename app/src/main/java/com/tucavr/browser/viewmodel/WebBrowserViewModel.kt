@@ -61,9 +61,9 @@ class WebBrowserViewModel(
                     )
                 }
             }
-            is WebBrowserEvent.GoBack -> { /* Tratado no GeckoSession */ }
-            is WebBrowserEvent.GoForward -> { /* Tratado no GeckoSession */ }
-            is WebBrowserEvent.Reload -> { /* Tratado no GeckoSession */ }
+            is WebBrowserEvent.GoBack -> { /* Handled by WebView */ }
+            is WebBrowserEvent.GoForward -> { /* Handled by WebView */ }
+            is WebBrowserEvent.Reload -> { /* Handled by WebView */ }
             is WebBrowserEvent.Stop -> {
                 _uiState.update { it.copy(isLoading = false) }
             }

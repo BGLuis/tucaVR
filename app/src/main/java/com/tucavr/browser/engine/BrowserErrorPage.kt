@@ -1,9 +1,9 @@
 package com.tucavr.browser.engine
 
+import android.webkit.WebViewClient
 import androidx.annotation.StringRes
 import com.tucavr.R
 import com.tucavr.designsystem.VoidTheme
-import org.mozilla.geckoview.WebRequestError
 
 enum class BrowserErrorKind(
     @StringRes val descriptionRes: Int,
@@ -18,28 +18,22 @@ enum class BrowserErrorKind(
 }
 
 object BrowserErrorPage {
-    fun kindOf(
-        category: Int,
-        code: Int,
-    ): BrowserErrorKind =
-        when (code) {
-            WebRequestError.ERROR_UNKNOWN_HOST -> BrowserErrorKind.UNKNOWN_HOST
-            WebRequestError.ERROR_CONNECTION_REFUSED -> BrowserErrorKind.CONNECTION_REFUSED
-            WebRequestError.ERROR_NET_TIMEOUT -> BrowserErrorKind.TIMEOUT
-            WebRequestError.ERROR_OFFLINE -> BrowserErrorKind.OFFLINE
-            WebRequestError.ERROR_SECURITY_SSL,
-            WebRequestError.ERROR_SECURITY_BAD_CERT,
-            -> BrowserErrorKind.CERTIFICATE
-            WebRequestError.ERROR_MALFORMED_URI,
-            WebRequestError.ERROR_UNKNOWN_PROTOCOL,
+    fun kindOfWebViewError(
+        errorCode: Int,
+        isSslError: Boolean = false,
+    ): BrowserErrorKind {
+        if (isSslError) return BrowserErrorKind.CERTIFICATE
+        return when (errorCode) {
+            WebViewClient.ERROR_HOST_LOOKUP -> BrowserErrorKind.UNKNOWN_HOST
+            WebViewClient.ERROR_CONNECT -> BrowserErrorKind.CONNECTION_REFUSED
+            WebViewClient.ERROR_TIMEOUT -> BrowserErrorKind.TIMEOUT
+            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> BrowserErrorKind.CERTIFICATE
+            WebViewClient.ERROR_BAD_URL,
+            WebViewClient.ERROR_UNSUPPORTED_SCHEME,
             -> BrowserErrorKind.MALFORMED_URL
-            else ->
-                if (category == WebRequestError.ERROR_CATEGORY_SECURITY) {
-                    BrowserErrorKind.CERTIFICATE
-                } else {
-                    BrowserErrorKind.GENERIC
-                }
+            else -> BrowserErrorKind.GENERIC
         }
+    }
 
     fun html(
         failedUrl: String?,

@@ -618,8 +618,6 @@
     <string name="settings_about_licenses_subtitle">Componentes de terceiros incluídos no app.</string>
     <string name="settings_about_component_ffmpeg">FFmpeg</string>
     <string name="settings_about_license_ffmpeg">LGPL 2.1 · sem --enable-gpl</string>
-    <string name="settings_about_component_geckoview">GeckoView</string>
-    <string name="settings_about_license_geckoview">MPL 2.0</string>
     <string name="settings_about_component_meta_openxr">Meta OpenXR SDK</string>
     <string name="settings_about_license_meta_openxr">Oculus SDK License Agreement</string>
     <string name="settings_about_component_rust_crates">Crates Rust</string>
