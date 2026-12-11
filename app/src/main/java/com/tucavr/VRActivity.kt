@@ -2341,6 +2341,17 @@ class VRActivity : NativeActivity() {
         nativeSetBrowserGeometryMode(isCurved)
     }
 
+    fun canOpenInMetaBrowser(): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.isMetaBrowserInstalled(this)
+
+    fun openUrlInMetaBrowser(url: String): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.openInMetaBrowser(this, url)
+
+    fun playBrowserMedia(url: String) {
+        runOnUiThread {
+            closeBrowserSession()
+            playUrl(url)
+        }
+    }
+
     val modalStatsCoordinator = ModalStatsCoordinator()
 
     val debugStatsMode: DebugStatsDisplayMode

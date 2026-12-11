@@ -32,11 +32,15 @@ class VRBrowserController(
         const val DEFAULT_DPI = 320
         const val DEFAULT_SCROLL_PIXELS_PER_UNIT = 64f
         const val IME_BRIDGE_NAME = "__tucaIme"
+        const val MEDIA_BRIDGE_NAME = "__tucaMedia"
         private const val DEFAULT_TEXT_ZOOM = 130
     }
 
     @Volatile
     var onWebInputFocusChanged: ((focused: Boolean, initialText: String) -> Unit)? = null
+
+    @Volatile
+    var onPageMediaStateChanged: ((json: String) -> Unit)? = null
 
     val webView: WebView =
         WebView(context).apply {
@@ -86,6 +90,18 @@ class VRBrowserController(
                 },
                 IME_BRIDGE_NAME,
             )
+
+            addJavascriptInterface(
+                object {
+                    @JavascriptInterface
+                    fun onMediaState(json: String?) {
+                        if (!json.isNullOrBlank()) {
+                            post { onPageMediaStateChanged?.invoke(json) }
+                        }
+                    }
+                },
+                MEDIA_BRIDGE_NAME,
+            )
         }
 
     init {
@@ -105,7 +121,9 @@ class VRBrowserController(
     fun closeSession() {
         VRLog.d("[WEB-Browser] Destroying WebView session")
         onWebInputFocusChanged = null
+        onPageMediaStateChanged = null
         webView.removeJavascriptInterface(IME_BRIDGE_NAME)
+        webView.removeJavascriptInterface(MEDIA_BRIDGE_NAME)
         webView.webChromeClient = null
         webView.webViewClient = WebViewClient()
         (webView.parent as? ViewGroup)?.removeView(webView)

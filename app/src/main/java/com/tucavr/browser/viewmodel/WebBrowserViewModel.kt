@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.tucavr.browser.controller.BrowserMediaController
 import com.tucavr.browser.data.BrowserBookmark
 import com.tucavr.browser.domain.BrowserBookmarkManager
+import com.tucavr.browser.engine.DetectedPageMedia
 import com.tucavr.browser.state.MediaCommand
 import com.tucavr.browser.state.WebBrowserEvent
 import com.tucavr.browser.state.WebBrowserUiState
@@ -22,7 +23,7 @@ import kotlinx.coroutines.launch
  * Holds UI state, observes cross-presentation media commands, and manages bookmarks.
  */
 class WebBrowserViewModel(
-    mediaController: BrowserMediaController,
+    private val mediaController: BrowserMediaController,
     private val bookmarkManager: BrowserBookmarkManager,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(WebBrowserUiState())
@@ -58,6 +59,7 @@ class WebBrowserViewModel(
                         url = formattedUrl,
                         errorMessage = null,
                         isBookmarked = checkIfBookmarked(formattedUrl, current.bookmarks),
+                        pageMedia = DetectedPageMedia(),
                     )
                 }
             }
@@ -74,6 +76,7 @@ class WebBrowserViewModel(
                         errorMessage = null,
                         isBookmarked = false,
                         isFullScreen = false,
+                        pageMedia = DetectedPageMedia(),
                     )
                 }
             }
@@ -89,8 +92,13 @@ class WebBrowserViewModel(
             is WebBrowserEvent.ToggleGeometry -> {
                 _uiState.update { it.copy(isCurvedGeometry = !it.isCurvedGeometry) }
             }
+            is WebBrowserEvent.OpenInMetaBrowser -> { /* Handled by WebBrowserScreen / VRActivity */ }
+            is WebBrowserEvent.OpenMediaInPlayer -> { /* Handled by WebBrowserScreen / VRActivity */ }
+            is WebBrowserEvent.SendMediaCommand -> {
+                mediaController.emitCommand(event.command)
+            }
             is WebBrowserEvent.CloseBrowser -> {
-                _uiState.update { it.copy(url = "about:blank") }
+                _uiState.update { it.copy(url = "about:blank", pageMedia = DetectedPageMedia()) }
             }
             is WebBrowserEvent.ClearError -> {
                 _uiState.update { it.copy(errorMessage = null) }
@@ -143,6 +151,10 @@ class WebBrowserViewModel(
                 errorMessage = errorMessage ?: if (isLoading == true) null else current.errorMessage,
             )
         }
+    }
+
+    fun updatePageMedia(media: DetectedPageMedia) {
+        _uiState.update { it.copy(pageMedia = media) }
     }
 
     private fun checkIfBookmarked(

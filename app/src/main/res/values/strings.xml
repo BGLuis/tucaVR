@@ -817,6 +817,17 @@
     <string name="webbrowser_error_malformed_url">This address isn’t valid.</string>
     <string name="webbrowser_error_generic">Something went wrong while loading this page.</string>
     <string name="webbrowser_error_label_url">Address</string>
+    <string name="webbrowser_btn_open_meta_browser">Open in Meta Browser</string>
+    <string name="webbrowser_btn_open_in_player">Open in Player</string>
+    <string name="webbrowser_media_play">Play video</string>
+    <string name="webbrowser_media_pause">Pause video</string>
+    <string name="webbrowser_media_rewind_10s">-10s</string>
+    <string name="webbrowser_media_forward_10s">+10s</string>
+    <string name="webbrowser_media_mute">Mute video</string>
+    <string name="webbrowser_media_unmute">Unmute video</string>
+    <string name="webbrowser_media_time_format">%1$s / %2$s</string>
+    <string name="webbrowser_status_media_protected">Protected or DRM video cannot be opened in the native player. Try Open in Meta Browser.</string>
+    <string name="webbrowser_status_open_meta_browser_failed">Could not open Meta Browser on this device.</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Home</string>

@@ -22,6 +22,12 @@ sealed interface WebBrowserEvent {
 
     data object ToggleGeometry : WebBrowserEvent
 
+    data object OpenInMetaBrowser : WebBrowserEvent
+
+    data object OpenMediaInPlayer : WebBrowserEvent
+
+    data class SendMediaCommand(val command: MediaCommand) : WebBrowserEvent
+
     data object CloseBrowser : WebBrowserEvent
 
     data object ClearError : WebBrowserEvent

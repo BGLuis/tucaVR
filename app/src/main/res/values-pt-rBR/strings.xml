@@ -805,6 +805,17 @@
     <string name="webbrowser_error_malformed_url">Este endereço não é válido.</string>
     <string name="webbrowser_error_generic">Algo deu errado ao carregar esta página.</string>
     <string name="webbrowser_error_label_url">Endereço</string>
+    <string name="webbrowser_btn_open_meta_browser">Abrir no Meta Browser</string>
+    <string name="webbrowser_btn_open_in_player">Abrir no Player</string>
+    <string name="webbrowser_media_play">Reproduzir vídeo</string>
+    <string name="webbrowser_media_pause">Pausar vídeo</string>
+    <string name="webbrowser_media_rewind_10s">-10s</string>
+    <string name="webbrowser_media_forward_10s">+10s</string>
+    <string name="webbrowser_media_mute">Silenciar vídeo</string>
+    <string name="webbrowser_media_unmute">Ativar som do vídeo</string>
+    <string name="webbrowser_media_time_format">%1$s / %2$s</string>
+    <string name="webbrowser_status_media_protected">Vídeo protegido ou com DRM não pode ser aberto no player nativo. Tente Abrir no Meta Browser.</string>
+    <string name="webbrowser_status_open_meta_browser_failed">Não foi possível abrir o Meta Browser neste dispositivo.</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Início</string>
