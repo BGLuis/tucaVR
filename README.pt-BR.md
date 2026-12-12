@@ -1,6 +1,8 @@
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/header/graph.svg?title=tucaVR&subtitle=Player+de+v%C3%ADdeo+2D%2F3D+imersivo+para+Meta+Quest+3&align=left&logo=https%3A%2F%2Fraw.githubusercontent.com%2FBGLuis%2FtucaVR%2Fmain%2Fdesign%2Flogo%2Fsimbolo.svg&mode=dark" /><img alt="tucaVR" src="https://shieldcn.dev/header/graph.svg?title=tucaVR&subtitle=Player+de+v%C3%ADdeo+2D%2F3D+imersivo+para+Meta+Quest+3&align=left&logo=https%3A%2F%2Fraw.githubusercontent.com%2FBGLuis%2FtucaVR%2Fmain%2Fdesign%2Flogo%2Fsimbolo.svg&mode=light" /></picture>
+  <img alt="tucaVR" src="design/logo/logo_final.svg" width="520" />
 </p>
+
+<p align="center">Player de vídeo 2D/3D imersivo para Meta Quest 3 — reproduza direto do seu NAS por SMB, NFS, FTP, SFTP, WebDAV, DLNA ou HTTP(S).</p>
 
 <p align="center"><a href="README.md">English</a> · <b>Português (BR)</b></p>
 
