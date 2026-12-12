@@ -41,7 +41,7 @@
     <string name="field_error_invalid_url">Invalid URL format</string>
 
     <!-- Home (VRPresentation.renderHome) -->
-    <string name="home_title">tucaVR</string>
+    <string name="home_title">Home</string>
     <string name="home_btn_local_files"> Local Files</string>
     <string name="home_btn_network"> Network</string>
     <string name="home_btn_continue_watching"> Continue Watching</string>
@@ -624,7 +624,7 @@
     <!-- Settings: About (Phase 1.0 T2.4 / Issue #71) -->
     <string name="settings_section_about">About</string>
     <string name="settings_about_description">Application version, open-source component licences, translator credits and privacy information.</string>
-    <string name="settings_about_version_format">%1$s %2$s (%3$d)</string>
+    <string name="settings_about_version_format">v%1$s (%2$d)</string>
     <string name="settings_about_app_tagline">2D, 3D and VR video player for Meta Quest 3. No telemetry or analytics.</string>
     <string name="settings_about_licenses_title">Open-source licences</string>
     <string name="settings_about_licenses_subtitle">Third-party components included in the app.</string>
