@@ -33,11 +33,11 @@ object FeatureFlags {
         // Correto para conteúdo 2D — visível na UI apenas quando head tracking estiver ativo.
         SPATIAL_SCREEN_LOCKED("spatial_screen_locked", defaultEnabled = false),
 
-        // Fase 0.3 Seção 2: Passthrough / Mixed Reality (XR_FB_passthrough, só
-        // caminho Vulkan — ver vr_player_app_vulkan.cpp: SetupPassthrough).
-        // Desligado por padrão: além de nunca validado em headset, o botão da
-        // UI só habilita quando nativeIsPassthroughSupported() confirma a
-        // extensão. Persistir aqui mantém o estado entre sessões.
+        // Phase 0.3 section 2: Passthrough / Mixed Reality (XR_FB_passthrough, Vulkan path only;
+        // see SetupPassthrough in vr_player_app_vulkan.cpp).
+        // Off by default although it ran clean on a Quest 3 (HARDWARE-VALIDATION-CHECKLIST.md Block 2):
+        // this is the user's saved passthrough state, so true would open every new install in mixed
+        // reality. The UI toggle only enables when nativeIsPassthroughSupported() confirms the extension.
         PASSTHROUGH("passthrough", defaultEnabled = false),
 
         // Fase 0.2 T9: Carregamento automático de legendas (.srt / .vtt)
@@ -52,7 +52,9 @@ object FeatureFlags {
         // Pausar ao sair: pausa a reprodução ao sair pro menu do sistema ou passthrough
         PAUSE_ON_EXIT("pause_on_exit", defaultEnabled = true),
 
-        // Chroma Key: recorte de fundo (verde/azul) para vídeos 3D/2D em Passthrough
+        // Chroma key: keys out a green or blue background of 2D/3D videos in passthrough.
+        // Off by default: true would key every video, and a real clip showed a thin green fringe
+        // (HARDWARE-VALIDATION-CHECKLIST.md Block 2).
         CHROMA_KEY("chroma_key", defaultEnabled = false),
 
         // Ambient mode: light halo behind the screen from the frame colour (Vulkan only, see vr_player_input_vulkan.h).

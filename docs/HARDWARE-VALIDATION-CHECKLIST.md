@@ -44,6 +44,22 @@ Results below marked *headless* come from adb automation with the headset on a t
 - The Quest sleeps after about 10 minutes without a wearer, even with `prox_close` sent every 45 s, which caps headless sessions.
 - Vulkan validation layers were not enabled in this session.
 
+
+## Headless session notes (2026-12-12)
+
+Same method as the 2026-11-01 session, firmware `53145330037100520`, with three additions. Compositor screenshots (`adb shell am startservice -n com.oculus.metacam/.capture.CaptureService -a TAKE_SCREENSHOT`, saved to `/sdcard/Oculus/Screenshots`) show the composited output, passthrough and direct layers included. Compositor recordings (`-a START_INTERNAL_CAPTURE_TO_DISK` / `STOP_INTERNAL_CAPTURE_TO_DISK`, 1920×1080 at about 30 fps with the app's stereo audio, saved to `/sdcard/Oculus/VideoShots`) allowed frame timing and binaural audio measurements. `screen_off_timeout` was raised to 2 h for the 35-minute run and restored afterwards.
+
+The room was dark, so tracking ran in 3DoF the whole time (`Mode=...,3DoF` in the tracking log); positional results are out of reach. The app's `main` log buffer is 256 KiB, so long runs were also logged by a continuous `adb logcat` on the host.
+
+The results come from four debug APKs, none of them a commit of this branch:
+
+- **Build A:** `09d5335` plus two debug-only changes later committed with #43: the adb camera offset also turns the audio listener, and the audio decoder logs its channel layout. No rendering change.
+- **Build B:** build A plus an intermediate cube-shader edit that turned out wrong; its projection captures are not used.
+- **Build C:** build A plus the final cube-shader fix (#46), the AmbiX fix (#43) and the second screen (#48–#50): the branch's code before review fixes.
+- **Build D:** build C without the AmbiX fix, with `-PenableVulkanValidation=true`.
+
+Each block's follow-up names the builds it used.
+
 ---
 
 ## Block 1: Foveated Rendering (`XR_FB_foveation`) — Sub-issue #41
@@ -124,8 +140,19 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 - **Passthrough:** *headless, session starts and holds 90 FPS (`smoothed_fps` minimum 89.7), no crash.*
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 - **Decided Flag Defaults:**
-  - `PASSTHROUGH`: [ ] `true` | [ ] `false`
-  - `CHROMA_KEY`:  [ ] `true` | [ ] `false`
+  - `PASSTHROUGH`: [ ] `true` | [x] `false`. The flag is the user's saved passthrough state (`VRActivity.kt` passes it to `nativeSetPassthroughEnabled` at startup), not a feature gate: `true` would open every new install in mixed reality. The feature works (see below) and stays one toggle away, shown only when `nativeIsPassthroughSupported()` confirms the extension.
+  - `CHROMA_KEY`:  [ ] `true` | [x] `false`. Same reason: `true` would key green out of every video, and the real-clip run below shows a thin fringe.
+
+#### Follow-up (2026-12-12, headless)
+
+*Builds A (passthrough, chroma key) and B (drift) of the 2026-12-12 session notes, the same headset on a table in a dark room. Compositor screenshots (`com.oculus.metacam` `TAKE_SCREENSHOT`, 1440×1440 per capture) include the passthrough feed, so the composite was checked this time, not only the app swapchain.*
+
+- **Passthrough with 4K playback (n = 3, free clocks):** compositor 90–91 FPS (lowest 1 s sample 89), `App` 2.12–2.16 ms, no freeze, no stall, no fatal log.
+- **Anchoring drift (5 min, 4K soak clip, screen drawn in the eye buffer, one capture per minute):** the screen moved at most 0.7 px in either eye between captures (phase correlation, 1680×1760 eye buffers), about 0.04° at roughly 0.06° per pixel. **Not verified as anchoring:** the tracking log reported `Mode=...,3DoF` with "no 6dof tracking" during the whole run, because the room was dark. The number shows a stable orientation only; positional drift against the room needs light and a wearer.
+- **Chroma key on real footage:** the official DeoVR green-screen sample (VR180 SBS, 6144×3072 HEVC, 59.94 fps), mode 9, default similarity 0.35 and smoothness 0.10: 90 FPS, `App` 5.51 ms, no stall. The subject is keyed cleanly over the passthrough feed, but a thin dark-green outline follows the hair, arm and hand. In the 3 px band outside the subject, 1.9–3.8% of the pixels are green-tinted (green above both red and blue by more than 8 of 255) on 5 of 6 captures and 8.7% on the sixth, against 0.0–0.2% inside the subject. Whether a wearer sees it at the headset's angular resolution was not checked.
+- **Chroma key on the synthetic clips:** green and blue backdrops keyed out over the passthrough feed, 90 FPS.
+- **Packed alpha:** still not verified. No real packed-alpha clip was found to download; the official DeoVR packer is a Windows executable and was not run.
+- **Status:** passthrough runs; chroma key FAILED "zero visible fringe" on the real clip; anchoring and packed alpha not verified.
 
 ---
 
