@@ -178,6 +178,7 @@ class VRActivity : NativeActivity() {
         if (BuildConfig.GRAPHICS_API != "VULKAN" || !nativeOpenSecondScreen(path)) return false
         secondScreenOpen = true
         applySecondScreenTransform()
+        controlsPresentation?.updateSecondScreenButton()
         return true
     }
 
@@ -185,6 +186,54 @@ class VRActivity : NativeActivity() {
         if (!secondScreenOpen) return
         nativeCloseSecondScreen()
         secondScreenOpen = false
+        controlsPresentation?.updateSecondScreenButton()
+    }
+
+    // Set by the controls bar's second-screen button (#50): the next video the user picks in the file
+    // browser opens on the second screen instead of replacing the main one.
+    var secondScreenPickPending = false
+        private set
+
+    fun onSecondScreenButtonClicked() {
+        when {
+            secondScreenOpen -> closeSecondScreen()
+            secondScreenPickPending -> secondScreenPickPending = false
+            else -> {
+                secondScreenPickPending = true
+                showSecondScreenToast(R.string.player_second_screen_pick_hint)
+                nativeRequestUiPanelVisible()
+            }
+        }
+        controlsPresentation?.updateSecondScreenButton()
+    }
+
+    /**
+     * Takes [source] for a pending second-screen pick. True means the caller must not play it on the main
+     * screen. Playlist advances and in-app browser media always belong to the main screen.
+     */
+    fun consumeSecondScreenPick(source: PlaybackSource): Boolean {
+        if (!secondScreenPickPending || queueDrivenStart || browserDrivenStart) return false
+        secondScreenPickPending = false
+        val path =
+            when (source) {
+                is PlaybackSource.LocalFile -> source.path
+                is PlaybackSource.Http -> source.url
+                is PlaybackSource.Dlna -> source.url
+                // Network shares take their credentials through their own JNI entry points, which have no
+                // second-player variant.
+                else -> null
+            }
+        when {
+            path == null -> showSecondScreenToast(R.string.player_second_screen_unsupported_source)
+            !openSecondScreen(path) -> showSecondScreenToast(R.string.player_second_screen_failed)
+        }
+        requestUiPanelHidden()
+        controlsPresentation?.updateSecondScreenButton()
+        return true
+    }
+
+    fun showSecondScreenToast(messageRes: Int) {
+        Toast.makeText(this, localizedContext().getString(messageRes), Toast.LENGTH_LONG).show()
     }
 
     // A width of 0 asks native for the default placement beside the main screen.
@@ -1134,6 +1183,27 @@ class VRActivity : NativeActivity() {
             }
         }
 
+        @JvmStatic
+        fun onNativeSecondScreenUnavailable(
+            activity: VRActivity,
+            reason: Int,
+        ) {
+            activity.runOnUiThread {
+                if (!activity.secondScreenOpen) return@runOnUiThread
+                activity.closeSecondScreen()
+                activity.showSecondScreenToast(
+                    if (reason == SECOND_SCREEN_LOAD_FAILED) {
+                        R.string.player_second_screen_failed
+                    } else {
+                        R.string.player_second_screen_format_mismatch
+                    },
+                )
+            }
+        }
+
+        // Reason values of onNativeSecondScreenUnavailable (SecondScreenUnavailableReason in native code).
+        private const val SECOND_SCREEN_LOAD_FAILED = 1
+
         private const val PICK_VIDEO_REQUEST_CODE = 1001
         private const val PICK_ENVIRONMENT_REQUEST_CODE = 1002
         private const val PICK_LUT_REQUEST_CODE = 1003
@@ -1880,6 +1950,7 @@ class VRActivity : NativeActivity() {
     ) {
         val resolvedSize = if (sizeBytes > 0L) sizeBytes else runCatching { File(filePath).length() }.getOrDefault(0L)
         val source = PlaybackSource.LocalFile(filePath, resolvedSize)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = File(filePath).name)
@@ -1896,6 +1967,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Http(url)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = url)
@@ -1915,6 +1987,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Smb(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1942,6 +2015,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Ftp(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1960,6 +2034,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Sftp(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1986,6 +2061,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Nfs(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -2004,6 +2080,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Dlna(server, title, url, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = title)
@@ -2021,6 +2098,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Webdav(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -2091,6 +2169,10 @@ class VRActivity : NativeActivity() {
             debugEventLogWriter.close()
             lastMediaProgressCurrent = 0f
             lastMediaProgressTotal = 0f
+            secondScreenPickPending = false
+            closeSecondScreen()
+            // closeSecondScreen skips the refresh when only a pick was pending.
+            controlsPresentation?.updateSecondScreenButton()
             nativeStopVideo()
             controlsPresentation?.resetPlaybackState()
             val shouldReturnToBrowser = returnToBrowserOnPlaybackExit

@@ -83,6 +83,12 @@ static PLAYER_HANDLES: Lazy<Mutex<PlayerHandles>> = Lazy::new(|| Mutex::new(Play
 // tear down a source that was started after it.
 static SECONDARY_COMMAND_SEQ: [AtomicU64; MAX_PLAYERS] = [const { AtomicU64::new(0) }; MAX_PLAYERS];
 
+// Command sequence (SECONDARY_COMMAND_SEQ) of the last start that failed to load on a secondary
+// slot, 0 for none. No frame will ever arrive for it, so the render thread polls this to close
+// the second screen instead of leaving an empty quad open (see UpdateSecondScreenFrame). Any
+// later command makes it stale, so a failure can never be reported for a newer source.
+static SECONDARY_FAILED_SEQ: [AtomicU64; MAX_PLAYERS] = [const { AtomicU64::new(0) }; MAX_PLAYERS];
+
 /// Controller of a secondary (non-primary) handle, or `None` for handle 0 and out-of-range
 /// handles. Callers route handle 0 to the original handle-less functions instead.
 fn secondary_controller(handle: u32) -> Option<(usize, &'static Mutex<PlaybackController>)> {
@@ -2722,6 +2728,16 @@ pub extern "C" fn playback_handle_free(handle: u32) -> u32 {
     freed as u32
 }
 
+/// 1 when the latest source started on a secondary handle failed to load; 0 while it loads or
+/// plays, and for handle 0, whose errors only reach the error ring.
+#[no_mangle]
+pub extern "C" fn playback_handle_load_failed(handle: u32) -> u32 {
+    secondary_controller(handle).is_some_and(|(index, _)| {
+        let failed = SECONDARY_FAILED_SEQ[index].load(Ordering::SeqCst);
+        failed != 0 && failed == SECONDARY_COMMAND_SEQ[index].load(Ordering::SeqCst)
+    }) as u32
+}
+
 /// Debug (docs/DEBUGGING.md): playback sessions alive across every handle, each holding a
 /// video MediaCodec. Lock-free.
 #[no_mangle]
@@ -2784,6 +2800,7 @@ pub extern "C" fn start_video_playback_handle(
                 log(6, &format!("Error loading video on handle {handle}: {e:?}"));
             }
             set_last_playback_error(format!("{e:?}"));
+            SECONDARY_FAILED_SEQ[index].store(seq, Ordering::SeqCst);
         }
     });
 }

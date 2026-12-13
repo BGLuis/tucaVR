@@ -118,6 +118,28 @@ inline void NotifySecondScreenTransformChanged(AppState& state) {
     }
 }
 
+// Values of VRActivity.onNativeSecondScreenUnavailable's reason argument.
+enum class SecondScreenUnavailableReason : int { FormatMismatch = 0, LoadFailed = 1 };
+
+// Tells Kotlin the second screen cannot show its source (see UpdateSecondScreenFrame), so it closes the screen,
+// releasing the decoder, and says why instead of leaving an empty quad behind an engaged button.
+inline void NotifySecondScreenUnavailable(AppState& state, SecondScreenUnavailableReason reason) {
+    if (!state.app || !state.app->activity || !state.app->activity->vm) return;
+    JNIEnv* env = nullptr;
+    state.app->activity->vm->AttachCurrentThread(&env, nullptr);
+    if (!env) return;
+
+    jclass vrActivityClass = env->GetObjectClass(state.app->activity->clazz);
+    if (vrActivityClass) {
+        jmethodID method =
+            env->GetStaticMethodID(vrActivityClass, "onNativeSecondScreenUnavailable", "(Lcom/tucavr/VRActivity;I)V");
+        if (method) {
+            env->CallStaticVoidMethod(vrActivityClass, method, state.app->activity->clazz, static_cast<jint>(reason));
+        }
+        env->DeleteLocalRef(vrActivityClass);
+    }
+}
+
 inline void NotifyScreenTransformChangedFor(AppState& state, int screenIndex) {
     if (screenIndex == vrplayer::kSecondScreenIndex) {
         NotifySecondScreenTransformChanged(state);

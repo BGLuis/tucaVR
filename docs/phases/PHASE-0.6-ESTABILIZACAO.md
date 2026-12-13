@@ -163,7 +163,7 @@ Partially addresses **RF-2D-009** (priority 🟢 Low). `PHASE-0.5-PREMIUM.md` §
   std::vector<VirtualScreen> m_screens;
   ```
 
-- [ ] **T4.3** — Minimal UI to add/remove second screen (reuse existing modal pattern from `ScreenFormatModal.kt`/`EnvironmentSelectorModal.kt`, without a dedicated new tab).
+- [ ] **T4.3** — Minimal UI to add/remove second screen (reuse existing modal pattern from `ScreenFormatModal.kt`/`EnvironmentSelectorModal.kt`, without a dedicated new tab). Done in #50 as a button in the playback controls. Not run on a headset: the controls panel is a private virtual display that hides until a controller moves, so the button could not be pressed without a wearer; the native path it calls was checked through the debug broadcasts (T4.2).
 
 - [x] **T4.4** — Explicitly document in `PHASE-0.5-PREMIUM.md` §1 that full scope (auto layout, ghost configurator, `MAX_SCREENS = 3`) is deferred — not left implicit (recorded in #40).
 

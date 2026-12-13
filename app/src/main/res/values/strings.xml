@@ -477,6 +477,12 @@
     <string name="player_btn_next">Next</string>
     <string name="player_btn_speed">Speed</string>
     <string name="player_btn_volume">Volume</string>
+    <string name="player_btn_second_screen_open">Add second screen</string>
+    <string name="player_btn_second_screen_close">Close second screen</string>
+    <string name="player_second_screen_pick_hint">Pick a video for the second screen. It plays without sound.</string>
+    <string name="player_second_screen_unsupported_source">The second screen plays local files and HTTP or DLNA links only.</string>
+    <string name="player_second_screen_failed">Could not open the second screen.</string>
+    <string name="player_second_screen_format_mismatch">This video cannot play on the second screen next to the current one: their formats differ.</string>
     <string name="player_menu_screen_title">Screen</string>
     <string name="player_menu_screen_size">SIZE</string>
     <string name="player_menu_screen_size_small">Small</string>

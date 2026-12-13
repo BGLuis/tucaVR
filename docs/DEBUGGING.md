@@ -111,7 +111,7 @@ APK, so it is not an attack surface in that case.
 
 ### Second video screen via ADB (debuggable builds)
 
-The second screen (#49) plays a second file, muted, on the bridge's second player handle, beside the main screen. The Vulkan build only. It is drawn only while the main video is flat: sphere modes and photos hide it. It shares the main video's YCbCr conversion, so a file whose decoder output differs from the main one (bit depth, YCbCr model or range) cannot be shown. These broadcasts drive it without the headset UI:
+The second screen (#49) plays a second file, muted, on the bridge's second player handle, beside the main screen. The Vulkan build only. It is drawn only while the main video is flat: sphere modes and photos hide it. It shares the main video's YCbCr conversion, so a file whose decoder output differs from the main one (bit depth, YCbCr model or range) cannot be shown: the app then closes the second screen and says so in a toast, as it does when the file fails to load. These broadcasts drive it without the headset UI:
 
 ```bash
 # Open (or replace the source of) the second screen: a local path or an http(s) URL

@@ -223,6 +223,7 @@ extern "C" {
     extern AHardwareBuffer* get_current_video_frame_with_crop_handle(uint32_t handle, uint64_t* crop);
     extern uint64_t get_video_sample_aspect_ratio_handle(uint32_t handle);
     extern uint32_t get_video_is_hdr_handle(uint32_t handle);
+    extern uint32_t playback_handle_load_failed(uint32_t handle);
     extern uint32_t get_live_playback_session_count();
     extern void get_video_progress(float* current, float* total);
     extern uint32_t get_3d_mode();
@@ -847,7 +848,7 @@ struct SecondScreenState {
     // HDR transfer code of the second source, for video.frag's tone mapping (0 = SDR).
     int isHdr = 0;
     uint32_t generation = 0;
-    bool importFailureLogged = false;
+    bool unavailableNotified = false;
     // Model-view-projection of the eye being recorded; RenderFrame sets it before each eye's Record* call.
     Mat4 mvp = Mat4Identity();
     // Debug log state (docs/DEBUGGING.md): last values printed by LogMultiScreenState.
@@ -9437,7 +9438,7 @@ void ReleaseSecondScreenFrames(AppState& state) {
     second.isHdr = 0;
     // The quad follows contentAspect: a new source with the old source's aspect would otherwise keep the old shape.
     second.screen.scale = vrplayer::ComputeUserBoundFit(second.contentAspect, second.screen.boundWidth);
-    second.importFailureLogged = false;
+    second.unavailableNotified = false;
 }
 
 static void RebuildYcbcrPipelines(AppState& state, const vrplayer::YcbcrFormatKey& key) {
@@ -10450,6 +10451,12 @@ void UpdateSecondScreenFrame(AppState& state) {
     if (!second.screen.IsOpen()) {
         return;
     }
+    if (!second.unavailableNotified && playback_handle_load_failed(second.screen.handle) != 0) {
+        second.unavailableNotified = true;
+        LOGE("Second screen: source failed to load — asking the app to close it");
+        NotifySecondScreenUnavailable(state, SecondScreenUnavailableReason::LoadFailed);
+        return;
+    }
 
     uint64_t packedCrop = 0;
     AHardwareBuffer* buffer = get_current_video_frame_with_crop_handle(second.screen.handle, &packedCrop);
@@ -10462,10 +10469,11 @@ void UpdateSecondScreenFrame(AppState& state) {
     VideoFrame* frame =
         GetOrImportVideoFrame(state, buffer, second.imageCache, second.frameCacheClock, !state.hasYcbcrKey);
     if (frame == nullptr) {
-        if (!second.importFailureLogged) {
-            second.importFailureLogged = true;
+        if (!second.unavailableNotified) {
+            second.unavailableNotified = true;
             LOGE("Second screen: frame not imported (decoder output format differs from the main video's, or the "
-                 "import failed) — the screen keeps its last frame");
+                 "import failed) — asking the app to close it");
+            NotifySecondScreenUnavailable(state, SecondScreenUnavailableReason::FormatMismatch);
         }
         return;
     }
