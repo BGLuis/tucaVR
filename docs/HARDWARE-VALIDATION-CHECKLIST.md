@@ -352,10 +352,10 @@ Validates stereoscopic spherical projections, HDR tonemapping, Meta Quest Super 
 Executes the measurement protocol for 4× MSAA on geometry pipelines (`vr_player_app_vulkan.cpp`) to satisfy Phase 0.6 Tasks **T3.1–T3.3**.
 
 ### Session Metadata
-- **Date:** 
-- **Build Commit:** 
-- **Quest Firmware:** 
-- **Tester / Device Serial:** 
+- **Date:** 2026-12-12 (headless, nobody wearing the headset)
+- **Build Commit:** builds A (timings, captures) and D (validation layers) of the 2026-12-12 session notes (debug APKs; A is `09d5335` with debug-only audio changes, D also carries the #46 and #48–#50 rendering changes)
+- **Quest Firmware:** `53145330037100520`
+- **Tester / Device Serial:** Claude Code over adb / `2G97C5ZH9201LH`
 
 ### Debug Switch & Setup
 - **Validation Layers (Check VUID-06853):**
@@ -387,13 +387,17 @@ Executes the measurement protocol for 4× MSAA on geometry pipelines (`vr_player
    - If cost exceeds budget: record exact measured timings in `docs/VULKAN-MIGRATION-PLAN.md` with rationale.
 
 ### Results & Metrics
-- **Cinema Baseline (1×):** Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Cinema Test (4×):**     Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Space Baseline (1×):**  Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Space Test (4×):**      Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Vulkan Validation (VUID-06853):** [ ] Clean (0 errors) | [ ] Layer violation
-- **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
-- **Formal Decision:** [ ] Enable 4× MSAA (T3.2) | [ ] Descope & Document in VULKAN-MIGRATION-PLAN.md (T3.3)
+*Headless, pinned clocks (`gpuLevel`/`cpuLevel` 4), n = 5 launches per configuration in rotated order, the 4K soak clip for playback. `debug.tucavr.msaa` switched the sample count; `CreateRenderPass` logged `msaa=1x (prop='1')` and `msaa=4x (prop='4')` for each launch. "GPU" is the median `smoothed_gpu_time_ms` from the CSV, which only exists with a playback session; idle rows use the compositor `App` time. FPS is the compositor `FPS=` median.*
+
+- **Cinema Baseline (1×):** Median GPU: 2.50 ms (`App` 3.33 ms; idle `App` 3.29 ms) | Draw calls: 26 | FPS: 90
+- **Cinema Test (4×):**     Median GPU: 3.68 ms (`App` 4.49 ms; idle `App` 4.58 ms) | Draw calls: 26 | FPS: 90
+- **Space Baseline (1×):**  Median GPU: 1.35 ms (`App` 2.25 ms; idle `App` 1.46 ms) | Draw calls: 18 | FPS: 90
+- **Space Test (4×):**      Median GPU: 2.08 ms (`App` 2.96 ms; idle `App` 2.23 ms) | Draw calls: 18 | FPS: 90
+- **Cost:** +0.7 to +1.3 ms per frame. The 1× and 4× ranges do not overlap in any scene, so the difference is real; with n = 5 the size is indicative. The worst case, 4.6 ms, is under half of the 9.4 ms budget at 90 Hz (11.8 ms at 72 Hz). The lowest 1 s sample of 81 FPS shows up with 1× as well, so it is not MSAA.
+- **Edge quality:** captures at the same pose show smoother rail and frame diagonals at 4×. A gradient-energy measure on the edge crops drops from 8.36 to 7.15 (Space) and from 8.78 to 8.39 (Cinema).
+- **Vulkan Validation (VUID-06853):** [x] Clean (0 errors) | [ ] Layer violation. *Build with `-PenableVulkanValidation=true`, Cinema and Space at 4×, Cinema at 1×. The layer loaded (`VK_LAYER_KHRONOS_validation encontrada, habilitando`) and reported no `multisampledRenderToSingleSampled` error. It reports other errors in both 1× and 4×, so they do not come from MSAA: `vkCreateFramebuffer` attachments not created with `VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT` in the fragment density map render pass (attachments 0–1 at 1×, 0–2 at 4×), `vkGetQueryPoolResults` on queries never reset, `vkCreateSamplerYcbcrConversion` with `VK_FORMAT_UNDEFINED`, a missing instance extension dependency, and an unused vertex attribute.*
+- **Status:** [x] PASSED | [ ] FAILED (Issue: #_____)
+- **Formal Decision:** [x] Enable 4× MSAA (T3.2), kept as the default since PR #239 | [ ] Descope & Document in VULKAN-MIGRATION-PLAN.md (T3.3)
 
 ---
 

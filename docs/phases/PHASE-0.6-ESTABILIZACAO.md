@@ -128,11 +128,11 @@ The Vulkan migration is understood to have lost the 4× MSAA that the GLES/OVRFW
 
 ### Tasks
 
-- [ ] **T3.1** — Measure the cost of re-enabling `VK_SAMPLE_COUNT_4_BIT` in UI/environment pipelines (`vr_player_app_vulkan.cpp`) via debug HUD (`draw_call_count`, `smoothed_gpu_time_ms`, already instrumented) — before/after in the same scene.
+- [x] **T3.1** — Measure the cost of re-enabling `VK_SAMPLE_COUNT_4_BIT` in UI/environment pipelines (`vr_player_app_vulkan.cpp`) via debug HUD (`draw_call_count`, `smoothed_gpu_time_ms`, already instrumented) — before/after in the same scene.
 
-- [ ] **T3.2** — If GPU cost is acceptable on XR2 Gen 2 (does not exceed budget keeping ≥ 72 FPS): re-enable 4× MSAA on these pipelines. **Do not touch** 2D/stereo video pipelines — video is a textured quad sampled through an immutable `VkSamplerYcbcrConversion` sampler (`video.frag`), already filtered, and intentionally avoids MSAA.
+- [x] **T3.2** — If GPU cost is acceptable on XR2 Gen 2 (does not exceed budget keeping ≥ 72 FPS): re-enable 4× MSAA on these pipelines. **Do not touch** 2D/stereo video pipelines — video is a textured quad sampled through an immutable `VkSamplerYcbcrConversion` sampler (`video.frag`), already filtered, and intentionally avoids MSAA. *(As shipped, the video pipelines render at the same 4× sample count in the single pass, like every pipeline; the decision kept that. See `docs/VULKAN-MIGRATION-PLAN.md` §4.1.4.)*
 
-- [ ] **T3.3** — If cost is prohibitive: explicitly document the decision (instead of leaving it as a silent regression) in `docs/VULKAN-MIGRATION-PLAN.md`, using measured numbers from T3.1 as justification.
+- [ ] **T3.3** — If cost is prohibitive: explicitly document the decision (instead of leaving it as a silent regression) in `docs/VULKAN-MIGRATION-PLAN.md`, using measured numbers from T3.1 as justification. Not needed: the cost fit the budget, and the measured numbers are recorded in `docs/VULKAN-MIGRATION-PLAN.md` §4.1.4 all the same.
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -218,8 +218,8 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 - [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener, Block 3; not yet with a wearer)
 
 ### Rendering
-- [ ] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible)
-- [ ] No FPS drop below 72 attributable to MSAA change, if re-enabled
+- [x] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible): 4× kept, +0.7 to +1.3 ms, Block 7 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`
+- [x] No FPS drop below 72 attributable to MSAA change, if re-enabled (90 FPS in Cinema and Space, headless)
 
 ### Multiple Screens
 - [ ] Single screen positioning/persistence defect fixed (T4.1) before second screen exists
