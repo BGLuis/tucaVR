@@ -185,6 +185,23 @@ Validates spatial soundfield stability and binaural rendering over extended sess
 - **Drift after 30 min:** not run (needs a wearer)
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 
+#### Follow-up (2026-12-12, headless)
+
+*Build B (the 35-minute run and the turns before the fix) and build C (the turns after it) of the 2026-12-12 session notes, Void, `SPATIAL_AUDIO` and `SPATIAL_HEAD_TRACKING` on, screen-locked off. Clip: a 500 Hz sine encoded as AmbiX FOA (ACN/SN3D, `SPATIAL-AUDIO-MODE=ambiX`) at azimuth 45° left, 35 min, 1920×960 picture. With nobody wearing the headset, `SET_CAMERA_OFFSET` turned the view and, in debug builds of this branch, the spatial-audio listener with it; the binaural output was recorded by the compositor (`com.oculus.metacam` `START_INTERNAL_CAPTURE_TO_DISK`, AAC stereo) and read as the 500 Hz level difference between the ears (ILD, left minus right).*
+
+- **Detection:** the log now reads `AudioDecoder: 4 channels, layout AmbisonicsFoa(Acn, Sn3d)` for this file.
+- **Soundfield direction: a left/right mirror, fixed on this branch.** Before the fix the source sat on the right: ILD −5.3 dB at yaw 0, centred (−0.8 dB) after a 45° turn to the right, and loudest on the left (+4.2 dB) after a 90° turn to the right. The decoder read AmbiX Y as "right" (`rust/media-logic/src/spatial_audio/ambisonics.rs`), while AmbiX puts a positive Y on the left (azimuth grows counter-clockwise; [Google spatial-media RFC](https://github.com/google/spatial-media/blob/master/docs/spatial-audio-rfc.md)). After the fix, 5 s per step:
+
+  | Listener turn | yaw 0 | left 10° | right 10° | left 45° | left 90° | right 45° | right 90° | up 45° | down 45° |
+  |---|---|---|---|---|---|---|---|---|---|
+  | ILD (dB) | +5.5 | +4.8 | +6.0 | +1.0 | −4.0 | +6.5 | +4.0 | +5.6 | +5.5 |
+
+  The source is on the left, near the centre when the listener faces it (left 45°), on the right after turning past it, and pitch leaves it in place, as expected for a source on the horizon. Roll was not driven: the debug offset has only yaw and pitch.
+- **Long-term drift (35 min 20 s, one session):** the ILD at yaw 0 read −5.29 dB at 0, 10, 20, 30 and 34 min (pre-fix build), with no change at two decimals. A 10° turn moves it 0.5 to 0.8 dB, so the drift stayed under about 0.2°. The headset sat still in 3DoF tracking, so this covers the audio pipeline, not head-tracker drift.
+- **Underruns and sync:** `audio_underrun_count` stayed at 768, all of them in the first seconds, for the whole 35 min; A/V drift at most 1.6 ms; 90–120 FPS; thermal level 0. After the file ends the counter climbs by one per missing sample (`rust/audio/src/output.rs:42-47`), so readings past the end of the clip are not underruns.
+- **Rapid turns:** 60 jumps of 120° every 0.1 s, far harsher than a head because each jump is instantaneous. The energy above 4 kHz rose from −73 dB to at most −37 dB relative to the tone. The decoder smooths orientation once per block (`ambisonics.rs:93-95`), so a jump becomes a gain step at a block edge. Whether that is audible as a click or zipper was not checked by a listener.
+- **Status:** detection, direction (after the fix), drift and underruns PASSED headless; rapid-turn artifacts and comfort not verified by a wearer.
+
 ---
 
 ## Block 4: Ambient Mode (Reactive Lighting Halo) — Sub-issue #44

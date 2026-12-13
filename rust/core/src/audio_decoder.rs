@@ -151,6 +151,11 @@ impl AudioDecoder {
             hint.ordering,
             hint.normalization,
         );
+        crate::log_info!(
+            "AudioDecoder: {} channels, layout {:?}",
+            channels,
+            channel_layout
+        );
 
         let resampler_layout = match channels {
             6 => ffmpeg::util::channel_layout::ChannelLayout::_5POINT1,

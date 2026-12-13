@@ -122,21 +122,22 @@ impl AmbisonicsDecoder {
             let z_raw = ch_z.get(i).copied().unwrap_or(0.0);
             let x_raw = ch_x.get(i).copied().unwrap_or(0.0);
 
-            // Vetor direcional tridimensional no sistema de coordenadas do vídeo:
-            // X_ambi = Front (-Z no OpenXR), Y_ambi = Right (+X no OpenXR), Z_ambi = Up (+Y no OpenXR)
-            let raw_dir = Vec3::new(y_raw, z_raw, -x_raw);
+            // Direction vector in the video's coordinate system:
+            // X_ambi = Front (-Z in OpenXR), Y_ambi = Left (-X in OpenXR), Z_ambi = Up (+Y in OpenXR).
+            // AmbiX puts a positive Y on the left: its azimuth grows counter-clockwise.
+            let raw_dir = Vec3::new(-y_raw, z_raw, -x_raw);
             let rot_dir = inv_orientation.rotate_vec3(raw_dir);
 
-            let rot_y = rot_dir.x;
+            let rot_y = -rot_dir.x;
             let rot_z = rot_dir.y;
             let rot_x = -rot_dir.z;
 
-            // Decodificação para cada uma das 8 caixas virtuais
+            // Decode into each of the 8 virtual speakers
             for (sp_idx, sp_dir) in self.speaker_directions.iter().enumerate() {
-                // Direção da caixa virtual em coordenadas esféricas Ambisonics
-                let sp_ambi_x = -sp_dir.z; // Frente
-                let sp_ambi_y = sp_dir.x; // Direita
-                let sp_ambi_z = sp_dir.y; // Cima
+                // Virtual speaker direction in Ambisonics coordinates
+                let sp_ambi_x = -sp_dir.z; // Front
+                let sp_ambi_y = -sp_dir.x; // Left
+                let sp_ambi_z = sp_dir.y; // Up
 
                 let gain = w + sqrt3 * (rot_x * sp_ambi_x + rot_y * sp_ambi_y + rot_z * sp_ambi_z);
                 speaker_buffers[sp_idx][i] = gain * inv_8;
@@ -195,6 +196,30 @@ impl AmbisonicsDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frontal source cannot tell a mirrored decode apart; a lateral one can. In AmbiX a positive Y
+    /// is a source on the listener's left (Google spatial-media RFC: azimuth in (0, pi/2) is forward-left).
+    #[test]
+    fn ambix_positive_y_source_is_heard_on_the_left() {
+        let mut decoder = AmbisonicsDecoder::new_foa(ChannelOrdering::Acn, Normalization::Sn3d);
+        let block_len = 128;
+        let ch_w = vec![1.0f32; block_len];
+        let ch_y = vec![1.0f32; block_len];
+        let ch_z = vec![0.0f32; block_len];
+        let ch_x = vec![0.0f32; block_len];
+        let channels = [&ch_w[..], &ch_y[..], &ch_z[..], &ch_x[..]];
+        let mut out_l = vec![0.0f32; block_len];
+        let mut out_r = vec![0.0f32; block_len];
+
+        decoder.process_block(&channels, Quat::IDENTITY, &mut out_l, &mut out_r);
+
+        let energy_l = out_l.iter().map(|&x| x * x).sum::<f32>();
+        let energy_r = out_r.iter().map(|&x| x * x).sum::<f32>();
+        assert!(
+            energy_l > energy_r * 1.5,
+            "a +Y (left) source should be louder on the left: L={energy_l}, R={energy_r}"
+        );
+    }
 
     #[test]
     fn test_ambisonics_rotation_field() {

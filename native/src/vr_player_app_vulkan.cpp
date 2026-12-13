@@ -10807,13 +10807,21 @@ void RenderFrame(AppState& state) {
         UpdateBrowserPose(state);
         UpdateInteraction(state, frameState.predictedDisplayTime, headCenter, views[0].pose.orientation);
 
-        // Atualiza a orientação da cabeça para o pipeline de áudio espacial (Rust)
-        set_head_pose_orientation(
-            views[0].pose.orientation.x,
-            views[0].pose.orientation.y,
-            views[0].pose.orientation.z,
-            views[0].pose.orientation.w
-        );
+        // Head orientation for the spatial audio pipeline (Rust)
+        {
+            // The adb camera offset (debug builds only) turns the listener with the view, so
+            // Ambisonics head tracking can be checked from a recording without a wearer.
+            XrQuaternionf listener = views[0].pose.orientation;
+            const float dbgYaw = g_debugCameraYaw.load();
+            const float dbgPitch = g_debugCameraPitch.load();
+            if (dbgYaw != 0.0f || dbgPitch != 0.0f) {
+                XrPosef headRotation{views[0].pose.orientation, {0.0f, 0.0f, 0.0f}};
+                listener = QuatFromMat4(Mat4Multiply(
+                    Mat4FromXrPose(headRotation),
+                    Mat4Multiply(Mat4RotationY(dbgYaw), Mat4RotationX(dbgPitch))));
+            }
+            set_head_pose_orientation(listener.x, listener.y, listener.z, listener.w);
+        }
 
         // Estagio 5: leitura do ScreenMode a cada frame (mesmo que o GLES:
         // vr_player_app.cpp:993 "m_screenMode = static_cast<ScreenMode>(get_3d_mode())")

@@ -105,7 +105,7 @@ Validation Campaign Flow:
 
 - [ ] **T2.3** — Upon successful validation of each feature, update `FeatureFlags.kt`: set `defaultEnabled = true` and remove the comment "never validated" (or replace with reference to validation session, e.g. "validated on physical Quest 3, see `docs/HARDWARE-VALIDATION-CHECKLIST.md`").
 
-- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one.
+- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one. Headless result (2026-12-12): a 35-minute AmbiX session showed no drift and no underruns after startup, and the turns exposed a left/right mirror that this phase fixed; comfort and rapid-turn artifacts still need a wearer (`docs/HARDWARE-VALIDATION-CHECKLIST.md` Block 3).
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -215,7 +215,7 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 - [ ] `docs/HARDWARE-VALIDATION-CHECKLIST.md` exists and every item has a recorded outcome (passed / issue with repro)
 - [ ] `FOVEATED_RENDERING`, `PASSTHROUGH`, `AMBIENT_MODE`: each has `defaultEnabled` decided based on real session
 - [ ] Hand tracking validated over session ≥ 10 min without cursor lockup
-- [ ] Ambisonics + head tracking validated over session ≥ 30 min
+- [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener, Block 3; not yet with a wearer)
 
 ### Rendering
 - [ ] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible)
