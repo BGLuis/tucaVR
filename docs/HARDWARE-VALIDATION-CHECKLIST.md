@@ -278,6 +278,13 @@ Validates optical hand tracking, pinch gestures, and controller-hand transitions
 - **Ergonomics / Comfort Score (1–5):** _____ / 5
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 
+#### Follow-up (2026-12-12, headless)
+
+*Build B of the 2026-12-12 session notes, Cinema, `HAND_TRACKING` on, controllers left on the table, no hands in view.*
+
+- **10-minute session:** the app stayed alive for 615 s of playback with `XR_EXT_hand_tracking` enabled and both hand trackers created (`Hand tracker esquerdo/direito criado com sucesso`). `smoothed_fps` never fell below 90, the compositor ran at 119–120 FPS, and there was no crash, fatal log or Vulkan error. The one `FREEZE` (255 ms) came 4 s after launch, as in most sessions of the day, so it belongs to startup.
+- **Not verified:** pinch accuracy, controller-to-hands switching and comfort. They need real hands, and this run had none in view, so it only shows that the trackers do not destabilize a long session.
+
 ---
 
 ## Block 6: 3D Projections, HDR, MQSR & Space Environment — Sub-issue #46

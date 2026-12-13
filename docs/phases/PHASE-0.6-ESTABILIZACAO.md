@@ -214,7 +214,7 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 ### Hardware Validation
 - [ ] `docs/HARDWARE-VALIDATION-CHECKLIST.md` exists and every item has a recorded outcome (passed / issue with repro)
 - [ ] `FOVEATED_RENDERING`, `PASSTHROUGH`, `AMBIENT_MODE`: each has `defaultEnabled` decided based on real session
-- [ ] Hand tracking validated over session ≥ 10 min without cursor lockup
+- [ ] Hand tracking validated over session ≥ 10 min without cursor lockup (a 10-minute headless session with both trackers ran clean; cursor behaviour needs real hands, Block 5)
 - [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener, Block 3; not yet with a wearer)
 
 ### Rendering
