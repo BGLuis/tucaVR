@@ -56,7 +56,8 @@ for this code, given the shape of the existing workspace.
 
 The crate grew well beyond the first four modules. Current modules (each with
 unit tests in the same file): `sync` (`SyncManager`), `audio_resample`,
-`playback_params`, `session`, `frame_timing` (`decide_frame_action`),
+`playback_params`, `player_handles` (the two-player handle table), `session`,
+`frame_timing` (`decide_frame_action`),
 `preroll`, `buffer_gate`, `focus_pause`, `error_ring` (`ErrorRingBuffer`),
 `retry_backoff`, `quality` (adaptive quality controller), `upscaling`,
 `format3d` (3D format detection and the `ScreenMode` index encoding),
