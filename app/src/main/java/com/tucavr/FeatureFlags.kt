@@ -58,7 +58,8 @@ object FeatureFlags {
         CHROMA_KEY("chroma_key", defaultEnabled = false),
 
         // Ambient mode: light halo behind the screen from the frame colour (Vulkan only, see vr_player_input_vulkan.h).
-        // Off: cost passed, but colour latency and flicker are unchecked (#233, HARDWARE-VALIDATION-CHECKLIST.md Block 4).
+        // Off: in cinema and living_room the halo costs 1.7-2.3 ms (over the 0.8 ms criterion) and its colour takes
+        // about 1.1 s to reach 90%; flicker is unchecked (#233, HARDWARE-VALIDATION-CHECKLIST.md Block 4).
         AMBIENT_MODE("ambient_mode", defaultEnabled = false),
 
         // RF-ENV-007: Modo Noturno (aquecimento ~3000K para redução de luz azul)

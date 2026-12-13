@@ -239,9 +239,21 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
 - **Delta:** GPU: +0.29 ms | Draw calls: +2 in total, +1 per eye
 - **Color tracking:** 12 captures show the halo following each scene color. The capture interval (about 1.75 s) is too coarse to measure the 0.6 s convergence. Flicker needs a wearer.
 - **Scope note:** the code also draws the halo in `cinema` and `living_room` (`vr_player_input_vulkan.h:785-790`), not only Void. Those were not measured.
-- **Status:** cost criteria PASSED. Colour latency and flicker were not verified (Issue: #233).
-- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false` until #233 has a result
+- **Status:** cost criteria PASSED in Void. The #233 follow-up below measured the rooms (over budget) and the colour latency; flicker is still not verified by a wearer.
+- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false`: the #233 follow-up found the room cost over the 0.8 ms criterion and the colour reaching 90% of a change in about 1.1 s
 - **Fallback Glow Mode (`getScreenGlowIntensityMode`):** [ ] Strong (2) | [x] Off (0), unchanged while the flag is off
+
+#### Follow-up for #233 (2026-12-12, headless)
+
+*Build A of the 2026-12-12 session notes, `screen_glow_intensity` = 2. The compositor recording (`com.oculus.metacam` `START_INTERNAL_CAPTURE_TO_DISK`, 1920×1080 at 29.9 fps) does capture the immersive view, so convergence was timed frame by frame on it.*
+
+- **Colour convergence (Void, `ambient_steps.mp4`, 10 colour steps in one 20 s recording):** the halo reaches 63% of each step in 0.569 s (median) and 90% in 1.138 s (median, range 0.84–1.20 s). The colour is an exponential blend, `blend = elapsed / kAmbientColorSmoothSeconds` once per sampled frame (`RecordAmbientDownsample` in `native/src/vr_player_app_vulkan.cpp`), so 0.6 s is its time constant: the 63% point meets "0.6 s plus one sampling interval", the 90% point does not. Read as "converges", this is a gap of about 0.5 s.
+- **Flicker:** not verified by a wearer. On the recording the settled halo changes by at most 1.5/255 of luminance between frames, and each transition is monotonic.
+- **Cost in the rooms (pinned clocks, `ambient_steps.mp4`, n = 3 per state, rotated order):**
+  - `cinema`: `smoothed_gpu_time_ms` 3.66 → 5.36 ms (+1.70; compositor `App` 4.03 → 5.10), draw calls 26 → 26–27, 90 FPS.
+  - `living_room`: 3.53 → 5.86 ms (+2.33; `App` 3.92 → 5.58), draw calls 32 → 32–33, 90 FPS.
+  - The on and off ranges do not overlap. Both deltas exceed the 0.8 ms criterion. Draw calls barely change, which points to per-pixel work: with the glow on, `ComputeRectangularScreenBounce` (`native/shaders/vulkan/environment.frag:65-158`) runs a diffuse and a specular screen bounce on every room fragment, and returns early only when the glow is off. That attribution was not profiled.
+- **Status:** colour latency recorded (gap above), room cost FAILED the 0.8 ms criterion, flicker not verified. The gaps still need a fix; #233 stays open.
 
 ---
 
