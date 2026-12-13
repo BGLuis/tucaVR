@@ -18,6 +18,11 @@ extern std::atomic<float> g_requestedScreenPosY;
 extern std::atomic<float> g_requestedScreenPosZ;
 extern std::atomic<float> g_requestedScreenScaleX;
 extern std::atomic<float> g_requestedScreenScaleY;
+extern std::atomic<bool> g_secondScreenTransformRequested;
+extern std::atomic<float> g_requestedSecondScreenPosX;
+extern std::atomic<float> g_requestedSecondScreenPosY;
+extern std::atomic<float> g_requestedSecondScreenPosZ;
+extern std::atomic<float> g_requestedSecondScreenBoundWidth;
 extern "C" bool get_hand_tracking_enabled();
 
 // Aspect the video screen is shown with: the viewer's forced shape, else the video's display aspect (visible size,
@@ -37,6 +42,13 @@ inline float CurrentScreenContentAspect(const AppState& state) {
         return VideoContentAspect(state);
     }
     return vrplayer::kDefaultAspectRatio;
+}
+
+// The second screen is a flat companion of a flat main video: while a sphere or a photo is shown it is neither drawn
+// nor aimable, so the laser and the grip cannot act on a quad the user does not see.
+inline bool SecondScreenShown(const AppState& state) {
+    return state.second.screen.IsOpen() && !IsSphereMode(state.screenMode) &&
+           !(state.photoActive && state.photoTextureReady);
 }
 
 // Visible screen scale for the given content aspect: fitted inside the user's 16:9 bounding box when the
@@ -78,6 +90,91 @@ inline void NotifyScreenTransformChanged(AppState& state, const XrVector3f& pos)
         }
         env->DeleteLocalRef(vrActivityClass);
     }
+}
+
+// Second-screen counterpart of NotifyScreenTransformChanged (same environment guard, bounding box width only).
+inline void NotifySecondScreenTransformChanged(AppState& state) {
+    if (::g_environmentChangeRequested.load() || state.envTransitionPhase != EnvironmentTransitionPhase::IDLE ||
+        !state.second.screen.IsOpen()) {
+        return;
+    }
+    if (!state.app || !state.app->activity || !state.app->activity->vm) return;
+    JNIEnv* env = nullptr;
+    state.app->activity->vm->AttachCurrentThread(&env, nullptr);
+    if (!env) return;
+
+    jclass vrActivityClass = env->GetObjectClass(state.app->activity->clazz);
+    if (vrActivityClass) {
+        jmethodID method = env->GetStaticMethodID(vrActivityClass, "onNativeSecondScreenTransformChanged",
+                                                  "(Lcom/tucavr/VRActivity;Ljava/lang/String;FFFF)V");
+        if (method) {
+            const vrplayer::VirtualScreen& screen = state.second.screen;
+            jstring jEnvId = env->NewStringUTF(state.currentEnvironmentId.c_str());
+            env->CallStaticVoidMethod(vrActivityClass, method, state.app->activity->clazz, jEnvId, screen.position.x,
+                                      screen.position.y, screen.position.z, screen.boundWidth);
+            if (jEnvId) env->DeleteLocalRef(jEnvId);
+        }
+        env->DeleteLocalRef(vrActivityClass);
+    }
+}
+
+// Values of VRActivity.onNativeSecondScreenUnavailable's reason argument.
+enum class SecondScreenUnavailableReason : int { FormatMismatch = 0, LoadFailed = 1 };
+
+// Tells Kotlin the second screen cannot show its source (see UpdateSecondScreenFrame), so it closes the screen,
+// releasing the decoder, and says why instead of leaving an empty quad behind an engaged button.
+inline void NotifySecondScreenUnavailable(AppState& state, SecondScreenUnavailableReason reason) {
+    if (!state.app || !state.app->activity || !state.app->activity->vm) return;
+    JNIEnv* env = nullptr;
+    state.app->activity->vm->AttachCurrentThread(&env, nullptr);
+    if (!env) return;
+
+    jclass vrActivityClass = env->GetObjectClass(state.app->activity->clazz);
+    if (vrActivityClass) {
+        jmethodID method =
+            env->GetStaticMethodID(vrActivityClass, "onNativeSecondScreenUnavailable", "(Lcom/tucavr/VRActivity;I)V");
+        if (method) {
+            env->CallStaticVoidMethod(vrActivityClass, method, state.app->activity->clazz, static_cast<jint>(reason));
+        }
+        env->DeleteLocalRef(vrActivityClass);
+    }
+}
+
+inline void NotifyScreenTransformChangedFor(AppState& state, int screenIndex) {
+    if (screenIndex == vrplayer::kSecondScreenIndex) {
+        NotifySecondScreenTransformChanged(state);
+    } else {
+        NotifyScreenTransformChanged(state, state.screenPosition);
+    }
+}
+
+// Places the second screen beside the main one (see vrplayer::PlaceSecondScreen), keeping its player handle.
+inline void PlaceSecondScreenBesideMain(AppState& state) {
+    const uint32_t handle = state.second.screen.handle;
+    state.second.screen =
+        vrplayer::PlaceSecondScreen(state.screenPosition, state.screenScaleX, state.second.contentAspect);
+    state.second.screen.handle = handle;
+}
+
+// Position of the screen `screenIndex`, in scene (base) space.
+inline XrVector3f& ScreenPositionFor(AppState& state, int screenIndex) {
+    return screenIndex == vrplayer::kSecondScreenIndex ? state.second.screen.position : state.screenPosition;
+}
+
+// Grows or shrinks the screen's 16:9 bounding box by `deltaWidth` meters and refits its content inside it.
+inline void ResizeScreen(AppState& state, int screenIndex, float deltaWidth) {
+    if (screenIndex == vrplayer::kSecondScreenIndex) {
+        vrplayer::VirtualScreen& screen = state.second.screen;
+        screen.boundWidth = vrplayer::ClampScreenBoundWidth(screen.boundWidth + deltaWidth);
+        screen.scale = vrplayer::ComputeUserBoundFit(state.second.contentAspect, screen.boundWidth);
+        return;
+    }
+    const float currentBound = state.userCustomScreenScale ? state.userScreenBoundWidth : state.baseScaleX;
+    state.userScreenBoundWidth = vrplayer::ClampScreenBoundWidth(currentBound + deltaWidth);
+    state.userCustomScreenScale = true;
+    const auto fit = ComputeScreenFit(state, CurrentScreenContentAspect(state));
+    state.screenScaleX = fit.x;
+    state.screenScaleY = fit.y;
 }
 
 // Notifies Kotlin that C++ recentered/reset the current environment's screen transform so
@@ -166,6 +263,10 @@ struct SceneTransforms {
     XrVector3f screenNormal;
     XrQuaternionf screenOrientation;
 
+    // Second screen (#49): same orientation as the main screen, only its position differs.
+    Mat4 secondScreenModelNoScale;
+    XrVector3f secondScreenCenter;
+
     Mat4 browserModelNoScale;
     XrVector3f browserCenter;
     XrVector3f browserNormal;
@@ -249,6 +350,12 @@ inline SceneTransforms ComputeSceneTransforms(const AppState& state, const XrVec
     t.screenCenter = worldScreenPos;
     t.screenNormal = vrplayer::Mat4TransformVector(state.sceneOrientationMatrix, {0.0f, 0.0f, 1.0f});
     t.screenOrientation = state.sceneOrientation;
+
+    const XrVector3f worldSecondPos =
+        vrplayer::BasePointToWorld(state.second.screen.position, sceneAnchor, state.sceneOrientationMatrix);
+    t.secondScreenModelNoScale = Mat4Multiply(Mat4Translation(worldSecondPos.x, worldSecondPos.y, worldSecondPos.z),
+                                              state.sceneOrientationMatrix);
+    t.secondScreenCenter = worldSecondPos;
 
     // Browser: position in scene coordinates (follows recenter)
     const XrVector3f browserLocal = state.browserPoseInitialized ? state.browserPosition : vrplayer::kBrowserSpawnLocalPosition;
@@ -786,6 +893,23 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         }
     }
     state.isHoveringScreen = hitScreen && (currentHitPanel == 0) && !state.modalActive;
+
+    // The grip acts on the nearest screen under the laser (#49). The main screen counts only where it is grabbable:
+    // interactive and not a sphere, which surrounds the viewer instead of being a quad.
+    float tSecondScreen = -1.0f;
+    if (SecondScreenShown(state) && state.hasRay) {
+        float u2 = 0.0f;
+        float v2 = 0.0f;
+        tSecondScreen = rayHitsQuad(scene.secondScreenModelNoScale, scene.screenNormal, scene.secondScreenCenter,
+                                    state.second.screen.scale.x, state.second.screen.scale.y, u2, v2,
+                                    state.lastRayOrigin, state.lastRayDir);
+    }
+    const bool mainScreenGrabbable = screenActive && !IsSphereMode(state.screenMode);
+    const float screenHits[vrplayer::kMaxScreens] = {mainScreenGrabbable ? tScreen : -1.0f, tSecondScreen};
+    const int aimedScreen = (currentHitPanel == 0 && !state.modalActive) ? vrplayer::SelectScreenByRayHit(screenHits)
+                                                                         : vrplayer::kNoScreen;
+    const float tAimedScreen = (aimedScreen == vrplayer::kNoScreen) ? -1.0f : screenHits[aimedScreen];
+    state.isHoveringSecondScreen = (aimedScreen == vrplayer::kSecondScreenIndex);
     bool keyboardActive = get_keyboard_active() != 0;
     if (::g_requestUiPanelVisible.exchange(false)) {
         state.uiIdleTime = 0.0f;
@@ -1076,7 +1200,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         // tanto em vídeos 2D planos quanto em vídeos esféricos (180° SBS / 360°).
         // No Hand Tracking, o pinch na tela 2D é reservado exclusivamente para Grab & Drag.
         bool triggerOutsideUi = currTrigger && !prevTrigger && (dispatchHitPanel == 0);
-        bool handTrackingGrabPinch = state.handTrackingActive && state.isHoveringScreen && !IsSphereMode(state.screenMode);
+        bool handTrackingGrabPinch = state.handTrackingActive &&
+                                     ((state.isHoveringScreen && !IsSphereMode(state.screenMode)) ||
+                                      state.isHoveringSecondScreen);
         bool triggerPlayPause = triggerOutsideUi && !handTrackingGrabPinch;
         bool buttonPlayPause = (currA && !state.prevA) || (currX && !state.prevX);
 
@@ -1147,6 +1273,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             state.isScreenGrabbed = false;
             state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
             NotifyScreenTransformReset(state);
+            if (state.second.screen.IsOpen()) {
+                PlaceSecondScreenBesideMain(state);
+            }
             state.browserPosition = vrplayer::kBrowserSpawnLocalPosition;
             state.isBrowserGrabbed = false;
             state.recenterFiredThisHold = true;
@@ -1408,6 +1537,26 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
              state.screenPosition.x, state.screenPosition.y, state.screenPosition.z,
              state.screenScaleX, state.screenScaleY);
     }
+    // Applied after the main screen's, since the default placement is relative to it.
+    if (environmentSettled && state.second.screen.IsOpen() && ::g_secondScreenTransformRequested.exchange(false)) {
+        vrplayer::VirtualScreen& second = state.second.screen;
+        const float boundWidth = ::g_requestedSecondScreenBoundWidth.load();
+        if (boundWidth > 0.0f) {
+            second.position = vrplayer::ClampScreenPosition({::g_requestedSecondScreenPosX.load(),
+                                                             ::g_requestedSecondScreenPosY.load(),
+                                                             ::g_requestedSecondScreenPosZ.load()});
+            second.boundWidth = vrplayer::ClampScreenBoundWidth(boundWidth);
+            second.scale = vrplayer::ComputeUserBoundFit(state.second.contentAspect, second.boundWidth);
+        } else {
+            PlaceSecondScreenBesideMain(state);
+        }
+        if (state.grabbedScreen == vrplayer::kSecondScreenIndex) {
+            state.isScreenGrabbed = false;
+        }
+        LOGI("Second screen: transform %s via JNI: pos={%.2f, %.2f, %.2f}, boundWidth=%.2f",
+             boundWidth > 0.0f ? "loaded" : "reset beside the main screen", second.position.x, second.position.y,
+             second.position.z, second.boundWidth);
+    }
 
     // Screen position reset requested via JNI or Reset
     if (::g_resetScreenPositionRequested.exchange(false)) {
@@ -1416,6 +1565,10 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         state.screenScaleY = state.defaultScreenScaleY;
         state.userCustomScreenScale = false;
         state.isScreenGrabbed = false;
+        // As in recenter: a second screen left at its old spot could end up overlapping the reset main screen.
+        if (state.second.screen.IsOpen()) {
+            PlaceSecondScreenBesideMain(state);
+        }
         LOGI("Screen: position and scale reset to current environment defaults: pos={%.2f, %.2f, %.2f}, scale={%.2f, %.2f}",
              state.screenPosition.x, state.screenPosition.y, state.screenPosition.z,
              state.screenScaleX, state.screenScaleY);
@@ -1454,6 +1607,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         state.isScreenGrabbed = false;
         state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
         NotifyScreenTransformReset(state);
+        if (state.second.screen.IsOpen()) {
+            PlaceSecondScreenBesideMain(state);
+        }
         state.browserPosition = vrplayer::kBrowserSpawnLocalPosition;
         state.isBrowserGrabbed = false;
         LOGI("Recenter executed via JNI: bedMode=%d, yaw=%.2f deg, pitch=%.2f deg",
@@ -1500,38 +1656,52 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             ? headCenter
             : Vec3Add(state.sceneTranslationOffset, {0.0f, 1.5f, 0.0f});
 
+        // Grab & Drag acts on one screen at a time: the one the laser selected when the grab started (#49).
+        auto beginScreenGrab = [&]() {
+            state.isScreenGrabbed = true;
+            state.grabbedScreen = aimedScreen;
+            state.grabDistance = vrplayer::ClampGrabDistance(tAimedScreen);
+            if (state.hasRay) {
+                const XrVector3f hitWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
+                const XrVector3f hitBase = vrplayer::WorldPointToBase(hitWorld, sceneAnchor, state.sceneOrientationMatrix);
+                state.screenGrabOffsetBase = Vec3Sub(ScreenPositionFor(state, aimedScreen), hitBase);
+            } else {
+                state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
+            }
+        };
+        auto dragGrabbedScreen = [&]() {
+            XrVector3f targetWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
+            XrVector3f targetBase = vrplayer::WorldPointToBase(targetWorld, sceneAnchor, state.sceneOrientationMatrix);
+            ScreenPositionFor(state, state.grabbedScreen) =
+                vrplayer::ClampScreenPosition(Vec3Add(targetBase, state.screenGrabOffsetBase));
+        };
+        auto grabbedScreenPresent = [&]() {
+            return (state.grabbedScreen == vrplayer::kSecondScreenIndex) ? SecondScreenShown(state) : screenActive;
+        };
+        if (state.isScreenGrabbed && !grabbedScreenPresent()) {
+            state.isScreenGrabbed = false;
+        }
+        const bool isAimingScreen = (aimedScreen != vrplayer::kNoScreen);
+
         if (state.handTrackingActive) {
-            // Hand Tracking: pinching and holding aiming at the virtual screen (outside UI panels) triggers Grab & Drag
-            bool pinchGrab = screenActive && currTrigger && (currentHitPanel == 0) && !state.modalActive && !IsSphereMode(state.screenMode);
-            if (!state.isScreenGrabbed && pinchGrab && (tScreen > 0.0f)) {
-                state.isScreenGrabbed = true;
-                state.grabDistance = std::max(0.8f, std::min(tScreen, 8.0f));
-                if (state.hasRay) {
-                    const XrVector3f hitWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
-                    const XrVector3f hitBase = vrplayer::WorldPointToBase(hitWorld, sceneAnchor, state.sceneOrientationMatrix);
-                    state.screenGrabOffsetBase = Vec3Sub(state.screenPosition, hitBase);
-                } else {
-                    state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
-                }
+            // Hand Tracking: pinching and holding aiming at a virtual screen (outside UI panels) triggers Grab & Drag
+            if (!state.isScreenGrabbed && currTrigger && isAimingScreen) {
+                beginScreenGrab();
             } else if (state.isScreenGrabbed) {
-                if (screenActive && currTrigger && state.hasRay) {
-                    XrVector3f targetWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
-                    XrVector3f targetBase = vrplayer::WorldPointToBase(targetWorld, sceneAnchor, state.sceneOrientationMatrix);
-                    state.screenPosition = Vec3Add(targetBase, state.screenGrabOffsetBase);
-                    state.screenPosition.z = std::min(-0.8f, std::max(state.screenPosition.z, -10.0f));
-                    state.screenPosition.y = std::max(0.3f, std::min(state.screenPosition.y, 3.5f));
-                    state.screenPosition.x = std::max(-4.0f, std::min(state.screenPosition.x, 4.0f));
+                if (currTrigger && state.hasRay) {
+                    dragGrabbedScreen();
                 } else {
                     state.isScreenGrabbed = false;
                 }
             }
-            if (prevGrabbed && !state.isScreenGrabbed && screenActive) {
-                NotifyScreenTransformChanged(state, state.screenPosition);
+            if (prevGrabbed && !state.isScreenGrabbed && grabbedScreenPresent()) {
+                NotifyScreenTransformChangedFor(state, state.grabbedScreen);
             }
         } else {
             // Controller Touch Plus (Option B):
-            bool isAimingScreen = screenActive && (currentHitPanel == 0 && tScreen > 0.0f && !state.modalActive && !IsSphereMode(state.screenMode));
             bool directAdjustCombo = screenActive && gripHeld && currTrigger && (currentHitPanel == 0) && !state.modalActive;
+            // Screen the grip+trigger adjustment moves, chosen when the combo starts.
+            static int s_directAdjustScreen = vrplayer::kMainScreenIndex;
 
             bool isAimingBrowser = (currentHitPanel == 4 && tBrowser > 0.0f && !state.modalActive);
             bool directBrowserCombo = gripHeld && currTrigger && (currentHitPanel == 4 || state.isBrowserGrabbed) && !state.modalActive;
@@ -1539,57 +1709,38 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             if (directAdjustCombo) {
                 state.isScreenGrabbed = false;
                 if (!s_prevDirectAdjustActive) {
+                    s_directAdjustScreen = (aimedScreen == vrplayer::kSecondScreenIndex) ? vrplayer::kSecondScreenIndex
+                                                                                         : vrplayer::kMainScreenIndex;
                     FireHaptic(state, rightPath, 0.4f, 25000000 /* 25ms */);
                 }
                 if (sy != 0.0f || sx != 0.0f) {
                     const float kMoveSpeedMetersPerSec = 1.5f;
-                    state.screenPosition.z -= sy * kMoveSpeedMetersPerSec * dt;
-                    state.screenPosition.y += sx * kMoveSpeedMetersPerSec * dt;
-                    state.screenPosition.z = std::min(-0.8f, std::max(state.screenPosition.z, -10.0f));
-                    state.screenPosition.y = std::max(0.3f, std::min(state.screenPosition.y, 3.5f));
-                    state.screenPosition.x = std::max(-4.0f, std::min(state.screenPosition.x, 4.0f));
+                    XrVector3f& position = ScreenPositionFor(state, s_directAdjustScreen);
+                    position.z -= sy * kMoveSpeedMetersPerSec * dt;
+                    position.y += sx * kMoveSpeedMetersPerSec * dt;
+                    position = vrplayer::ClampScreenPosition(position);
                 }
-            } else if (screenActive && gripHeld && !IsSphereMode(state.screenMode) && (state.isScreenGrabbed || isAimingScreen)) {
+            } else if (gripHeld && ((state.isScreenGrabbed && (state.grabbedScreen == vrplayer::kSecondScreenIndex ||
+                                                                !IsSphereMode(state.screenMode))) ||
+                                    isAimingScreen)) {
                 if (!state.isScreenGrabbed && isAimingScreen) {
-                    state.isScreenGrabbed = true;
-                    state.grabDistance = std::max(0.8f, std::min(tScreen, 8.0f));
-                    if (state.hasRay) {
-                        const XrVector3f hitWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
-                        const XrVector3f hitBase = vrplayer::WorldPointToBase(hitWorld, sceneAnchor, state.sceneOrientationMatrix);
-                        state.screenGrabOffsetBase = Vec3Sub(state.screenPosition, hitBase);
-                    } else {
-                        state.screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
-                    }
+                    beginScreenGrab();
                     FireHaptic(state, rightPath, 0.4f, 20000000 /* 20ms */);
                 }
 
                 if (state.isScreenGrabbed) {
                     if (sy != 0.0f) {
                         const float kResizeSpeedMetersPerSec = 1.2f;
-                        const float currentBound =
-                            state.userCustomScreenScale ? state.userScreenBoundWidth : state.baseScaleX;
-                        float newWidth = currentBound + sy * kResizeSpeedMetersPerSec * dt;
-                        newWidth = std::max(0.8f, std::min(newWidth, 8.0f));
-                        state.userScreenBoundWidth = newWidth;
-                        state.userCustomScreenScale = true;
-                        const auto fit = ComputeScreenFit(state, CurrentScreenContentAspect(state));
-                        state.screenScaleX = fit.x;
-                        state.screenScaleY = fit.y;
+                        ResizeScreen(state, state.grabbedScreen, sy * kResizeSpeedMetersPerSec * dt);
                     }
 
                     if (sx != 0.0f) {
                         const float kPushPullSpeed = 1.5f;
-                        state.grabDistance -= sx * kPushPullSpeed * dt;
-                        state.grabDistance = std::max(0.8f, std::min(state.grabDistance, 8.0f));
+                        state.grabDistance = vrplayer::ClampGrabDistance(state.grabDistance - sx * kPushPullSpeed * dt);
                     }
 
                     if (state.hasRay) {
-                        XrVector3f targetWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
-                        XrVector3f targetBase = vrplayer::WorldPointToBase(targetWorld, sceneAnchor, state.sceneOrientationMatrix);
-                        state.screenPosition = Vec3Add(targetBase, state.screenGrabOffsetBase);
-                        state.screenPosition.z = std::min(-0.8f, std::max(state.screenPosition.z, -10.0f));
-                        state.screenPosition.y = std::max(0.3f, std::min(state.screenPosition.y, 3.5f));
-                        state.screenPosition.x = std::max(-4.0f, std::min(state.screenPosition.x, 4.0f));
+                        dragGrabbedScreen();
                     }
                 }
             } else {
@@ -1641,13 +1792,13 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
                 state.isBrowserGrabbed = false;
             }
 
-            if (prevGrabbed && !state.isScreenGrabbed && screenActive) {
+            if (prevGrabbed && !state.isScreenGrabbed && grabbedScreenPresent()) {
                 FireHaptic(state, rightPath, 0.2f, 15000000 /* 15ms */);
-                NotifyScreenTransformChanged(state, state.screenPosition);
+                NotifyScreenTransformChangedFor(state, state.grabbedScreen);
             }
             if (s_prevDirectAdjustActive && !directAdjustCombo && screenActive) {
                 FireHaptic(state, rightPath, 0.2f, 15000000 /* 15ms */);
-                NotifyScreenTransformChanged(state, state.screenPosition);
+                NotifyScreenTransformChangedFor(state, s_directAdjustScreen);
             }
             s_prevDirectAdjustActive = directAdjustCombo;
         }

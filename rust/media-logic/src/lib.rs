@@ -31,6 +31,7 @@ pub mod lut;
 pub mod metadata_wire;
 pub mod pixel_detect;
 pub mod playback_params;
+pub mod player_handles;
 pub mod preroll;
 pub mod quality;
 pub mod refresh;

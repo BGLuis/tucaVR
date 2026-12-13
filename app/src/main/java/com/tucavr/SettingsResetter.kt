@@ -36,6 +36,7 @@ object SettingsResetter {
         lutStore.clear()
         for (envId in (BUILTIN_ENVIRONMENT_IDS + environmentIds).distinct()) {
             screenTransformStore.reset(envId)
+            screenTransformStore.resetSecondScreen(envId)
         }
         screenPreferencesStore.reset()
         languagePreferenceStore.reset()

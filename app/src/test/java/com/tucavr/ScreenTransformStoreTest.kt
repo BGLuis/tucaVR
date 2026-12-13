@@ -223,6 +223,44 @@ class ScreenTransformStoreTest {
         }
     }
 
+    @Test
+    fun secondScreenHasNoSavedTransformUntilTheUserMovesIt() {
+        val store = ScreenTransformStore(FakeSharedPreferences())
+        // Null lets native place it beside the main screen instead of on top of it.
+        assertEquals(null, store.getSecondScreen(EnvironmentStore.ENV_CINEMA))
+    }
+
+    @Test
+    fun secondScreenTransformIsPerEnvironmentAndNeverTouchesTheMainScreen() {
+        val store = ScreenTransformStore(FakeSharedPreferences())
+        store.saveSecondScreen(EnvironmentStore.ENV_CINEMA, 2.0f, 1.2f, -3.0f, 1.4f)
+
+        val second = store.getSecondScreen(EnvironmentStore.ENV_CINEMA)!!
+        assertEquals(2.0f, second.posX, 0.001f)
+        assertEquals(1.2f, second.posY, 0.001f)
+        assertEquals(-3.0f, second.posZ, 0.001f)
+        assertEquals(1.4f, second.scaleX, 0.001f)
+        assertEquals(1.4f * 9f / 16f, second.scaleY, 0.001f)
+
+        assertEquals(null, store.getSecondScreen(EnvironmentStore.ENV_SPACE))
+        assertFalse(store.get(EnvironmentStore.ENV_CINEMA).isCustomized)
+    }
+
+    @Test
+    fun secondScreenTransformIsClampedAndResettable() {
+        val store = ScreenTransformStore(FakeSharedPreferences())
+        store.saveSecondScreen(EnvironmentStore.ENV_VOID, 9f, 0f, 1f, 20f)
+
+        val second = store.getSecondScreen(EnvironmentStore.ENV_VOID)!!
+        assertEquals(ScreenTransformStore.MAX_POS_X, second.posX, 0.001f)
+        assertEquals(ScreenTransformStore.MIN_POS_Y, second.posY, 0.001f)
+        assertEquals(ScreenTransformStore.MAX_POS_Z, second.posZ, 0.001f)
+        assertEquals(ScreenTransformStore.MAX_SCALE_X, second.scaleX, 0.001f)
+
+        store.resetSecondScreen(EnvironmentStore.ENV_VOID)
+        assertEquals(null, store.getSecondScreen(EnvironmentStore.ENV_VOID))
+    }
+
     private fun resolveAssetsEnvironmentsDir(): File {
         val userDir = File(System.getProperty("user.dir") ?: ".")
         val candidateApp = File(userDir, "src/main/assets/environments")

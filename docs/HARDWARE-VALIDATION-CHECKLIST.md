@@ -44,6 +44,22 @@ Results below marked *headless* come from adb automation with the headset on a t
 - The Quest sleeps after about 10 minutes without a wearer, even with `prox_close` sent every 45 s, which caps headless sessions.
 - Vulkan validation layers were not enabled in this session.
 
+
+## Headless session notes (2026-12-12)
+
+Same method as the 2026-11-01 session, firmware `53145330037100520`, with three additions. Compositor screenshots (`adb shell am startservice -n com.oculus.metacam/.capture.CaptureService -a TAKE_SCREENSHOT`, saved to `/sdcard/Oculus/Screenshots`) show the composited output, passthrough and direct layers included. Compositor recordings (`-a START_INTERNAL_CAPTURE_TO_DISK` / `STOP_INTERNAL_CAPTURE_TO_DISK`, 1920×1080 at about 30 fps with the app's stereo audio, saved to `/sdcard/Oculus/VideoShots`) allowed frame timing and binaural audio measurements. `screen_off_timeout` was raised to 2 h for the 35-minute run and restored afterwards.
+
+The room was dark, so tracking ran in 3DoF the whole time (`Mode=...,3DoF` in the tracking log); positional results are out of reach. The app's `main` log buffer is 256 KiB, so long runs were also logged by a continuous `adb logcat` on the host.
+
+The results come from four debug APKs, none of them a commit of this branch:
+
+- **Build A:** `09d5335` plus two debug-only changes later committed with #43: the adb camera offset also turns the audio listener, and the audio decoder logs its channel layout. No rendering change.
+- **Build B:** build A plus an intermediate cube-shader edit that turned out wrong; its projection captures are not used.
+- **Build C:** build A plus the final cube-shader fix (#46), the AmbiX fix (#43) and the second screen (#48–#50): the branch's code before review fixes.
+- **Build D:** build C without the AmbiX fix, with `-PenableVulkanValidation=true`.
+
+Each block's follow-up names the builds it used.
+
 ---
 
 ## Block 1: Foveated Rendering (`XR_FB_foveation`) — Sub-issue #41
@@ -124,8 +140,19 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 - **Passthrough:** *headless, session starts and holds 90 FPS (`smoothed_fps` minimum 89.7), no crash.*
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 - **Decided Flag Defaults:**
-  - `PASSTHROUGH`: [ ] `true` | [ ] `false`
-  - `CHROMA_KEY`:  [ ] `true` | [ ] `false`
+  - `PASSTHROUGH`: [ ] `true` | [x] `false`. The flag is the user's saved passthrough state (`VRActivity.kt` passes it to `nativeSetPassthroughEnabled` at startup), not a feature gate: `true` would open every new install in mixed reality. The feature works (see below) and stays one toggle away, shown only when `nativeIsPassthroughSupported()` confirms the extension.
+  - `CHROMA_KEY`:  [ ] `true` | [x] `false`. Same reason: `true` would key green out of every video, and the real-clip run below shows a thin fringe.
+
+#### Follow-up (2026-12-12, headless)
+
+*Builds A (passthrough, chroma key) and B (drift) of the 2026-12-12 session notes, the same headset on a table in a dark room. Compositor screenshots (`com.oculus.metacam` `TAKE_SCREENSHOT`, 1440×1440 per capture) include the passthrough feed, so the composite was checked this time, not only the app swapchain.*
+
+- **Passthrough with 4K playback (n = 3, free clocks):** compositor 90–91 FPS (lowest 1 s sample 89), `App` 2.12–2.16 ms, no freeze, no stall, no fatal log.
+- **Anchoring drift (5 min, 4K soak clip, screen drawn in the eye buffer, one capture per minute):** the screen moved at most 0.7 px in either eye between captures (phase correlation, 1680×1760 eye buffers), about 0.04° at roughly 0.06° per pixel. **Not verified as anchoring:** the tracking log reported `Mode=...,3DoF` with "no 6dof tracking" during the whole run, because the room was dark. The number shows a stable orientation only; positional drift against the room needs light and a wearer.
+- **Chroma key on real footage:** the official DeoVR green-screen sample (VR180 SBS, 6144×3072 HEVC, 59.94 fps), mode 9, default similarity 0.35 and smoothness 0.10: 90 FPS, `App` 5.51 ms, no stall. The subject is keyed cleanly over the passthrough feed, but a thin dark-green outline follows the hair, arm and hand. In the 3 px band outside the subject, 1.9–3.8% of the pixels are green-tinted (green above both red and blue by more than 8 of 255) on 5 of 6 captures and 8.7% on the sixth, against 0.0–0.2% inside the subject. Whether a wearer sees it at the headset's angular resolution was not checked.
+- **Chroma key on the synthetic clips:** green and blue backdrops keyed out over the passthrough feed, 90 FPS.
+- **Packed alpha:** still not verified. No real packed-alpha clip was found to download; the official DeoVR packer is a Windows executable and was not run.
+- **Status:** passthrough runs; chroma key FAILED "zero visible fringe" on the real clip; anchoring and packed alpha not verified.
 
 ---
 
@@ -157,6 +184,23 @@ Validates spatial soundfield stability and binaural rendering over extended sess
 - **Rapid Turn Audio Artifacts:** [ ] 0 detected | [ ] Audible clicks/zippers (needs a wearer)
 - **Drift after 30 min:** not run (needs a wearer)
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
+
+#### Follow-up (2026-12-12, headless)
+
+*Build B (the 35-minute run and the turns before the fix) and build C (the turns after it) of the 2026-12-12 session notes, Void, `SPATIAL_AUDIO` and `SPATIAL_HEAD_TRACKING` on, screen-locked off. Clip: a 500 Hz sine encoded as AmbiX FOA (ACN/SN3D, `SPATIAL-AUDIO-MODE=ambiX`) at azimuth 45° left, 35 min, 1920×960 picture. With nobody wearing the headset, `SET_CAMERA_OFFSET` turned the view and, in debug builds of this branch, the spatial-audio listener with it; the binaural output was recorded by the compositor (`com.oculus.metacam` `START_INTERNAL_CAPTURE_TO_DISK`, AAC stereo) and read as the 500 Hz level difference between the ears (ILD, left minus right).*
+
+- **Detection:** the log now reads `AudioDecoder: 4 channels, layout AmbisonicsFoa(Acn, Sn3d)` for this file.
+- **Soundfield direction: a left/right mirror, fixed on this branch.** Before the fix the source sat on the right: ILD −5.3 dB at yaw 0, centred (−0.8 dB) after a 45° turn to the right, and loudest on the left (+4.2 dB) after a 90° turn to the right. The decoder read AmbiX Y as "right" (`rust/media-logic/src/spatial_audio/ambisonics.rs`), while AmbiX puts a positive Y on the left (azimuth grows counter-clockwise; [Google spatial-media RFC](https://github.com/google/spatial-media/blob/master/docs/spatial-audio-rfc.md)). After the fix, 5 s per step:
+
+  | Listener turn | yaw 0 | left 10° | right 10° | left 45° | left 90° | right 45° | right 90° | up 45° | down 45° |
+  |---|---|---|---|---|---|---|---|---|---|
+  | ILD (dB) | +5.5 | +4.8 | +6.0 | +1.0 | −4.0 | +6.5 | +4.0 | +5.6 | +5.5 |
+
+  The source is on the left, near the centre when the listener faces it (left 45°), on the right after turning past it, and pitch leaves it in place, as expected for a source on the horizon. Roll was not driven: the debug offset has only yaw and pitch.
+- **Long-term drift (35 min 20 s, one session):** the ILD at yaw 0 read −5.29 dB at 0, 10, 20, 30 and 34 min (pre-fix build), with no change at two decimals. A 10° turn moves it 0.5 to 0.8 dB, so the drift stayed under about 0.2°. The headset sat still in 3DoF tracking, so this covers the audio pipeline, not head-tracker drift.
+- **Underruns and sync:** `audio_underrun_count` stayed at 768, all of them in the first seconds, for the whole 35 min; A/V drift at most 1.6 ms; 90–120 FPS; thermal level 0. After the file ends the counter climbs by one per missing sample (`rust/audio/src/output.rs:42-47`), so readings past the end of the clip are not underruns.
+- **Rapid turns:** 60 jumps of 120° every 0.1 s, far harsher than a head because each jump is instantaneous. The energy above 4 kHz rose from −73 dB to at most −37 dB relative to the tone. The decoder smooths orientation once per block (`ambisonics.rs:93-95`), so a jump becomes a gain step at a block edge. Whether that is audible as a click or zipper was not checked by a listener.
+- **Status:** detection, direction (after the fix), drift and underruns PASSED headless; rapid-turn artifacts and comfort not verified by a wearer.
 
 ---
 
@@ -195,9 +239,21 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
 - **Delta:** GPU: +0.29 ms | Draw calls: +2 in total, +1 per eye
 - **Color tracking:** 12 captures show the halo following each scene color. The capture interval (about 1.75 s) is too coarse to measure the 0.6 s convergence. Flicker needs a wearer.
 - **Scope note:** the code also draws the halo in `cinema` and `living_room` (`vr_player_input_vulkan.h:785-790`), not only Void. Those were not measured.
-- **Status:** cost criteria PASSED. Colour latency and flicker were not verified (Issue: #233).
-- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false` until #233 has a result
+- **Status:** cost criteria PASSED in Void. The #233 follow-up below measured the rooms (over budget) and the colour latency; flicker is still not verified by a wearer.
+- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false`: the #233 follow-up found the room cost over the 0.8 ms criterion and the colour reaching 90% of a change in about 1.1 s
 - **Fallback Glow Mode (`getScreenGlowIntensityMode`):** [ ] Strong (2) | [x] Off (0), unchanged while the flag is off
+
+#### Follow-up for #233 (2026-12-12, headless)
+
+*Build A of the 2026-12-12 session notes, `screen_glow_intensity` = 2. The compositor recording (`com.oculus.metacam` `START_INTERNAL_CAPTURE_TO_DISK`, 1920×1080 at 29.9 fps) does capture the immersive view, so convergence was timed frame by frame on it.*
+
+- **Colour convergence (Void, `ambient_steps.mp4`, 10 colour steps in one 20 s recording):** the halo reaches 63% of each step in 0.569 s (median) and 90% in 1.138 s (median, range 0.84–1.20 s). The colour is an exponential blend, `blend = elapsed / kAmbientColorSmoothSeconds` once per sampled frame (`RecordAmbientDownsample` in `native/src/vr_player_app_vulkan.cpp`), so 0.6 s is its time constant: the 63% point meets "0.6 s plus one sampling interval", the 90% point does not. Read as "converges", this is a gap of about 0.5 s.
+- **Flicker:** not verified by a wearer. On the recording the settled halo changes by at most 1.5/255 of luminance between frames, and each transition is monotonic.
+- **Cost in the rooms (pinned clocks, `ambient_steps.mp4`, n = 3 per state, rotated order):**
+  - `cinema`: `smoothed_gpu_time_ms` 3.66 → 5.36 ms (+1.70; compositor `App` 4.03 → 5.10), draw calls 26 → 26–27, 90 FPS.
+  - `living_room`: 3.53 → 5.86 ms (+2.33; `App` 3.92 → 5.58), draw calls 32 → 32–33, 90 FPS.
+  - The on and off ranges do not overlap. Both deltas exceed the 0.8 ms criterion. Draw calls barely change, which points to per-pixel work: with the glow on, `ComputeRectangularScreenBounce` (`native/shaders/vulkan/environment.frag:65-158`) runs a diffuse and a specular screen bounce on every room fragment, and returns early only when the glow is off. That attribution was not profiled.
+- **Status:** colour latency recorded (gap above), room cost FAILED the 0.8 ms criterion, flicker not verified. The gaps still need a fix; #233 stays open.
 
 ---
 
@@ -233,6 +289,13 @@ Validates optical hand tracking, pinch gestures, and controller-hand transitions
 - **Session Duration:** _____ minutes (must be $\ge 10$)
 - **Ergonomics / Comfort Score (1–5):** _____ / 5
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
+
+#### Follow-up (2026-12-12, headless)
+
+*Build B of the 2026-12-12 session notes, Cinema, `HAND_TRACKING` on, controllers left on the table, no hands in view.*
+
+- **10-minute session:** the app stayed alive for 615 s of playback with `XR_EXT_hand_tracking` enabled and both hand trackers created (`Hand tracker esquerdo/direito criado com sucesso`). `smoothed_fps` never fell below 90, the compositor ran at 119–120 FPS, and there was no crash, fatal log or Vulkan error. The one `FREEZE` (255 ms) came 4 s after launch, as in most sessions of the day, so it belongs to startup.
+- **Not verified:** pinch accuracy, controller-to-hands switching and comfort. They need real hands, and this run had none in view, so it only shows that the trackers do not destabilize a long session.
 
 ---
 
@@ -281,6 +344,19 @@ Validates stereoscopic spherical projections, HDR tonemapping, Meta Quest Super 
   - Run 1: 90 FPS (0.94 ms) | Run 2: 90 FPS (0.94 ms) | Run 3: 90 FPS (1.20 ms). *Lowest 1 s sample: 80, 90, 90.*
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 
+#### Follow-up (2026-12-12, headless)
+
+*Build A (colour, HDR, Space, MQSR with the direct layer, the projections before the fix) and build C (the projections after it, MQSR with the direct layer off) of the 2026-12-12 session notes. Besides the app-swapchain captures, compositor screenshots (`com.oculus.metacam` `TAKE_SCREENSHOT`) show what the compositor outputs, direct layers and compositor filtering included.*
+
+- **Cubemap and EAC up/down faces: fixed on this branch.** `stereo_cubemap.frag` sampled the top and bottom faces mirrored front-to-back against ffmpeg `v360`'s `c3x2`, `c6x1` and `eac` layouts. The earlier session read this as a 180° rotation; it is a mirror, and the fix negates only the face's vertical coordinate. Against the equirect reference of the same frame, SSIM of the up and down faces went from 0.83–0.90 to 0.96–0.98 for Cubemap3x2 and Cubemap6x1 and to 0.94 for EAC3x2, the side faces staying at 0.98–0.99; the "UP"/"DOWN" labels and quadrant colours now match the reference. EAC still shows small kinks, a few pixels, where lines cross a face edge; the cube layouts do not. Still only checked with ffmpeg-made clips: no real YouTube EAC file could be downloaded without signing in.
+- **SDR levels:** the BT.709 gray ramp (Y 0, 33, 70 … 250) now captures at 0, 34, 70, 106, 142, 178, 214, 250, so the gamma lift of the earlier session is gone.
+- **HDR10:** the PQ step ramp captures as 24, 74, 150, 214, 244, 252, 254 (was 93, 149, 199, 233, 248, 253, 254): the low steps are no longer lifted, and the top three still sit within 10 code values, so the brightest highlights stay compressed. An HDR10 test-pattern clip (`hdr10_hevc_10bit_pq.mp4`, 1080p HEVC 10-bit PQ) plays at 90 FPS with saturated bars and no decode error. No real 4K HDR10 footage was played, and grading by eye was not judged.
+- **MQSR / upscaling:** every mode holds 90 FPS (`PERF` renders at 0.8 scale and saves about 0.25 ms). No mode sharpens:
+  - With the default direct video layer, a 4K still with text measures the same in modes 0–3 (Sobel mean 121.9–122.0, n = 3 each, with no mode pattern in the Laplacian variance), and even `PERF` at 0.8 scale looks identical. The flat video bypasses the eye buffer, which is what the upscaling setting acts on.
+  - With the direct layer off (n = 2 each), upscaling softens the video: Laplacian variance 4328 in mode 0, 1800 in `QUAL` and 1088 in `PERF`; Sobel mean 131.8, 107.2 and 97.9. With upscaling on, the projection layer adds `QUALITY_SUPER_SAMPLING` and `AUTO_LAYER_FILTER` to `QUALITY_SHARPENING` (`native/include/layer_settings.h:24-30`), and the softer picture suggests the runtime picks supersampling. Whether that is the cause was not confirmed.
+- **Space environment:** with simulated head motion (yaw ±60°, pitch ±20°, free clocks, n = 3): compositor 90–91 FPS, lowest 1 s sample 90, `App` 3.34–3.37 ms, `smoothed_gpu_time_ms` 2.79–3.25. Idle and 4K playback at 4× MSAA: 90 FPS, n = 5 each (Block 7).
+- **Status:** projection geometry PASSED after the fix (cube layouts; EAC with small edge kinks), Space PASSED, HDR runs but top highlights stay compressed, MQSR FAILED the edge-gain criterion.
+
 ---
 
 ## Block 7: Vulkan MSAA Measurement & Decision — Sub-issue #47
@@ -288,10 +364,10 @@ Validates stereoscopic spherical projections, HDR tonemapping, Meta Quest Super 
 Executes the measurement protocol for 4× MSAA on geometry pipelines (`vr_player_app_vulkan.cpp`) to satisfy Phase 0.6 Tasks **T3.1–T3.3**.
 
 ### Session Metadata
-- **Date:** 
-- **Build Commit:** 
-- **Quest Firmware:** 
-- **Tester / Device Serial:** 
+- **Date:** 2026-12-12 (headless, nobody wearing the headset)
+- **Build Commit:** builds A (timings, captures) and D (validation layers) of the 2026-12-12 session notes (debug APKs; A is `09d5335` with debug-only audio changes, D also carries the #46 and #48–#50 rendering changes)
+- **Quest Firmware:** `53145330037100520`
+- **Tester / Device Serial:** Claude Code over adb / `2G97C5ZH9201LH`
 
 ### Debug Switch & Setup
 - **Validation Layers (Check VUID-06853):**
@@ -323,13 +399,17 @@ Executes the measurement protocol for 4× MSAA on geometry pipelines (`vr_player
    - If cost exceeds budget: record exact measured timings in `docs/VULKAN-MIGRATION-PLAN.md` with rationale.
 
 ### Results & Metrics
-- **Cinema Baseline (1×):** Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Cinema Test (4×):**     Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Space Baseline (1×):**  Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Space Test (4×):**      Median GPU: _____ ms | Draw calls: _____ | FPS: _____
-- **Vulkan Validation (VUID-06853):** [ ] Clean (0 errors) | [ ] Layer violation
-- **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
-- **Formal Decision:** [ ] Enable 4× MSAA (T3.2) | [ ] Descope & Document in VULKAN-MIGRATION-PLAN.md (T3.3)
+*Headless, pinned clocks (`gpuLevel`/`cpuLevel` 4), n = 5 launches per configuration in rotated order, the 4K soak clip for playback. `debug.tucavr.msaa` switched the sample count; `CreateRenderPass` logged `msaa=1x (prop='1')` and `msaa=4x (prop='4')` for each launch. "GPU" is the median `smoothed_gpu_time_ms` from the CSV, which only exists with a playback session; idle rows use the compositor `App` time. FPS is the compositor `FPS=` median.*
+
+- **Cinema Baseline (1×):** Median GPU: 2.50 ms (`App` 3.33 ms; idle `App` 3.29 ms) | Draw calls: 26 | FPS: 90
+- **Cinema Test (4×):**     Median GPU: 3.68 ms (`App` 4.49 ms; idle `App` 4.58 ms) | Draw calls: 26 | FPS: 90
+- **Space Baseline (1×):**  Median GPU: 1.35 ms (`App` 2.25 ms; idle `App` 1.46 ms) | Draw calls: 18 | FPS: 90
+- **Space Test (4×):**      Median GPU: 2.08 ms (`App` 2.96 ms; idle `App` 2.23 ms) | Draw calls: 18 | FPS: 90
+- **Cost:** +0.7 to +1.3 ms per frame. The 1× and 4× ranges do not overlap in any scene, so the difference is real; with n = 5 the size is indicative. The worst case, 4.6 ms, is under half of the 9.4 ms budget at 90 Hz (11.8 ms at 72 Hz). The lowest 1 s sample of 81 FPS shows up with 1× as well, so it is not MSAA.
+- **Edge quality:** captures at the same pose show smoother rail and frame diagonals at 4×. A gradient-energy measure on the edge crops drops from 8.36 to 7.15 (Space) and from 8.78 to 8.39 (Cinema).
+- **Vulkan Validation (VUID-06853):** [x] Clean (0 errors) | [ ] Layer violation. *Build with `-PenableVulkanValidation=true`, Cinema and Space at 4×, Cinema at 1×. The layer loaded (`VK_LAYER_KHRONOS_validation encontrada, habilitando`) and reported no `multisampledRenderToSingleSampled` error. It reports other errors in both 1× and 4×, so they do not come from MSAA: `vkCreateFramebuffer` attachments not created with `VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT` in the fragment density map render pass (attachments 0–1 at 1×, 0–2 at 4×), `vkGetQueryPoolResults` on queries never reset, `vkCreateSamplerYcbcrConversion` with `VK_FORMAT_UNDEFINED`, a missing instance extension dependency, and an unused vertex attribute.*
+- **Status:** [x] PASSED | [ ] FAILED (Issue: #_____)
+- **Formal Decision:** [x] Enable 4× MSAA (T3.2), kept as the default since PR #239 | [ ] Descope & Document in VULKAN-MIGRATION-PLAN.md (T3.3)
 
 ---
 

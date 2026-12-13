@@ -468,6 +468,12 @@
     <string name="player_btn_next">Siguiente</string>
     <string name="player_btn_speed">Velocidad</string>
     <string name="player_btn_volume">Volumen</string>
+    <string name="player_btn_second_screen_open">Añadir segunda pantalla</string>
+    <string name="player_btn_second_screen_close">Cerrar segunda pantalla</string>
+    <string name="player_second_screen_pick_hint">Elige un vídeo para la segunda pantalla. Se reproduce sin sonido.</string>
+    <string name="player_second_screen_unsupported_source">La segunda pantalla solo reproduce archivos locales y enlaces HTTP o DLNA.</string>
+    <string name="player_second_screen_failed">No se pudo abrir la segunda pantalla.</string>
+    <string name="player_second_screen_format_mismatch">Este vídeo no puede reproducirse en la segunda pantalla junto al actual: sus formatos son distintos.</string>
     <string name="player_menu_screen_title">Pantalla</string>
     <string name="player_menu_screen_size">TAMAÑO</string>
     <string name="player_menu_screen_size_small">Pequeña</string>

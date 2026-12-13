@@ -40,12 +40,14 @@ void CubemapDirection(vec3 dir, out int face, out vec2 localUV) {
             localUV = vec2(-dir.z, -dir.y) / absDir.x;
         }
     } else if (absDir.y >= absDir.x && absDir.y >= absDir.z) {
+        // ffmpeg v360 face orientation (c3x2, c6x1, eac): the edge shared with the front face is the bottom of the
+        // top face and the top of the bottom face.
         if (dir.y > 0.0) {
             face = 2; // Top (+Y)
-            localUV = vec2(dir.x, dir.z) / absDir.y;
+            localUV = vec2(dir.x, -dir.z) / absDir.y;
         } else {
             face = 3; // Bottom (-Y)
-            localUV = vec2(dir.x, -dir.z) / absDir.y;
+            localUV = vec2(dir.x, dir.z) / absDir.y;
         }
     } else {
         if (dir.z < 0.0) {

@@ -229,6 +229,11 @@ pub fn playback_active() -> bool {
     LIVE_PLAYBACK_SESSIONS.load(Ordering::SeqCst) > 0
 }
 
+/// Video MediaCodec sessions held by playback right now, across every player handle.
+pub fn live_playback_sessions() -> usize {
+    LIVE_PLAYBACK_SESSIONS.load(Ordering::SeqCst)
+}
+
 impl PlaybackSession {
     fn is_playing(&self) -> bool {
         self.generation.is_playing()
@@ -361,6 +366,9 @@ pub struct PlaybackController {
     // T7.6 — idioma do sistema (ex.: "pt-BR"), usado para auto-selecionar uma
     // faixa embutida quando o usuário não escolheu nenhuma.
     preferred_subtitle_language: Option<String>,
+    // Second-screen player (#48): decodes video only, so two players never need audio mixing,
+    // and leaves the *_THREAD_TID statics to the primary, whose threads C++ registers with XR.
+    secondary: bool,
 }
 
 impl PlaybackController {
@@ -407,6 +415,15 @@ impl PlaybackController {
             subtitle_offset_ms: 0,
             available_subtitle_tracks: Vec::new(),
             preferred_subtitle_language: None,
+            secondary: false,
+        }
+    }
+
+    /// Controller for a non-primary handle; see the `secondary` field.
+    pub fn new_secondary() -> Self {
+        Self {
+            secondary: true,
+            ..Self::new()
         }
     }
 
@@ -740,6 +757,9 @@ impl PlaybackController {
             };
         }
 
+        if self.secondary {
+            demuxer.audio_stream_index = None;
+        }
         let mut audio_decoder = demuxer
             .audio_stream_index
             .and_then(|idx| AudioDecoder::new(&demuxer.input_context, idx).ok());
@@ -883,10 +903,13 @@ impl PlaybackController {
         };
         let subtitles_d = self.subtitles.clone();
 
+        let publish_thread_tids = !self.secondary;
         // Thread 1: Demuxer
         let sync_d = sync_manager.clone();
         let demux_thread = thread::spawn(move || {
-            DEMUX_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            if publish_thread_tids {
+                DEMUX_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            }
             // Ultima posicao de video (em segundos) que efetivamente saiu do
             // demuxer com sucesso — alvo da retomada apos erro de leitura
             // (ver READ_ERROR_MAX_RESUME_ATTEMPTS). Comeca em start_time
@@ -1129,7 +1152,9 @@ impl PlaybackController {
         let late_skip_sec = media_logic::frame_timing::late_skip_sec_from_fps(video_fps);
         let speed_bits_v = self.speed_bits.clone();
         let video_thread = thread::spawn(move || {
-            VIDEO_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            if publish_thread_tids {
+                VIDEO_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            }
             let mut applied_speed_bits = configured_speed_bits;
             if let Some(sps) = sps_pps {
                 let _ = video_decoder.decode_packet(&sps, 0, 2, |_| true, || {}, || true);
@@ -1402,7 +1427,9 @@ impl PlaybackController {
         }
 
         let audio_thread = thread::spawn(move || {
-            AUDIO_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            if publish_thread_tids {
+                AUDIO_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
+            }
             let mut current_epoch: u64 = 0;
             let mut applied_speed = 1.0f32;
             let mut last_good_audio_pts: i64 = 0;

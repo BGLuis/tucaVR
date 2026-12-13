@@ -76,6 +76,7 @@
 #include "video_layer.h"
 #include "ycbcr_format.h"
 #include "layer_settings.h"
+#include "virtual_screen.h"
 
 static_assert(VK_SAMPLE_COUNT_1_BIT == vrplayer::kMsaaSampleCount1 &&
                   VK_SAMPLE_COUNT_4_BIT == vrplayer::kMsaaSampleCount4,
@@ -218,6 +219,12 @@ static inline std::string get_current_session_id_vk_app() {
 // Bridge Rust: fornece o AHardwareBuffer do frame de video atual e controle de 3D mode.
 extern "C" {
     extern AHardwareBuffer* get_current_video_frame_with_crop(uint64_t* crop);
+    // Second screen (#48/#49): per-handle frame and sample aspect ratio, plus the decoder count for debug logs.
+    extern AHardwareBuffer* get_current_video_frame_with_crop_handle(uint32_t handle, uint64_t* crop);
+    extern uint64_t get_video_sample_aspect_ratio_handle(uint32_t handle);
+    extern uint32_t get_video_is_hdr_handle(uint32_t handle);
+    extern uint32_t playback_handle_load_failed(uint32_t handle);
+    extern uint32_t get_live_playback_session_count();
     extern void get_video_progress(float* current, float* total);
     extern uint32_t get_3d_mode();
     extern uint32_t get_swap_eyes();
@@ -424,6 +431,16 @@ std::atomic<bool> g_requestUiPanelHidden{false};
 std::atomic<bool> g_requestControlsPanelVisible{false};
 std::atomic<bool> g_stopVideoRequested{false};
 std::atomic<bool> g_newVideoSessionRequested{false};
+// Second screen (#49): the JNI thread allocates/frees the player handle and bumps the generation; the render
+// thread drops the screen's frames whenever the generation changes (new source, or closed).
+std::atomic<uint32_t> g_secondScreenHandle{vrplayer::kInvalidPlayerHandle};
+std::atomic<uint32_t> g_secondScreenGeneration{0};
+std::atomic<bool> g_secondScreenTransformRequested{false};
+std::atomic<float> g_requestedSecondScreenPosX{0.0f};
+std::atomic<float> g_requestedSecondScreenPosY{0.0f};
+std::atomic<float> g_requestedSecondScreenPosZ{0.0f};
+// <= 0 asks for the default placement beside the main screen.
+std::atomic<float> g_requestedSecondScreenBoundWidth{0.0f};
 std::atomic<bool> g_modalPanelActive{false};
 std::atomic<bool> g_modalPanelShowRequested{false};
 std::atomic<bool> g_modalPanelHideRequested{false};
@@ -495,6 +512,9 @@ void ResetGlobalState() {
     g_requestControlsPanelVisible.store(false);
     g_stopVideoRequested.store(false);
     g_newVideoSessionRequested.store(false);
+    g_secondScreenHandle.store(vrplayer::kInvalidPlayerHandle);
+    g_secondScreenGeneration.fetch_add(1);
+    g_secondScreenTransformRequested.store(false);
     g_modalPanelActive.store(false);
     g_modalPanelShowRequested.store(false);
     g_modalPanelHideRequested.store(false);
@@ -813,6 +833,29 @@ struct VideoFrame {
     uint64_t lastUsedFrame = 0;
 };
 
+using VideoImageCache = std::unordered_map<AHardwareBuffer*, VideoFrame>;
+
+// Second video screen (#49). Its frames get their own cache, so the two decoders' buffers never evict or alias each
+// other; it shares the main video's YCbCr conversion and pipeline, see UpdateSecondScreenFrame.
+struct SecondScreenState {
+    vrplayer::VirtualScreen screen;
+    VideoImageCache imageCache;
+    uint64_t frameCacheClock = 0;
+    AHardwareBuffer* lastVideoBuffer = nullptr;
+    VideoFrame* activeVideoFrame = nullptr;
+    vrplayer::VideoCropUv videoCropUv;
+    float contentAspect = vrplayer::kDefaultAspectRatio;
+    // HDR transfer code of the second source, for video.frag's tone mapping (0 = SDR).
+    int isHdr = 0;
+    uint32_t generation = 0;
+    bool unavailableNotified = false;
+    // Model-view-projection of the eye being recorded; RenderFrame sets it before each eye's Record* call.
+    Mat4 mvp = Mat4Identity();
+    // Debug log state (docs/DEBUGGING.md): last values printed by LogMultiScreenState.
+    int loggedScreens = -1;
+    uint32_t loggedLiveDecoders = UINT32_MAX;
+};
+
 // Writes a crop into a push constant's `videoCrop` (vec4: offset u, v, scale u, v).
 static void CopyVideoCrop(const vrplayer::VideoCropUv& crop, float (&out)[4]) {
     out[0] = crop.offsetU;
@@ -1126,7 +1169,7 @@ struct AppState {
     VkDeviceMemory curvedVideoVertexMemory = VK_NULL_HANDLE;
     uint32_t curvedVideoVertexCount = 0;
 
-    std::unordered_map<AHardwareBuffer*, VideoFrame> videoImageCache;
+    VideoImageCache videoImageCache;
     // Relogio logico pra LRU de videoImageCache — incrementado a cada
     // acesso (hit ou insercao nova), carimbado em VideoFrame::lastUsedFrame.
     uint64_t videoFrameCacheClock = 0;
@@ -1135,6 +1178,7 @@ struct AppState {
     uint64_t videoFrameSerial = 0;
     VideoLayerState videoLayer;
     VideoFrame* activeVideoFrame = nullptr;
+    SecondScreenState second;
 
     // 3D .cube Color LUT texture & sampler
     uint64_t lutGeneration = 0;
@@ -1544,9 +1588,12 @@ struct AppState {
 
     // Fase 0.3 Seção 2: Grab & Drag da tela virtual (T2.5)
     bool isScreenGrabbed = false;
+    // Screen the grip moves/resizes (vrplayer::kMainScreenIndex or kSecondScreenIndex), set when the grab starts.
+    int grabbedScreen = vrplayer::kMainScreenIndex;
     float grabDistance = 2.0f;
     XrVector3f screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
     bool isHoveringScreen = false;
+    bool isHoveringSecondScreen = false;
 
     // Menu long-press = recenter manual (Etapa 6)
     float menuHoldTime = 0.0f;
@@ -3598,21 +3645,23 @@ void UploadLut3DTexture(AppState& state, const uint8_t* rgba8, uint32_t size) {
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VKR(vkCreateImageView(state.vkDevice, &viewInfo, nullptr, &state.lutImageView));
 
-    // Update existing descriptor sets in videoImageCache
-    for (auto& [buf, frame] : state.videoImageCache) {
-        if (frame.descriptorSet != VK_NULL_HANDLE) {
-            VkDescriptorImageInfo lutDsInfo{};
-            lutDsInfo.sampler = state.lutSampler;
-            lutDsInfo.imageView = state.lutImageView;
-            lutDsInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // Update existing descriptor sets in both screens' frame caches
+    for (VideoImageCache* cache : {&state.videoImageCache, &state.second.imageCache}) {
+        for (auto& [buf, frame] : *cache) {
+            if (frame.descriptorSet != VK_NULL_HANDLE) {
+                VkDescriptorImageInfo lutDsInfo{};
+                lutDsInfo.sampler = state.lutSampler;
+                lutDsInfo.imageView = state.lutImageView;
+                lutDsInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            write.dstSet = frame.descriptorSet;
-            write.dstBinding = 1;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &lutDsInfo;
-            vkUpdateDescriptorSets(state.vkDevice, 1, &write, 0, nullptr);
+                VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                write.dstSet = frame.descriptorSet;
+                write.dstBinding = 1;
+                write.descriptorCount = 1;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                write.pImageInfo = &lutDsInfo;
+                vkUpdateDescriptorSets(state.vkDevice, 1, &write, 0, nullptr);
+            }
         }
     }
 
@@ -3765,14 +3814,14 @@ void CreateYcbcrAndVideoPipeline(AppState& state, const vrplayer::YcbcrFormatKey
     VKR(vkCreateDescriptorSetLayout(
         state.vkDevice, &layoutInfo, nullptr, &state.videoDescriptorSetLayout));
 
-    // --- Descriptor Pool (kVideoImageCacheLimit sets para o cache de frames, 2 desc por set) ---
+    // --- Descriptor Pool (kVideoImageCacheLimit sets per screen's frame cache, 2 descriptors per set) ---
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = static_cast<uint32_t>(kVideoImageCacheLimit * 2);
+    poolSize.descriptorCount = static_cast<uint32_t>(kVideoImageCacheLimit * vrplayer::kMaxScreens * 2);
 
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    poolInfo.maxSets = static_cast<uint32_t>(kVideoImageCacheLimit);
+    poolInfo.maxSets = static_cast<uint32_t>(kVideoImageCacheLimit * vrplayer::kMaxScreens);
     poolInfo.poolSizeCount = 1;
     poolInfo.pPoolSizes = &poolSize;
     VKR(vkCreateDescriptorPool(state.vkDevice, &poolInfo, nullptr, &state.videoDescriptorPool));
@@ -9234,9 +9283,58 @@ static void RecordIntroBackdrop(AppState& state, VkCommandBuffer cmd, VkFramebuf
     vkCmdEndRenderPass(cmd);
 }
 
+// Acquires the second screen's frame from the decoder's queue family. Like the main video's barrier, it must be
+// recorded before the eye's render pass begins.
+static void RecordSecondScreenAcquire(AppState& state, VkCommandBuffer cmd) {
+    const VideoFrame* frame = state.second.activeVideoFrame;
+    if (!SecondScreenShown(state) || frame == nullptr) {
+        return;
+    }
+    VkImageMemoryBarrier imgBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    imgBarrier.srcAccessMask = VK_ACCESS_NONE;
+    imgBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    imgBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imgBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    imgBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+    imgBarrier.dstQueueFamilyIndex = state.vkQueueFamilyIndex;
+    imgBarrier.image = frame->image;
+    imgBarrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                         0, nullptr, 1, &imgBarrier);
+}
+
+// Draws the second screen as an opaque flat quad in the eye buffer, inside the render pass the caller opened. It
+// never uses a direct composition layer: the layer budget and VideoLayerState are the main screen's, and the eye
+// buffer already depth-sorts it against the main screen, its hole and the room.
+static void DrawSecondScreen(AppState& state, VkCommandBuffer cmd) {
+    const VideoFrame* frame = state.second.activeVideoFrame;
+    if (!SecondScreenShown(state) || frame == nullptr) {
+        return;
+    }
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.videoPipeline);
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &state.videoVertexBuffer, &offset);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.videoPipelineLayout, 0, 1,
+                            &frame->descriptorSet, 0, nullptr);
+
+    VideoPushConstants pc{};
+    pc.mvp = state.second.mvp;
+    CopyVideoCrop(state.second.videoCropUv, pc.videoCrop);
+    pc.isHdr = state.second.isHdr;
+    pc.hdrLuminance = get_hdr_luminance();
+    pc.texelWidth = 1.0f / static_cast<float>(frame->width > 0 ? frame->width : 1920);
+    pc.texelHeight = 1.0f / static_cast<float>(frame->height > 0 ? frame->height : 1080);
+    pc.colorTemperature = get_night_mode_enabled() ? -3000.0f : get_color_temperature();
+    vkCmdPushConstants(cmd, state.videoPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(pc), &pc);
+    vkCmdDraw(cmd, 4, 1, 0, 0);
+    CountDrawCall(4);
+}
+
 void RecordFallbackQuad(
     AppState& state, VkCommandBuffer cmd, VkFramebuffer framebuffer, VkExtent2D extent, const Mat4& mvp,
     const Mat4& proj, const Mat4& view, XrVector3f headCenter, XrVector3f eyePos, int eye) {
+    RecordSecondScreenAcquire(state, cmd);
     std::array<VkClearValue, 2> clearValues{};
     // preto quase puro — ambiente escuro de cinema (alpha 0 quando passthrough ativo)
     clearValues[0].color = {{0.02f, 0.02f, 0.05f, PassthroughEnvAlpha(state)}};
@@ -9262,6 +9360,7 @@ void RecordFallbackQuad(
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     DrawEnvironmentIfLoaded(state, cmd, proj, view, headCenter, eyePos, eye);
+    DrawSecondScreen(state, cmd);
 
     if (vrplayer::ShouldDrawFallbackScreenQuad(state.hasActiveMedia)) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, state.pipeline);
@@ -9296,10 +9395,10 @@ void RecordFallbackQuad(
 // Libera todos os recursos Vulkan (VkImage, VkDeviceMemory, VkImageView, descriptor sets)
 // associados aos AHardwareBuffers em cache. Chamado ao parar a reproducao, ao iniciar uma nova
 // sessao de video, ou durante o shutdown do aplicativo.
-void ClearVideoImageCache(AppState& state) {
-    if (state.vkDevice == VK_NULL_HANDLE || state.videoImageCache.empty()) return;
-    LOGI("Cache de video: liberando %zu imagens da GPU", state.videoImageCache.size());
-    for (auto& [buf, frame] : state.videoImageCache) {
+void ClearVideoImageCache(AppState& state, VideoImageCache& cache) {
+    if (state.vkDevice == VK_NULL_HANDLE || cache.empty()) return;
+    LOGI("Cache de video: liberando %zu imagens da GPU", cache.size());
+    for (auto& [buf, frame] : cache) {
         if (frame.descriptorSet != VK_NULL_HANDLE && state.videoDescriptorPool != VK_NULL_HANDLE) {
             vkFreeDescriptorSets(state.vkDevice, state.videoDescriptorPool, 1, &frame.descriptorSet);
             frame.descriptorSet = VK_NULL_HANDLE;
@@ -9317,7 +9416,29 @@ void ClearVideoImageCache(AppState& state) {
             frame.memory = VK_NULL_HANDLE;
         }
     }
-    state.videoImageCache.clear();
+    cache.clear();
+}
+
+void ClearVideoImageCache(AppState& state) {
+    ClearVideoImageCache(state, state.videoImageCache);
+}
+
+// Drops the second screen's imported frames. Its buffers may still be read by frames in flight, so this waits for
+// them first; it runs only when the second screen's source changes or closes.
+void ReleaseSecondScreenFrames(AppState& state) {
+    SecondScreenState& second = state.second;
+    if (!second.imageCache.empty()) {
+        WaitForAllFences(state);
+        ClearVideoImageCache(state, second.imageCache);
+    }
+    second.activeVideoFrame = nullptr;
+    second.lastVideoBuffer = nullptr;
+    second.videoCropUv = {};
+    second.contentAspect = vrplayer::kDefaultAspectRatio;
+    second.isHdr = 0;
+    // The quad follows contentAspect: a new source with the old source's aspect would otherwise keep the old shape.
+    second.screen.scale = vrplayer::ComputeUserBoundFit(second.contentAspect, second.screen.boundWidth);
+    second.unavailableNotified = false;
 }
 
 static void RebuildYcbcrPipelines(AppState& state, const vrplayer::YcbcrFormatKey& key) {
@@ -9326,8 +9447,9 @@ static void RebuildYcbcrPipelines(AppState& state, const vrplayer::YcbcrFormatKe
         VKR(vkQueueWaitIdle(state.vkQueue));
     }
 
-    // 2. Free all cached video frames tied to the old descriptor pool / conversion
+    // 2. Free all cached video frames tied to the old descriptor pool / conversion, the second screen's included
     ClearVideoImageCache(state);
+    ReleaseSecondScreenFrames(state);
 
     // 3. Invalidate direct video layer state and destroy its conversion pipeline
     InvalidateVideoLayerImages(state);
@@ -9381,18 +9503,22 @@ static void RebuildYcbcrPipelines(AppState& state, const vrplayer::YcbcrFormatKe
     state.hasYcbcrKey = true;
 }
 
-// Estagio 3: importa um AHardwareBuffer como VkImage via
-// VK_ANDROID_external_memory_android_hardware_buffer, cria ImageView e
-// aloca um descriptor set para ele. O resultado e armazenado no cache
-// (state.videoImageCache) e o ponteiro para a entrada e retornado.
+// Stage 3: imports an AHardwareBuffer as a VkImage via VK_ANDROID_external_memory_android_hardware_buffer, creates
+// its ImageView and allocates a descriptor set for it. The result is stored in `cache` and a pointer to the entry is
+// returned.
 //
-// Retorna nullptr se o buffer nao puder ser importado (erro de driver, etc.).
-// Neste caso o chamador cai no fallback do quad solido.
-VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
+// Returns nullptr when the buffer cannot be imported (driver error, etc.); the caller then falls back to the solid
+// quad.
+//
+// `allowYcbcrRebuild` is false for the second screen: there is one YCbCr conversion for both screens, and letting
+// each decoder rebuild it for its own format would rebuild it on every alternating frame and wipe the other
+// screen's cache each time. A second-screen frame in another format is not imported (nullptr).
+VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer, VideoImageCache& cache,
+                                  uint64_t& cacheClock, bool allowYcbcrRebuild) {
     // Verificar cache primeiro (equivalente ao m_eglImageCache)
-    auto it = state.videoImageCache.find(buffer);
-    if (it != state.videoImageCache.end()) {
-        it->second.lastUsedFrame = ++state.videoFrameCacheClock;
+    auto it = cache.find(buffer);
+    if (it != cache.end()) {
+        it->second.lastUsedFrame = ++cacheClock;
         return &it->second;
     }
 
@@ -9401,9 +9527,9 @@ VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
     // dizia "LRU" no comentario mas nao era; achado ao investigar por que o
     // logcat de hardware mostrava evicao em todo frame, ver
     // docs/NETWORK-IO-PERFORMANCE.md).
-    if (state.videoImageCache.size() >= kVideoImageCacheLimit) {
-        auto oldest = state.videoImageCache.begin();
-        for (auto candidate = state.videoImageCache.begin(); candidate != state.videoImageCache.end(); ++candidate) {
+    if (cache.size() >= kVideoImageCacheLimit) {
+        auto oldest = cache.begin();
+        for (auto candidate = cache.begin(); candidate != cache.end(); ++candidate) {
             if (candidate->second.lastUsedFrame < oldest->second.lastUsedFrame) {
                 oldest = candidate;
             }
@@ -9422,7 +9548,7 @@ VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
         if (oldFrame.memory != VK_NULL_HANDLE) {
             vkFreeMemory(state.vkDevice, oldFrame.memory, nullptr);
         }
-        state.videoImageCache.erase(oldest);
+        cache.erase(oldest);
         LOGI("Cache de video: evicao de entrada antiga");
     }
 
@@ -9449,6 +9575,9 @@ VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
     // Per-format YCbCr conversion and dependent pipeline rebuild (Issue #151)
     vrplayer::YcbcrFormatKey key = vrplayer::YcbcrFormatKey::FromAndroidProperties(formatProps);
     if (!state.hasYcbcrKey || state.currentYcbcrKey != key) {
+        if (!allowYcbcrRebuild) {
+            return nullptr;
+        }
         LOGI("Video: YCbCr format change detected (model=%d range=%d externalFormat=0x%llx)",
              static_cast<int>(key.ycbcrModel), static_cast<int>(key.ycbcrRange),
              static_cast<unsigned long long>(key.externalFormat));
@@ -9608,10 +9737,14 @@ VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
     LOGI("Cache de video: importado AHardwareBuffer %p (%ux%u)",
          static_cast<void*>(buffer), hwbDesc.width, hwbDesc.height);
 
-    frame.lastUsedFrame = ++state.videoFrameCacheClock;
-    auto [inserted, ok] = state.videoImageCache.emplace(buffer, frame);
+    frame.lastUsedFrame = ++cacheClock;
+    auto [inserted, ok] = cache.emplace(buffer, frame);
     (void)ok;
     return &inserted->second;
+}
+
+VideoFrame* GetOrImportVideoFrame(AppState& state, AHardwareBuffer* buffer) {
+    return GetOrImportVideoFrame(state, buffer, state.videoImageCache, state.videoFrameCacheClock, true);
 }
 
 // Estagio 3: grava o frame de video Flat2D na swapchain via o pipeline de
@@ -9620,6 +9753,7 @@ void RecordVideoFlat(
     AppState& state, VkCommandBuffer cmd, VkFramebuffer framebuffer, VkExtent2D extent,
     const Mat4& mvp, const Mat4& proj, const Mat4& view, XrVector3f headCenter,
     XrVector3f eyePos, int eye, VideoFrame* videoFrame) {
+    RecordSecondScreenAcquire(state, cmd);
     // Transicionar a imagem de video para SHADER_READ_ONLY antes do render pass.
     // O AHardwareBuffer e preenchido pelo MediaCodec fora da fila Vulkan;
     // a barreira garante visibilidade para o fragment shader.
@@ -9707,6 +9841,7 @@ void RecordVideoFlat(
 
     vkCmdDraw(cmd, vertexCount, 1, 0, 0);
     CountDrawCall(vertexCount);
+    DrawSecondScreen(state, cmd);
 
     // Drawn after opaque room + screen for Early-Z / LRZ savings on Adreno.
     DrawSkyboxIfLoaded(state, cmd, proj, view);
@@ -9744,6 +9879,7 @@ void RecordVideoHole(
     AppState& state, VkCommandBuffer cmd, VkFramebuffer framebuffer, VkExtent2D extent,
     const Mat4& mvp, const Mat4& proj, const Mat4& view, XrVector3f headCenter,
     XrVector3f eyePos, int eye, bool sphereMode, bool photo) {
+    RecordSecondScreenAcquire(state, cmd);
     std::array<VkClearValue, 2> clearValues{};
     clearValues[0].color = {{0.0f, 0.0f, 0.0f, sphereMode ? 0.0f : PassthroughEnvAlpha(state)}};
     clearValues[1].depthStencil = {1.0f, 0};
@@ -9785,6 +9921,7 @@ void RecordVideoHole(
         vkCmdPushConstants(cmd, state.pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(holePush), &holePush);
         vkCmdDraw(cmd, vertexCount, 1, 0, 0);
         CountDrawCall(vertexCount);
+        DrawSecondScreen(state, cmd);
 
         // holePipeline writes depth (depthWriteEnable = VK_TRUE), so Early-Z preserves the video hole.
         DrawSkyboxIfLoaded(state, cmd, proj, view);
@@ -9818,6 +9955,7 @@ void RecordStereoFrame(
     AppState& state, VkCommandBuffer cmd, VkFramebuffer fb, VkExtent2D extent,
     const Mat4& mvp, const Mat4& proj, const Mat4& view, XrVector3f headCenter,
     XrVector3f eyePos, bool sphereMode, const Mat4& sphereMvp, int eye, const StereoParams& sp) {
+    RecordSecondScreenAcquire(state, cmd);
     // Barreira de pipeline para o frame de video externo
     VkImageMemoryBarrier imgBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     imgBarrier.srcAccessMask = VK_ACCESS_NONE;
@@ -9925,6 +10063,7 @@ void RecordStereoFrame(
         vkCmdBindVertexBuffers(cmd, 0, 1, &targetVb, &offset);
         vkCmdDraw(cmd, vertexCount, 1, 0, 0);
         CountDrawCall(vertexCount);
+        DrawSecondScreen(state, cmd);
 
         if (!cubemapMode) {
             DrawSkyboxIfLoaded(state, cmd, proj, view);
@@ -10265,6 +10404,92 @@ void UpdateVideoFrame(AppState& state) {
         // The content aspect ratio is the visible area's, times the stream's sample aspect ratio.
         ApplyVideoCrop(state, *state.activeVideoFrame, packedCrop);
         ApplyDynamicAspectRatio(state);
+    }
+}
+
+// Logs the number of open screens and live video decoders whenever either changes. This is the headless check
+// that closing the second screen released its MediaCodec (docs/DEBUGGING.md); the decoder count is a lock-free
+// read, safe every frame.
+static void LogMultiScreenState(AppState& state) {
+    SecondScreenState& second = state.second;
+    const int screens = (state.hasActiveMedia ? 1 : 0) + (second.screen.IsOpen() ? 1 : 0);
+    const uint32_t liveDecoders = get_live_playback_session_count();
+    if (screens == second.loggedScreens && liveDecoders == second.loggedLiveDecoders) {
+        return;
+    }
+    second.loggedScreens = screens;
+    second.loggedLiveDecoders = liveDecoders;
+    LOGI("MultiScreen: screens=%d liveDecoders=%u secondHandle=%d", screens, liveDecoders,
+         second.screen.IsOpen() ? static_cast<int>(second.screen.handle) : -1);
+}
+
+// Second-screen counterpart of UpdateVideoFrame: picks up open/close from the JNI thread, then imports the newest
+// frame of its player handle. Always a flat 2D quad: the 3D mode and quality controller stay the main video's, while
+// the HDR transfer is the second source's own.
+void UpdateSecondScreenFrame(AppState& state) {
+    SecondScreenState& second = state.second;
+    const uint32_t generation = g_secondScreenGeneration.load();
+    if (generation != second.generation) {
+        second.generation = generation;
+        ReleaseSecondScreenFrames(state);
+        const uint32_t handle = g_secondScreenHandle.load();
+        if (state.isScreenGrabbed && state.grabbedScreen == vrplayer::kSecondScreenIndex) {
+            state.isScreenGrabbed = false;
+        }
+        state.isHoveringSecondScreen = false;
+        const bool wasOpen = second.screen.IsOpen();
+        second.screen.handle = handle;
+        if (second.screen.IsOpen() && !wasOpen) {
+            PlaceSecondScreenBesideMain(state);
+        }
+        if (wasOpen || second.screen.IsOpen()) {
+            LOGI("Second screen: %s (handle=%d)", second.screen.IsOpen() ? "source started" : "closed",
+                 second.screen.IsOpen() ? static_cast<int>(handle) : -1);
+        }
+    }
+    LogMultiScreenState(state);
+    if (!second.screen.IsOpen()) {
+        return;
+    }
+    if (!second.unavailableNotified && playback_handle_load_failed(second.screen.handle) != 0) {
+        second.unavailableNotified = true;
+        LOGE("Second screen: source failed to load — asking the app to close it");
+        NotifySecondScreenUnavailable(state, SecondScreenUnavailableReason::LoadFailed);
+        return;
+    }
+
+    uint64_t packedCrop = 0;
+    AHardwareBuffer* buffer = get_current_video_frame_with_crop_handle(second.screen.handle, &packedCrop);
+    // A null buffer keeps the last frame on screen, as UpdateVideoFrame does for the main video.
+    if (buffer == nullptr || buffer == second.lastVideoBuffer) {
+        return;
+    }
+    second.lastVideoBuffer = buffer;
+    // The main video owns the YCbCr conversion; the second screen may set it only while there is none yet.
+    VideoFrame* frame =
+        GetOrImportVideoFrame(state, buffer, second.imageCache, second.frameCacheClock, !state.hasYcbcrKey);
+    if (frame == nullptr) {
+        if (!second.unavailableNotified) {
+            second.unavailableNotified = true;
+            LOGE("Second screen: frame not imported (decoder output format differs from the main video's, or the "
+                 "import failed) — asking the app to close it");
+            NotifySecondScreenUnavailable(state, SecondScreenUnavailableReason::FormatMismatch);
+        }
+        return;
+    }
+    second.activeVideoFrame = frame;
+    second.isHdr = static_cast<int>(get_video_is_hdr_handle(second.screen.handle));
+
+    const vrplayer::VideoCropRect crop = vrplayer::UnpackVideoCrop(packedCrop, frame->width, frame->height);
+    second.videoCropUv = vrplayer::ComputeVideoCropUv(crop, frame->width, frame->height);
+    const float aspect = vrplayer::CalculateContentAspectRatio(
+        crop.Width(), crop.Height(), ScreenMode::Flat2D,
+        vrplayer::UnpackSampleAspectRatio(get_video_sample_aspect_ratio_handle(second.screen.handle)));
+    if (aspect != second.contentAspect) {
+        second.contentAspect = aspect;
+        second.screen.scale = vrplayer::ComputeUserBoundFit(aspect, second.screen.boundWidth);
+        LOGI("Second screen: video %ux%u -> aspect %.3f (scale=%.3fx%.3f)", crop.Width(), crop.Height(), aspect,
+             second.screen.scale.x, second.screen.scale.y);
     }
 }
 
@@ -10784,6 +11009,11 @@ void RenderFrame(AppState& state) {
 
             ApplyLoadedEnvironment(state, state.envLoadedData);
             state.envLoadedData = CpuEnvironmentData{};
+            // The main screen moved to the new room's defaults; a saved second-screen transform, if Kotlin sends one,
+            // is applied once the environment settles and overrides this.
+            if (state.second.screen.IsOpen()) {
+                PlaceSecondScreenBesideMain(state);
+            }
 
             state.envTransitionPhase = EnvironmentTransitionPhase::FADING_IN;
             state.envTransitionStartTime = std::chrono::steady_clock::now();
@@ -10807,13 +11037,21 @@ void RenderFrame(AppState& state) {
         UpdateBrowserPose(state);
         UpdateInteraction(state, frameState.predictedDisplayTime, headCenter, views[0].pose.orientation);
 
-        // Atualiza a orientação da cabeça para o pipeline de áudio espacial (Rust)
-        set_head_pose_orientation(
-            views[0].pose.orientation.x,
-            views[0].pose.orientation.y,
-            views[0].pose.orientation.z,
-            views[0].pose.orientation.w
-        );
+        // Head orientation for the spatial audio pipeline (Rust)
+        {
+            // The adb camera offset (debug builds only) turns the listener with the view, so
+            // Ambisonics head tracking can be checked from a recording without a wearer.
+            XrQuaternionf listener = views[0].pose.orientation;
+            const float dbgYaw = g_debugCameraYaw.load();
+            const float dbgPitch = g_debugCameraPitch.load();
+            if (dbgYaw != 0.0f || dbgPitch != 0.0f) {
+                XrPosef headRotation{views[0].pose.orientation, {0.0f, 0.0f, 0.0f}};
+                listener = QuatFromMat4(Mat4Multiply(
+                    Mat4FromXrPose(headRotation),
+                    Mat4Multiply(Mat4RotationY(dbgYaw), Mat4RotationX(dbgPitch))));
+            }
+            set_head_pose_orientation(listener.x, listener.y, listener.z, listener.w);
+        }
 
         // Estagio 5: leitura do ScreenMode a cada frame (mesmo que o GLES:
         // vr_player_app.cpp:993 "m_screenMode = static_cast<ScreenMode>(get_3d_mode())")
@@ -10857,6 +11095,9 @@ void RenderFrame(AppState& state) {
             Mat4Scale(state.screenScaleX, state.screenScaleY, 1.0f));
         const bool isCurved = (state.screenCurvature > 1e-4f);
         const Mat4 effectiveVideoModel = isCurved ? sceneForScreen.screenModelNoScale : screenModel;
+        const Mat4 secondScreenModel =
+            Mat4Multiply(sceneForScreen.secondScreenModelNoScale,
+                         Mat4Scale(state.second.screen.scale.x, state.second.screen.scale.y, 1.0f));
 
         // Orientação inicial vinda dos metadados do container (MP4 prhd / AVSphericalMapping)
         {
@@ -11118,6 +11359,7 @@ void RenderFrame(AppState& state) {
             const Mat4 proj = Mat4ProjectionFromFov(views[eye].fov, 0.05f, 100.0f);
             const Mat4 mvp  = Mat4Multiply(Mat4Multiply(proj, view), effectiveVideoModel);
             const Mat4 fallbackMvp = Mat4Multiply(Mat4Multiply(proj, view), screenModel);
+            state.second.mvp = Mat4Multiply(Mat4Multiply(proj, view), secondScreenModel);
 
             const int32_t renderW = static_cast<int32_t>(eyeChain.width * state.renderResolutionScale);
             const int32_t renderH = static_cast<int32_t>(eyeChain.height * state.renderResolutionScale);
@@ -11787,6 +12029,7 @@ void DestroyAppResources(AppState& state) {
 
     // 1. Limpar cache de frames de vídeo (YCbCr)
     ClearVideoImageCache(state);
+    ClearVideoImageCache(state, state.second.imageCache);
 
     // Modo Ambiente (halo de luz) — nao usa
     // nenhum handle de propriedade do video/UI, so os seus proprios.
@@ -12448,6 +12691,7 @@ void android_main(android_app* app) {
         UpdateLut(state);
         // Estagio 3: atualizar frame de video antes de renderizar
         UpdateVideoFrame(state);
+        UpdateSecondScreenFrame(state);
         // Estagio 4: atualizar texturas de UI/controles a partir dos AImageReaders
         UpdateUiFrames(state);
         RenderFrame(state);

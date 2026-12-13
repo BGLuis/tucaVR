@@ -8,6 +8,7 @@
 // Ver ADR-002 (revisado) em docs/REQUIREMENTS.md.
 
 use core::playback::PlaybackController;
+use media_logic::player_handles::{self, PlayerHandles, MAX_PLAYERS, PRIMARY_HANDLE};
 use once_cell::sync::Lazy;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -47,7 +48,9 @@ impl log::Log for AndroidLogger {
 
 static ANDROID_LOGGER: AndroidLogger = AndroidLogger;
 
-static CONTROLLER: Lazy<Arc<Mutex<PlaybackController>>> = Lazy::new(|| {
+// One controller per player handle (#48): each owns its decoder, demux/video/audio threads and
+// frame slot. Slot 0 is the primary player, the only one with audio.
+static CONTROLLERS: Lazy<[Arc<Mutex<PlaybackController>>; MAX_PLAYERS]> = Lazy::new(|| {
     // Forcado aqui (nao num JNI_OnLoad — este crate nao tem um) porque
     // CONTROLLER e a primeira coisa que praticamente toda funcao extern "C"
     // deste bridge toca; qualquer thread de sessao (prefetch, demux, decode)
@@ -58,8 +61,43 @@ static CONTROLLER: Lazy<Arc<Mutex<PlaybackController>>> = Lazy::new(|| {
     // Sem isto, panic em thread de fundo morre silencioso: stderr nao vai pro logcat neste app.
     std::panic::set_hook(Box::new(|info| log::error!("PANIC: {info}")));
     core::log::set_error_callback(set_last_playback_error);
-    Arc::new(Mutex::new(PlaybackController::new()))
+    std::array::from_fn(|index| {
+        Arc::new(Mutex::new(if index == PRIMARY_HANDLE as usize {
+            PlaybackController::new()
+        } else {
+            PlaybackController::new_secondary()
+        }))
+    })
 });
+
+// Handle 0. Every extern "C" function without a handle parameter acts on it, so the existing
+// single-screen call sites keep the exact same code path.
+static CONTROLLER: Lazy<Arc<Mutex<PlaybackController>>> =
+    Lazy::new(|| CONTROLLERS[PRIMARY_HANDLE as usize].clone());
+
+static PLAYER_HANDLES: Lazy<Mutex<PlayerHandles>> = Lazy::new(|| Mutex::new(PlayerHandles::new()));
+
+// Latest command per secondary slot. Start/stop run on background threads (like the primary's)
+// and may take the controller lock out of order; a command that is no longer the latest one
+// when it gets the lock does nothing, so a stop queued by closing the second screen can never
+// tear down a source that was started after it.
+static SECONDARY_COMMAND_SEQ: [AtomicU64; MAX_PLAYERS] = [const { AtomicU64::new(0) }; MAX_PLAYERS];
+
+// Command sequence (SECONDARY_COMMAND_SEQ) of the last start that failed to load on a secondary
+// slot, 0 for none. No frame will ever arrive for it, so the render thread polls this to close
+// the second screen instead of leaving an empty quad open (see UpdateSecondScreenFrame). Any
+// later command makes it stale, so a failure can never be reported for a newer source.
+static SECONDARY_FAILED_SEQ: [AtomicU64; MAX_PLAYERS] = [const { AtomicU64::new(0) }; MAX_PLAYERS];
+
+/// Controller of a secondary (non-primary) handle, or `None` for handle 0 and out-of-range
+/// handles. Callers route handle 0 to the original handle-less functions instead.
+fn secondary_controller(handle: u32) -> Option<(usize, &'static Mutex<PlaybackController>)> {
+    if handle == PRIMARY_HANDLE {
+        return None;
+    }
+    let index = player_handles::slot_index(handle)?;
+    Some((index, &CONTROLLERS[index]))
+}
 
 // Anel circular de erros de reprodução (N6). Mantém histórico e preserva polling para Toast.
 static ERROR_RING: Lazy<media_logic::error_ring::ErrorRingBuffer> = Lazy::new(|| {
@@ -863,6 +901,9 @@ static LAST_VIDEO_QUEUE_DEPTH: AtomicU32 = AtomicU32::new(0);
 // (1 << 32) | 1: square pixels until a video reports its SAR.
 static LAST_VIDEO_SAR: AtomicU64 = AtomicU64::new((1 << 32) | 1);
 static LAST_VIDEO_HDR: AtomicU32 = AtomicU32::new(0);
+// Last HDR transfer code sampled per secondary slot, so a contended lock keeps the tone
+// mapping steady instead of falling back to SDR for a frame (as LAST_VIDEO_HDR does).
+static LAST_SECONDARY_HDR: [AtomicU32; MAX_PLAYERS] = [const { AtomicU32::new(0) }; MAX_PLAYERS];
 static LAST_VIDEO_PRESENTATION_PENDING: AtomicU32 = AtomicU32::new(0);
 static LAST_NETWORK_LAST_BLOCK_FETCH_MS: media_logic::session::AtomicF32 =
     media_logic::session::AtomicF32::new(0.0);
@@ -1174,6 +1215,7 @@ pub extern "C" fn on_app_focus_lost() {
             }
         });
     }
+    for_each_secondary_controller(PlaybackController::on_focus_lost);
 }
 
 #[no_mangle]
@@ -1186,6 +1228,24 @@ pub extern "C" fn on_app_focus_gained() {
                 controller.on_focus_gained();
             }
         });
+    }
+    for_each_secondary_controller(PlaybackController::on_focus_gained);
+}
+
+/// Applies `f` to every secondary controller, off the caller's thread when one is busy (same
+/// try_lock-then-spawn pattern as the primary above).
+fn for_each_secondary_controller(f: fn(&mut PlaybackController)) {
+    for controller in CONTROLLERS.iter().skip(PRIMARY_HANDLE as usize + 1) {
+        if let Ok(mut guard) = controller.try_lock() {
+            f(&mut guard);
+        } else {
+            let controller = controller.clone();
+            std::thread::spawn(move || {
+                if let Ok(mut guard) = controller.lock() {
+                    f(&mut guard);
+                }
+            });
+        }
     }
 }
 
@@ -2567,6 +2627,12 @@ pub extern "C" fn reset_process_state() {
             }
         });
     }
+    if let Ok(mut handles) = PLAYER_HANDLES.lock() {
+        handles.reset();
+    }
+    for handle in (PRIMARY_HANDLE + 1)..MAX_PLAYERS as u32 {
+        stop_video_playback_handle(handle);
+    }
     LOADING_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
     FEEDBACK_EVENT.store(0, std::sync::atomic::Ordering::SeqCst);
     SCREEN_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -2626,6 +2692,274 @@ pub extern "C" fn seek_video_playback(position: f32) {
             }
         }
     });
+}
+
+// ============================================================================
+// Player handles (#48): a second, video-only player for the second screen.
+// Handle 0 is routed to the handle-less functions above, so its behaviour is unchanged.
+// The secondary player stays muted and keeps none of the primary's global state (3D mode,
+// quality controller, playback preferences, loading indicator, telemetry caches). Two things
+// are shared on purpose: starting it cancels the primary's scrub-strip generation, and its
+// errors go to the shared error ring under the current session id. The download manager's
+// auto-pause during network playback is one flag driven by the primary only, so a network
+// source on this player does not pause downloads.
+// ============================================================================
+
+/// Reserves a secondary player handle; `u32::MAX` when every slot is taken.
+#[no_mangle]
+pub extern "C" fn playback_handle_allocate() -> u32 {
+    PLAYER_HANDLES
+        .lock()
+        .ok()
+        .and_then(|mut handles| handles.allocate())
+        .unwrap_or(player_handles::INVALID_HANDLE)
+}
+
+/// Stops the handle's playback (in the background, releasing its decoder) and returns its
+/// slot. 1 when freed; 0 for handle 0 or a handle that is not allocated.
+#[no_mangle]
+pub extern "C" fn playback_handle_free(handle: u32) -> u32 {
+    let freed = PLAYER_HANDLES
+        .lock()
+        .is_ok_and(|mut handles| handles.free(handle));
+    if freed {
+        stop_video_playback_handle(handle);
+    }
+    freed as u32
+}
+
+/// 1 when the latest source started on a secondary handle failed to load; 0 while it loads or
+/// plays, and for handle 0, whose errors only reach the error ring.
+#[no_mangle]
+pub extern "C" fn playback_handle_load_failed(handle: u32) -> u32 {
+    secondary_controller(handle).is_some_and(|(index, _)| {
+        let failed = SECONDARY_FAILED_SEQ[index].load(Ordering::SeqCst);
+        failed != 0 && failed == SECONDARY_COMMAND_SEQ[index].load(Ordering::SeqCst)
+    }) as u32
+}
+
+/// Debug (docs/DEBUGGING.md): playback sessions alive across every handle, each holding a
+/// video MediaCodec. Lock-free.
+#[no_mangle]
+pub extern "C" fn get_live_playback_session_count() -> u32 {
+    core::playback::live_playback_sessions() as u32
+}
+
+fn next_secondary_command(index: usize) -> u64 {
+    SECONDARY_COMMAND_SEQ[index].fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn is_latest_secondary_command(index: usize, seq: u64) -> bool {
+    SECONDARY_COMMAND_SEQ[index].load(Ordering::SeqCst) == seq
+}
+
+#[no_mangle]
+pub extern "C" fn start_video_playback_handle(
+    handle: u32,
+    path: *const std::os::raw::c_char,
+    start_time_sec: f32,
+) {
+    let Some((index, controller)) = secondary_controller(handle) else {
+        if handle == PRIMARY_HANDLE {
+            start_video_playback(path, start_time_sec);
+        }
+        return;
+    };
+    if !PLAYER_HANDLES
+        .lock()
+        .is_ok_and(|handles| handles.is_allocated(handle))
+    {
+        unsafe {
+            log(
+                5,
+                &format!("start_video_playback_handle: handle {handle} not allocated"),
+            );
+        }
+        return;
+    }
+    let Some(path_str) = (unsafe { cstr_to_string(path) }) else {
+        return;
+    };
+    // Same reason as in start_smb_playback: a strip generation in flight competes with the
+    // decoder setup for SESSION_SETUP_LOCK.
+    core::thumbnail::cancel_strip_generation();
+    let seq = next_secondary_command(index);
+    std::thread::spawn(move || {
+        let Ok(mut controller) = controller.lock() else {
+            return;
+        };
+        if !is_latest_secondary_command(index, seq) {
+            return;
+        }
+        controller.stop();
+        unsafe {
+            log(4, &format!("Loading video on handle {handle}: {path_str}"));
+        }
+        if let Err(e) = controller.load_at(&path_str, f64::from(start_time_sec)) {
+            unsafe {
+                log(6, &format!("Error loading video on handle {handle}: {e:?}"));
+            }
+            set_last_playback_error(format!("{e:?}"));
+            SECONDARY_FAILED_SEQ[index].store(seq, Ordering::SeqCst);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn stop_video_playback_handle(handle: u32) {
+    let Some((index, controller)) = secondary_controller(handle) else {
+        if handle == PRIMARY_HANDLE {
+            stop_video_playback();
+        }
+        return;
+    };
+    let seq = next_secondary_command(index);
+    std::thread::spawn(move || {
+        if let Ok(mut controller) = controller.lock() {
+            if is_latest_secondary_command(index, seq) {
+                controller.stop();
+            }
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn seek_video_playback_handle(handle: u32, position: f32) {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        if handle == PRIMARY_HANDLE {
+            seek_video_playback(position);
+        }
+        return;
+    };
+    std::thread::spawn(move || {
+        if let Ok(mut controller) = controller.lock() {
+            if let Err(e) = controller.seek(f64::from(position)) {
+                unsafe {
+                    log(6, &format!("Error seeking video on handle {handle}: {e}"));
+                }
+                set_last_playback_error(e);
+            }
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn toggle_play_pause_handle(handle: u32) {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        if handle == PRIMARY_HANDLE {
+            toggle_play_pause();
+        }
+        return;
+    };
+    std::thread::spawn(move || {
+        if let Ok(mut controller) = controller.lock() {
+            controller.toggle_play_pause();
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn get_playback_is_playing_handle(handle: u32) -> u32 {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        return if handle == PRIMARY_HANDLE {
+            get_playback_is_playing()
+        } else {
+            0
+        };
+    };
+    media_logic::session::try_sample_or(controller, 0, |c| c.is_playing() as u32)
+}
+
+/// Per-handle `get_current_video_frame`, with the same try_lock-only contract: null while the
+/// handle's controller is busy loading, never blocking the render loop.
+#[no_mangle]
+pub extern "C" fn get_current_video_frame_handle(handle: u32) -> *mut c_void {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        return if handle == PRIMARY_HANDLE {
+            get_current_video_frame()
+        } else {
+            std::ptr::null_mut()
+        };
+    };
+    media_logic::session::try_sample_or(controller, std::ptr::null_mut(), |c| c.get_current_frame())
+}
+
+/// Per-handle `get_current_video_frame_with_crop` (same crop packing and try_lock contract).
+#[no_mangle]
+pub extern "C" fn get_current_video_frame_with_crop_handle(
+    handle: u32,
+    crop: *mut u64,
+) -> *mut c_void {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        return if handle == PRIMARY_HANDLE {
+            get_current_video_frame_with_crop(crop)
+        } else {
+            std::ptr::null_mut()
+        };
+    };
+    let Ok(controller) = controller.try_lock() else {
+        return std::ptr::null_mut();
+    };
+    let (frame, packed) = controller.get_current_frame_with_crop();
+    if !frame.is_null() && !crop.is_null() {
+        unsafe {
+            *crop = packed;
+        }
+    }
+    frame
+}
+
+/// Per-handle `get_video_sample_aspect_ratio`; square pixels while the controller is busy.
+#[no_mangle]
+pub extern "C" fn get_video_sample_aspect_ratio_handle(handle: u32) -> u64 {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        return if handle == PRIMARY_HANDLE {
+            get_video_sample_aspect_ratio()
+        } else {
+            media_logic::sar::pack_sar(1, 1)
+        };
+    };
+    media_logic::session::try_sample_or(controller, media_logic::sar::pack_sar(1, 1), |c| {
+        let (num, den) = c.video_sar();
+        media_logic::sar::pack_sar(num, den)
+    })
+}
+
+/// Per-handle `get_video_is_hdr`: the transfer code `video.frag` tone-maps with (0 = SDR).
+#[no_mangle]
+pub extern "C" fn get_video_is_hdr_handle(handle: u32) -> u32 {
+    let Some((index, controller)) = secondary_controller(handle) else {
+        return if handle == PRIMARY_HANDLE {
+            get_video_is_hdr()
+        } else {
+            0
+        };
+    };
+    media_logic::session::try_sample_cached(controller, &LAST_SECONDARY_HDR[index], |c| {
+        c.hdr_transfer().shader_code()
+    })
+}
+
+/// Per-handle `get_video_progress`: leaves `current`/`total` untouched under contention.
+#[no_mangle]
+pub extern "C" fn get_video_progress_handle(handle: u32, current: *mut f32, total: *mut f32) {
+    let Some((_, controller)) = secondary_controller(handle) else {
+        if handle == PRIMARY_HANDLE {
+            get_video_progress(current, total);
+        }
+        return;
+    };
+    if let Ok(controller) = controller.try_lock() {
+        let (c, t) = controller.get_progress();
+        unsafe {
+            if !current.is_null() {
+                *current = c as f32;
+            }
+            if !total.is_null() {
+                *total = t as f32;
+            }
+        }
+    }
 }
 
 // Espelho lock-free: chamado todo frame pelo render loop (try_lock, nunca lock()); em

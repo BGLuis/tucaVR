@@ -56,7 +56,8 @@ for this code, given the shape of the existing workspace.
 
 The crate grew well beyond the first four modules. Current modules (each with
 unit tests in the same file): `sync` (`SyncManager`), `audio_resample`,
-`playback_params`, `session`, `frame_timing` (`decide_frame_action`),
+`playback_params`, `player_handles` (the two-player handle table), `session`,
+`frame_timing` (`decide_frame_action`),
 `preroll`, `buffer_gate`, `focus_pause`, `error_ring` (`ErrorRingBuffer`),
 `retry_backoff`, `quality` (adaptive quality controller), `upscaling`,
 `format3d` (3D format detection and the `ScreenMode` index encoding),
@@ -147,6 +148,7 @@ Quest 3 runtime. The script builds the binaries in `native/tests/`, among them:
 | `test_browser_pose` | Placement of the in-app web browser panel (`native/include/browser_pose.h`) |
 | `test_panel_pick` | Back-to-front order of the UI composition layers and ray picking of the frontmost drawn panel (`native/include/panel_pick.h`) |
 | `test_panel_visibility` | Panel mutual exclusion (browser, Full Stats), B/Y/Menu toggles, layer fade without color scale, docked Compact Stats azimuth (`native/include/panel_visibility.h`) |
+| `test_virtual_screen` | Second screen (#49): which screen the laser's grip acts on, room limits, and the default placement beside the main screen (`native/include/virtual_screen.h`) |
 
 They need `g++` and the `libopenxr-dev` package (`sudo apt-get install libopenxr-dev`) for the headers. They can be run with AddressSanitizer enabled through `ENABLE_ASAN=1 ./scripts/test-native-host.sh` (as configured in CI).
 
