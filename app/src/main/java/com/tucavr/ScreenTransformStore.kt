@@ -151,6 +151,48 @@ class ScreenTransformStore(
         editor.apply()
     }
 
+    /**
+     * Second video screen (#49): saved per environment under its own keys, as a position and the width of
+     * its 16:9 bounding box. Null until the user moves or resizes it there; native then places it beside the
+     * main screen.
+     */
+    fun getSecondScreen(environmentId: String): ScreenTransform? {
+        if (!prefs.getBoolean(secondScreenKey(environmentId, KEY_IS_CUSTOMIZED_SUFFIX), false)) {
+            return null
+        }
+        val boundWidth =
+            prefs.getFloat(secondScreenKey(environmentId, KEY_SCALE_X_SUFFIX), DEFAULT_SCALE_X / 2f)
+                .coerceIn(MIN_SCALE_X, MAX_SCALE_X)
+        return ScreenTransform(
+            posX = prefs.getFloat(secondScreenKey(environmentId, KEY_POS_X_SUFFIX), DEFAULT_POS_X).coerceIn(MIN_POS_X, MAX_POS_X),
+            posY = prefs.getFloat(secondScreenKey(environmentId, KEY_POS_Y_SUFFIX), DEFAULT_POS_Y).coerceIn(MIN_POS_Y, MAX_POS_Y),
+            posZ = prefs.getFloat(secondScreenKey(environmentId, KEY_POS_Z_SUFFIX), DEFAULT_POS_Z).coerceIn(MIN_POS_Z, MAX_POS_Z),
+            scaleX = boundWidth,
+            scaleY = boundWidth * (9.0f / 16.0f),
+            isCustomized = true,
+        )
+    }
+
+    fun saveSecondScreen(
+        environmentId: String,
+        posX: Float,
+        posY: Float,
+        posZ: Float,
+        boundWidth: Float,
+    ) {
+        prefs.edit()
+            .putFloat(secondScreenKey(environmentId, KEY_POS_X_SUFFIX), posX.coerceIn(MIN_POS_X, MAX_POS_X))
+            .putFloat(secondScreenKey(environmentId, KEY_POS_Y_SUFFIX), posY.coerceIn(MIN_POS_Y, MAX_POS_Y))
+            .putFloat(secondScreenKey(environmentId, KEY_POS_Z_SUFFIX), posZ.coerceIn(MIN_POS_Z, MAX_POS_Z))
+            .putFloat(secondScreenKey(environmentId, KEY_SCALE_X_SUFFIX), boundWidth.coerceIn(MIN_SCALE_X, MAX_SCALE_X))
+            .putBoolean(secondScreenKey(environmentId, KEY_IS_CUSTOMIZED_SUFFIX), true)
+            .apply()
+    }
+
+    fun resetSecondScreen(environmentId: String) {
+        prefs.edit().putBoolean(secondScreenKey(environmentId, KEY_IS_CUSTOMIZED_SUFFIX), false).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "vrplayer_screen_transform_prefs"
         private const val KEY_LEGACY_POS_X = "screen_pos_x"
@@ -171,6 +213,11 @@ class ScreenTransformStore(
             environmentId: String,
             suffix: String,
         ): String = "screen_${environmentId}_$suffix"
+
+        fun secondScreenKey(
+            environmentId: String,
+            suffix: String,
+        ): String = "second_screen_${environmentId}_$suffix"
 
         // Padrão cinematográfico confortável (60.5° FOV horizontal no Quest 3)
         const val DEFAULT_POS_X = 0.0f

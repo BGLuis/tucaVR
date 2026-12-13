@@ -37,6 +37,7 @@ class SettingsResetterTest {
             ScreenTransformStore(transformPrefs).apply {
                 save(EnvironmentStore.ENV_VOID, 0.5f, 1.8f, -3.0f, 4.0f, 2.25f)
                 save(EnvironmentStore.ENV_CINEMA, 0.2f, 2.7f, -7.0f, 6.2f, 3.4875f)
+                saveSecondScreen(EnvironmentStore.ENV_CINEMA, 3.6f, 2.7f, -7.0f, 3.1f)
             }
         val screenPreferencesStore =
             ScreenPreferencesStore(screenPrefs).apply {
@@ -69,6 +70,7 @@ class SettingsResetterTest {
         assertNull(lutStore.getActiveLutName())
         assertFalse(screenTransformStore.get(EnvironmentStore.ENV_VOID).isCustomized)
         assertFalse(screenTransformStore.get(EnvironmentStore.ENV_CINEMA).isCustomized)
+        assertNull(screenTransformStore.getSecondScreen(EnvironmentStore.ENV_CINEMA))
         assertEquals(ScreenPreferencesStore.Curvature.FLAT, screenPreferencesStore.getCurvature())
         assertEquals(ScreenPreferencesStore.Aspect.DEFAULT, screenPreferencesStore.getAspect())
         assertFalse(screenPreferencesStore.isBedMode())

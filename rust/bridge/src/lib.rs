@@ -895,6 +895,9 @@ static LAST_VIDEO_QUEUE_DEPTH: AtomicU32 = AtomicU32::new(0);
 // (1 << 32) | 1: square pixels until a video reports its SAR.
 static LAST_VIDEO_SAR: AtomicU64 = AtomicU64::new((1 << 32) | 1);
 static LAST_VIDEO_HDR: AtomicU32 = AtomicU32::new(0);
+// Last HDR transfer code sampled per secondary slot, so a contended lock keeps the tone
+// mapping steady instead of falling back to SDR for a frame (as LAST_VIDEO_HDR does).
+static LAST_SECONDARY_HDR: [AtomicU32; MAX_PLAYERS] = [const { AtomicU32::new(0) }; MAX_PLAYERS];
 static LAST_VIDEO_PRESENTATION_PENDING: AtomicU32 = AtomicU32::new(0);
 static LAST_NETWORK_LAST_BLOCK_FETCH_MS: media_logic::session::AtomicF32 =
     media_logic::session::AtomicF32::new(0.0);
@@ -2902,6 +2905,21 @@ pub extern "C" fn get_video_sample_aspect_ratio_handle(handle: u32) -> u64 {
     media_logic::session::try_sample_or(controller, media_logic::sar::pack_sar(1, 1), |c| {
         let (num, den) = c.video_sar();
         media_logic::sar::pack_sar(num, den)
+    })
+}
+
+/// Per-handle `get_video_is_hdr`: the transfer code `video.frag` tone-maps with (0 = SDR).
+#[no_mangle]
+pub extern "C" fn get_video_is_hdr_handle(handle: u32) -> u32 {
+    let Some((index, controller)) = secondary_controller(handle) else {
+        return if handle == PRIMARY_HANDLE {
+            get_video_is_hdr()
+        } else {
+            0
+        };
+    };
+    media_logic::session::try_sample_cached(controller, &LAST_SECONDARY_HDR[index], |c| {
+        c.hdr_transfer().shader_code()
     })
 }
 

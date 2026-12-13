@@ -164,6 +164,35 @@ class VRActivity : NativeActivity() {
         }
     }
 
+    // Second video screen (#49): muted, flat, on the bridge's second player handle. Kotlin keeps only
+    // whether it is open; native owns its transform and frames.
+    var secondScreenOpen = false
+        private set
+
+    /**
+     * Plays [path] (local file or http(s) URL) on the second screen, replacing its source when it is
+     * already open. False when the second player could not start; the GLES fallback build has no
+     * second screen at all.
+     */
+    fun openSecondScreen(path: String): Boolean {
+        if (BuildConfig.GRAPHICS_API != "VULKAN" || !nativeOpenSecondScreen(path)) return false
+        secondScreenOpen = true
+        applySecondScreenTransform()
+        return true
+    }
+
+    fun closeSecondScreen() {
+        if (!secondScreenOpen) return
+        nativeCloseSecondScreen()
+        secondScreenOpen = false
+    }
+
+    // A width of 0 asks native for the default placement beside the main screen.
+    private fun applySecondScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
+        val t = screenTransformStore.getSecondScreen(environmentId)
+        nativeSetSecondScreenTransform(t?.posX ?: 0f, t?.posY ?: 0f, t?.posZ ?: 0f, t?.scaleX ?: 0f)
+    }
+
     // Último `quality_reason` visto em updateDebugHud (chamado ~10x/s pelo C++ via JNI) — usado
     // para disparar o Toast de sobrecarga não-térmica só na transição de entrada em
     // GpuOverload/FramePacingLag, não a cada poll (ver updateDebugHud/maybeWarnQualityOverload).
@@ -342,6 +371,23 @@ class VRActivity : NativeActivity() {
                             if (mode >= 0) nativeSetScreenMode(mode)
                         }
                         ACTION_DEBUG_CYCLE_SCREEN_MODE -> nativeCycle3DMode()
+                        ACTION_DEBUG_OPEN_SECOND_SCREEN -> {
+                            val path = intent.getStringExtra(EXTRA_SECOND_SCREEN_PATH)
+                            if (!path.isNullOrBlank()) {
+                                VRLog.i("debug second screen open: ok=${openSecondScreen(path)}")
+                            }
+                        }
+                        ACTION_DEBUG_CLOSE_SECOND_SCREEN -> closeSecondScreen()
+                        // Not persisted: places the second screen for captures, like SET_CAMERA_OFFSET.
+                        ACTION_DEBUG_MOVE_SECOND_SCREEN ->
+                            if (BuildConfig.GRAPHICS_API == "VULKAN") {
+                                nativeSetSecondScreenTransform(
+                                    intent.getFloatExtra("x", 0f),
+                                    intent.getFloatExtra("y", 0f),
+                                    intent.getFloatExtra("z", 0f),
+                                    intent.getFloatExtra("width", 0f),
+                                )
+                            }
                         ACTION_DEBUG_SET_THERMAL_STATUS -> {
                             val status = intent.getIntExtra(EXTRA_THERMAL_STATUS, -1)
                             if (status >= 0) thermalMonitor.simulateThermalStatus(status)
@@ -412,6 +458,9 @@ class VRActivity : NativeActivity() {
             IntentFilter().apply {
                 addAction(ACTION_DEBUG_SET_SCREEN_MODE)
                 addAction(ACTION_DEBUG_CYCLE_SCREEN_MODE)
+                addAction(ACTION_DEBUG_OPEN_SECOND_SCREEN)
+                addAction(ACTION_DEBUG_CLOSE_SECOND_SCREEN)
+                addAction(ACTION_DEBUG_MOVE_SECOND_SCREEN)
                 addAction(ACTION_DEBUG_SET_THERMAL_STATUS)
                 addAction(ACTION_DEBUG_SET_ENVIRONMENT)
                 addAction(ACTION_DEBUG_CAPTURE_FRAME)
@@ -1065,6 +1114,23 @@ class VRActivity : NativeActivity() {
             activity.runOnUiThread {
                 val targetEnv = envId?.takeIf { it.isNotBlank() } ?: activity.environmentStore.getActiveEnvironment()
                 activity.screenTransformStore.reset(targetEnv)
+                // Native recenters the second screen beside the main one along with it.
+                activity.screenTransformStore.resetSecondScreen(targetEnv)
+            }
+        }
+
+        @JvmStatic
+        fun onNativeSecondScreenTransformChanged(
+            activity: VRActivity,
+            envId: String?,
+            posX: Float,
+            posY: Float,
+            posZ: Float,
+            boundWidth: Float,
+        ) {
+            activity.runOnUiThread {
+                val targetEnv = envId?.takeIf { it.isNotBlank() } ?: activity.environmentStore.getActiveEnvironment()
+                activity.screenTransformStore.saveSecondScreen(targetEnv, posX, posY, posZ, boundWidth)
             }
         }
 
@@ -1081,6 +1147,12 @@ class VRActivity : NativeActivity() {
         // de um video ja tocando via adb, sem relançar o intent/autoplay acima.
         const val ACTION_DEBUG_SET_SCREEN_MODE = "com.tucavr.debug.SET_SCREEN_MODE"
         const val ACTION_DEBUG_CYCLE_SCREEN_MODE = "com.tucavr.debug.CYCLE_SCREEN_MODE"
+
+        // Second screen (#49) from adb, without the headset: open with a file path or URL, close, place.
+        const val ACTION_DEBUG_OPEN_SECOND_SCREEN = "com.tucavr.debug.OPEN_SECOND_SCREEN"
+        const val EXTRA_SECOND_SCREEN_PATH = "path"
+        const val ACTION_DEBUG_CLOSE_SECOND_SCREEN = "com.tucavr.debug.CLOSE_SECOND_SCREEN"
+        const val ACTION_DEBUG_MOVE_SECOND_SCREEN = "com.tucavr.debug.MOVE_SECOND_SCREEN"
         const val ACTION_DEBUG_SET_THERMAL_STATUS = "com.tucavr.debug.SET_THERMAL_STATUS"
         const val EXTRA_THERMAL_STATUS = "status"
         const val ACTION_DEBUG_SET_ENVIRONMENT = "com.tucavr.debug.SET_ENVIRONMENT"
@@ -2044,6 +2116,17 @@ class VRActivity : NativeActivity() {
 
     external fun nativeStopVideo()
 
+    external fun nativeOpenSecondScreen(path: String): Boolean
+
+    external fun nativeCloseSecondScreen()
+
+    external fun nativeSetSecondScreenTransform(
+        posX: Float,
+        posY: Float,
+        posZ: Float,
+        boundWidth: Float,
+    )
+
     external fun nativeSetCustomEnvironmentsDir(dir: String)
 
     external fun nativeValidateEnvironmentFile(path: String): String
@@ -2316,6 +2399,7 @@ class VRActivity : NativeActivity() {
                     transform.scaleY,
                 )
             }
+            if (secondScreenOpen) applySecondScreenTransform(environmentId)
 
             val volume = EnvironmentRegistry.get(environmentId)?.ambientVolume ?: 0.0f
             if (volume > 0.0f) {
@@ -2329,12 +2413,16 @@ class VRActivity : NativeActivity() {
     fun resetScreenPosition() {
         val currentEnv = environmentStore.getActiveEnvironment()
         screenTransformStore.reset(currentEnv)
+        // Native places an open second screen beside the main one again.
+        screenTransformStore.resetSecondScreen(currentEnv)
         nativeResetScreenPosition()
     }
 
     fun recenterAndResetScreen() {
         val currentEnv = environmentStore.getActiveEnvironment()
         screenTransformStore.reset(currentEnv)
+        // Native places an open second screen beside the main one again.
+        screenTransformStore.resetSecondScreen(currentEnv)
         nativeResetScreenPosition()
         nativeRecenter()
     }

@@ -151,7 +151,7 @@ Partially addresses **RF-2D-009** (priority 🟢 Low). `PHASE-0.5-PREMIUM.md` §
 
 - [ ] **T4.1** — Before duplicating positioning mechanics for a second screen, fix the existing defect: the current flat screen (`PHASE-0.1-MVP.md` T3.6) is gated by the grip button and already persists its size/position per environment (`ScreenTransformStore.kt`, covered by `ScreenTransformStoreTest`; the overwrite-on-environment-switch defect was fixed in #124, closing #39). What remains is confirming that behavior on a headset before the mechanics are reused for a second screen.
 
-- [ ] **T4.2** — Implement `MAX_SCREENS = 2` (not 3): second screen reuses thumbstick move/resize mechanics fixed in T4.1, without the glTF positioning ghost configurator of the full Phase 0.5 spec.
+- [ ] **T4.2** — Implement `MAX_SCREENS = 2` (not 3): second screen reuses thumbstick move/resize mechanics fixed in T4.1, without the glTF positioning ghost configurator of the full Phase 0.5 spec. Implemented in #48/#49 with a second screen drawn in the eye buffer; left open until T4.1 confirms the grip mechanics it reuses on a headset. Headless check on a Quest 3 (2026-12-12, build C of the session notes in `docs/HARDWARE-VALIDATION-CHECKLIST.md`, which predates the review fixes; debug broadcasts in `docs/DEBUGGING.md`, n = 3 per case, Void): two different files play together, and `dumpsys media.resource_manager` shows two `c2.qti.avc.decoder` clients, back to one after the second screen closes. With two 1080p streams the compositor holds 90–91 FPS (lowest 1 s sample 90, `App` 1.47 ms). With two 4K streams it also holds 90–91 FPS (lowest 90, `App` 2.28 ms), so the decoder limit was not reached at two. `MOVE_SECOND_SCREEN` moves and resizes the second screen without touching the first. Not verified: moving it by grip, which needs a wearer, and the second screen's own video cadence.
   ```cpp
   // Minimal scope: 2 screens, no auto-layout or positioning ghost.
   struct VirtualScreen {
@@ -223,7 +223,7 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 
 ### Multiple Screens
 - [ ] Single screen positioning/persistence defect fixed (T4.1) before second screen exists
-- [ ] 2 simultaneous screens with independent sources, without noticeable framerate degradation
+- [ ] 2 simultaneous screens with independent sources, without noticeable framerate degradation (headless: two 4K streams kept the app at 90 FPS, see T4.2; the second screen's own cadence and what a wearer notices were not checked)
 
 ### Eye Tracking
 - [x] Scope decision recorded in `REQUIREMENTS.md` and `PHASE-1.0-RELEASE.md` (formally descoped to post-1.0 in #40)
