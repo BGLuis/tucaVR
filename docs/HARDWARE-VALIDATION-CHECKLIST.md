@@ -332,6 +332,19 @@ Validates stereoscopic spherical projections, HDR tonemapping, Meta Quest Super 
   - Run 1: 90 FPS (0.94 ms) | Run 2: 90 FPS (0.94 ms) | Run 3: 90 FPS (1.20 ms). *Lowest 1 s sample: 80, 90, 90.*
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 
+#### Follow-up (2026-12-12, headless)
+
+*Build A (colour, HDR, Space, MQSR with the direct layer, the projections before the fix) and build C (the projections after it, MQSR with the direct layer off) of the 2026-12-12 session notes. Besides the app-swapchain captures, compositor screenshots (`com.oculus.metacam` `TAKE_SCREENSHOT`) show what the compositor outputs, direct layers and compositor filtering included.*
+
+- **Cubemap and EAC up/down faces: fixed on this branch.** `stereo_cubemap.frag` sampled the top and bottom faces mirrored front-to-back against ffmpeg `v360`'s `c3x2`, `c6x1` and `eac` layouts. The earlier session read this as a 180° rotation; it is a mirror, and the fix negates only the face's vertical coordinate. Against the equirect reference of the same frame, SSIM of the up and down faces went from 0.83–0.90 to 0.96–0.98 for Cubemap3x2 and Cubemap6x1 and to 0.94 for EAC3x2, the side faces staying at 0.98–0.99; the "UP"/"DOWN" labels and quadrant colours now match the reference. EAC still shows small kinks, a few pixels, where lines cross a face edge; the cube layouts do not. Still only checked with ffmpeg-made clips: no real YouTube EAC file could be downloaded without signing in.
+- **SDR levels:** the BT.709 gray ramp (Y 0, 33, 70 … 250) now captures at 0, 34, 70, 106, 142, 178, 214, 250, so the gamma lift of the earlier session is gone.
+- **HDR10:** the PQ step ramp captures as 24, 74, 150, 214, 244, 252, 254 (was 93, 149, 199, 233, 248, 253, 254): the low steps are no longer lifted, and the top three still sit within 10 code values, so the brightest highlights stay compressed. An HDR10 test-pattern clip (`hdr10_hevc_10bit_pq.mp4`, 1080p HEVC 10-bit PQ) plays at 90 FPS with saturated bars and no decode error. No real 4K HDR10 footage was played, and grading by eye was not judged.
+- **MQSR / upscaling:** every mode holds 90 FPS (`PERF` renders at 0.8 scale and saves about 0.25 ms). No mode sharpens:
+  - With the default direct video layer, a 4K still with text measures the same in modes 0–3 (Sobel mean 121.9–122.0, n = 3 each, with no mode pattern in the Laplacian variance), and even `PERF` at 0.8 scale looks identical. The flat video bypasses the eye buffer, which is what the upscaling setting acts on.
+  - With the direct layer off (n = 2 each), upscaling softens the video: Laplacian variance 4328 in mode 0, 1800 in `QUAL` and 1088 in `PERF`; Sobel mean 131.8, 107.2 and 97.9. With upscaling on, the projection layer adds `QUALITY_SUPER_SAMPLING` and `AUTO_LAYER_FILTER` to `QUALITY_SHARPENING` (`native/include/layer_settings.h:24-30`), and the softer picture suggests the runtime picks supersampling. Whether that is the cause was not confirmed.
+- **Space environment:** with simulated head motion (yaw ±60°, pitch ±20°, free clocks, n = 3): compositor 90–91 FPS, lowest 1 s sample 90, `App` 3.34–3.37 ms, `smoothed_gpu_time_ms` 2.79–3.25. Idle and 4K playback at 4× MSAA: 90 FPS, n = 5 each (Block 7).
+- **Status:** projection geometry PASSED after the fix (cube layouts; EAC with small edge kinks), Space PASSED, HDR runs but top highlights stay compressed, MQSR FAILED the edge-gain criterion.
+
 ---
 
 ## Block 7: Vulkan MSAA Measurement & Decision — Sub-issue #47
