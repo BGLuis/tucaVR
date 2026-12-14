@@ -57,9 +57,9 @@ pub struct HwDecoder {
     // estes valores de fora sem lock. Ver metrics().
     frames_output: Arc<AtomicU64>,
     frames_dropped: Arc<AtomicU64>,
-    // F4: decode_packet() abaixo retorna
-    // Result, mas o chamador em playback.rs descartava com `let _ = ...` — sem contador, um
-    // erro de decode persistente era indistinguivel de "sem erro nenhum" na telemetria.
+    // F4: without this counter a persistent decode error looked like no error at all in the
+    // telemetry. Counted by every error path of `decode_packet`, `feed_input` and
+    // `try_dequeue_output`; `adopt_metrics` carries it across a decoder reload (#179).
     decode_errors: Arc<AtomicU64>,
 }
 
@@ -98,14 +98,29 @@ impl HwDecoder {
     /// so conta frames RENDERIZADOS — bom pra comparar contra o vidFps do
     /// C++, mas inutil pra saber se o decoder em si esta produzindo no
     /// ritmo certo quando o gargalo esta a montante (rede/demux).
-    /// `decode_errors` (F4): incrementado por `decode_packet` em qualquer um dos seus
-    /// caminhos de erro (codec nao inicializado, queue/dequeue de buffer falhando).
+    /// `decode_errors` (F4): counted by every error path of `decode_packet`, `feed_input` and
+    /// `try_dequeue_output` (codec not initialized, a buffer queue or dequeue failing).
     pub fn metrics(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>) {
         (
             self.frames_output.clone(),
             self.frames_dropped.clone(),
             self.decode_errors.clone(),
         )
+    }
+
+    /// Counts into the counters of the decoder this one replaces (its `metrics()`), so the
+    /// clones `PlaybackController` holds keep counting after a reload.
+    pub fn adopt_metrics(
+        &mut self,
+        (frames_output, frames_dropped, decode_errors): (
+            Arc<AtomicU64>,
+            Arc<AtomicU64>,
+            Arc<AtomicU64>,
+        ),
+    ) {
+        self.frames_output = frames_output;
+        self.frames_dropped = frames_dropped;
+        self.decode_errors = decode_errors;
     }
 
     /// new()+configure()+start() atomicamente sob SESSION_SETUP_LOCK — ver
@@ -391,31 +406,34 @@ impl HwDecoder {
         }
     }
 
-    /// Tenta pegar UM frame de saida pronto, SEM liberar — nao bloqueia
-    /// (timeout 0). `OutputFormatChanged`/`OutputBuffersChanged` sao
-    /// absorvidos aqui (chamando dequeue de novo), como o loop antigo de
-    /// `release_output_frames_with_sync` ja fazia; so `TryAgainLater`
-    /// (nada pronto agora) ou erro devolvem `None`. O frame devolvido fica
-    /// seguro no proprio pool de buffers de saida do MediaCodec ate quem
-    /// chamou decidir a hora certa de liberar via `release_output` — nao e
-    /// copiado, entao a profundidade de quantos ficam pendentes de fora e
-    /// naturalmente limitada por esse pool (`dequeue_input_buffer` comeca
-    /// a bloquear quando ele se esgota), sem precisar de um teto proprio.
-    pub fn try_dequeue_output(&self) -> Option<OutputBuffer<'_>> {
-        let codec = self.codec.as_ref()?;
+    /// Takes ONE ready output frame without releasing it, without blocking (timeout 0).
+    /// `OutputFormatChanged`/`OutputBuffersChanged` are absorbed here by dequeuing again, as
+    /// the old `release_output_frames_with_sync` loop did. `TryAgainLater` (nothing ready yet)
+    /// is `Ok(None)`; an error is returned and counted in `decode_errors`, so the caller can tell
+    /// a failing codec from an idle one (#179). The frame stays in the codec's own output buffer
+    /// pool until the caller releases it with `release_output`; it is not copied, so that pool
+    /// bounds how many stay pending (`dequeue_input_buffer` starts blocking once it runs out).
+    pub fn try_dequeue_output(&self) -> Result<Option<OutputBuffer<'_>>, String> {
+        let codec = self.codec.as_ref().ok_or_else(|| {
+            self.decode_errors.fetch_add(1, Ordering::Relaxed);
+            "Codec not initialized".to_string()
+        })?;
         loop {
             match codec.dequeue_output_buffer(Duration::from_millis(0)) {
                 Ok(DequeuedOutputBufferInfoResult::Buffer(buf)) => {
                     self.frames_output.fetch_add(1, Ordering::Relaxed);
-                    return Some(buf);
+                    return Ok(Some(buf));
                 }
-                Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => return None,
+                Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => return Ok(None),
                 Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                     log_output_format(codec);
                     continue;
                 }
                 Ok(_) => continue,
-                Err(_) => return None,
+                Err(e) => {
+                    self.decode_errors.fetch_add(1, Ordering::Relaxed);
+                    return Err(format!("dequeue_output_buffer error: {:?}", e));
+                }
             }
         }
     }

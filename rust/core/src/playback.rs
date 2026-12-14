@@ -182,6 +182,49 @@ fn cheap_rand_unit() -> f64 {
     (nanos % 1_000_000_000) as f64 / 1_000_000_000.0
 }
 
+/// The failure that retires the current video decoder, or `None` while the run of errors is
+/// still below the reload threshold (see `media_logic::decoder_recovery`).
+fn escalate_decoder_error(
+    recovery: &mut media_logic::decoder_recovery::DecoderRecovery,
+    error: String,
+) -> Option<(media_logic::decoder_recovery::RecoveryAction, String)> {
+    match recovery.on_error() {
+        media_logic::decoder_recovery::RecoveryAction::Continue => None,
+        action => Some((action, error)),
+    }
+}
+
+/// What the video decoder's `MediaFormat` is built from. `MediaFormat` is not `Send` (ndk 0.9),
+/// so the video thread keeps this and builds a new format when it recreates the decoder (#179).
+struct VideoFormatSpec {
+    mime: &'static str,
+    keys: Vec<(&'static str, media_logic::codec::FormatValue)>,
+    color_standard: i32,
+    color_range: Option<i32>,
+    color_transfer: i32,
+}
+
+impl VideoFormatSpec {
+    fn media_format(&self) -> MediaFormat {
+        let mut format = MediaFormat::new();
+        format.set_str("mime", self.mime);
+        // Realtime decoding priority (0 = realtime / low latency).
+        format.set_i32("priority", 0);
+        for (key, value) in &self.keys {
+            match *value {
+                media_logic::codec::FormatValue::I32(v) => format.set_i32(key, v),
+                media_logic::codec::FormatValue::F32(v) => format.set_f32(key, v),
+            }
+        }
+        format.set_i32("color-standard", self.color_standard);
+        if let Some(range) = self.color_range {
+            format.set_i32("color-range", range);
+        }
+        format.set_i32("color-transfer", self.color_transfer);
+        format
+    }
+}
+
 /// Subtrai `amount` de `counter` sem estourar por baixo (satura em 0) —
 /// usado pelos contadores de bytes enfileirados (`video_bytes_queued`/
 /// `audio_bytes_queued`, ver buffer_gate em `load_at`). Um `fetch_sub` cru
@@ -262,8 +305,10 @@ pub fn live_playback_sessions() -> usize {
 }
 
 impl PlaybackSession {
+    /// A session whose threads stopped on their own (#179) is not playing, whatever a play that
+    /// raced with that stop wrote, so the next toggle reaches the reload (see `needs_reload`).
     fn is_playing(&self) -> bool {
-        self.generation.is_playing()
+        self.generation.is_running() && self.generation.is_playing()
     }
 
     fn set_playing(&self, playing: bool) {
@@ -467,7 +512,9 @@ impl PlaybackController {
 
         *self.seek_started_at.lock().unwrap() = Some(Instant::now());
 
-        if let Some(session) = &self.session {
+        // A session stopped by a fatal decoder error may still have its demux thread for a moment;
+        // a SeekTo sent to it would be lost, so such a session takes the reload below.
+        if let Some(session) = self.session.as_ref().filter(|_| !self.needs_reload()) {
             // Signal seek interruption to unblock any waiting read_packet() call
             // and let the top of the demux loop handle the SeekTo command (#173).
             session.generation.trigger_seek();
@@ -703,10 +750,6 @@ impl PlaybackController {
             let _ = demuxer.input_context.seek(target_ts, ..);
         }
 
-        let mut format = MediaFormat::new();
-        format.set_str("mime", mime);
-        // Prioridade de decodificação realtime (0 = realtime / baixa latência)
-        format.set_i32("priority", 0);
         // With realtime priority the codec sizes its clocks and bandwidth from the frame rate
         // (MediaFormat KEY_FRAME_RATE / KEY_OPERATING_RATE). Without it, an 8192x4096 HEVC
         // stream at ~122 Mbps decoded at ~47-57 of 60 fps on Quest 3.
@@ -720,12 +763,6 @@ impl PlaybackController {
             &demuxer.variants,
             f32::from_bits(configured_speed_bits),
         );
-        for (key, value) in &format_keys {
-            match *value {
-                media_logic::codec::FormatValue::I32(v) => format.set_i32(key, v),
-                media_logic::codec::FormatValue::F32(v) => format.set_f32(key, v),
-            }
-        }
         crate::log_info!("decoder format: {:?}", format_keys);
         let max_dim = width.max(height);
 
@@ -734,18 +771,21 @@ impl PlaybackController {
         // que o caminho Vulkan usa pra criar a conversao YCbCr
         // (GetOrImportVideoFrame). Valores de android.media.MediaFormat:
         // COLOR_TRANSFER_SDR_VIDEO=3, COLOR_TRANSFER_ST2084=6, COLOR_TRANSFER_HLG=7.
-        format.set_i32(
-            "color-standard",
-            media_logic::color::media_format_color_standard(transfer_function, avcol_spc, height),
-        );
-        if let Some(range) = media_logic::color::media_format_color_range(avcol_range) {
-            format.set_i32("color-range", range);
-        }
-        match transfer_function {
-            media_logic::color::TransferFunction::Sdr => format.set_i32("color-transfer", 3),
-            media_logic::color::TransferFunction::Pq => format.set_i32("color-transfer", 6),
-            media_logic::color::TransferFunction::Hlg => format.set_i32("color-transfer", 7),
-        }
+        let format_spec = VideoFormatSpec {
+            mime,
+            keys: format_keys,
+            color_standard: media_logic::color::media_format_color_standard(
+                transfer_function,
+                avcol_spc,
+                height,
+            ),
+            color_range: media_logic::color::media_format_color_range(avcol_range),
+            color_transfer: match transfer_function {
+                media_logic::color::TransferFunction::Sdr => 3,
+                media_logic::color::TransferFunction::Pq => 6,
+                media_logic::color::TransferFunction::Hlg => 7,
+            },
+        };
 
         if max_dim >= 7000 && video_fps > 30.0 {
             crate::log_warn!(
@@ -754,8 +794,12 @@ impl PlaybackController {
             );
         }
 
-        let video_decoder = HwDecoder::new_configured_and_started(mime, &format, window.as_ref())
-            .map_err(|e| e.to_string())?;
+        let video_decoder = HwDecoder::new_configured_and_started(
+            mime,
+            &format_spec.media_format(),
+            window.as_ref(),
+        )
+        .map_err(|e| e.to_string())?;
         let (frames_output, frames_dropped, decode_errors) = video_decoder.metrics();
         self.frames_output = Some(frames_output);
         self.frames_dropped = Some(frames_dropped);
@@ -1221,14 +1265,26 @@ impl PlaybackController {
         let video_present_pending_v = self.video_present_pending.clone();
         let late_skip_sec = media_logic::frame_timing::late_skip_sec_from_fps(video_fps);
         let speed_bits_v = self.speed_bits.clone();
+        let interrupt_v = generation.interrupt_handle();
+        let audio_output_v = self.audio_output.clone();
         let video_thread = thread::spawn(move || {
             if publish_thread_tids {
                 VIDEO_THREAD_TID.store(unsafe { libc::gettid() }, Ordering::Relaxed);
             }
             let mut applied_speed_bits = configured_speed_bits;
-            if let Some(sps) = sps_pps {
-                let _ = video_decoder.decode_packet(&sps, 0, 2, |_| true, || {}, || true);
-            }
+            let send_codec_config = |decoder: &HwDecoder| {
+                if let Some(sps) = &sps_pps {
+                    let _ = decoder.decode_packet(
+                        sps,
+                        0,
+                        2,
+                        |_| true,
+                        || {},
+                        || *is_running_v.lock().unwrap(),
+                    );
+                }
+            };
+            send_codec_config(&video_decoder);
 
             let mut current_epoch: u64 = 0;
             let mut preroll = media_logic::preroll::PrerollState::idle();
@@ -1236,249 +1292,331 @@ impl PlaybackController {
             let mut catchup_packets: u32 = 0;
             // Marca troca de epoca (seek) pra detectar fila de video vazia logo em seguida (rede lenta).
             let mut last_epoch_change_at: Option<std::time::Instant> = None;
-            // Frames que o MediaCodec ja decodificou mas ainda NAO foram
-            // liberados/mostrados — seguram lugar no proprio pool de
-            // buffers de saida do codec (nao sao copias). Existir isto e o
-            // que permite continuar alimentando o proximo pacote de
-            // entrada (abaixo) em vez de ficar preso num sleep unico
-            // esperando a hora de mostrar o frame anterior — o sleep de
-            // sincronismo (passo 2) agora so espera em fatias curtas
-            // (PRESENT_WAIT_SLICE), voltando sempre pro passo de
-            // alimentar entrada/drenar mais saida. Sempre tratada em
-            // ordem FIFO, igual a ordem de apresentacao que o proprio
-            // MediaCodec ja garante.
-            let mut pending: std::collections::VecDeque<ndk::media::media_codec::OutputBuffer<'_>> =
-                std::collections::VecDeque::new();
-            const PRESENT_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
+            let mut recovery = media_logic::decoder_recovery::DecoderRecovery::default();
+            let mut next_decoder = Some(video_decoder);
+            while let Some(video_decoder) = next_decoder.take() {
+                // Frames que o MediaCodec ja decodificou mas ainda NAO foram
+                // liberados/mostrados — seguram lugar no proprio pool de
+                // buffers de saida do codec (nao sao copias). Existir isto e o
+                // que permite continuar alimentando o proximo pacote de
+                // entrada (abaixo) em vez de ficar preso num sleep unico
+                // esperando a hora de mostrar o frame anterior — o sleep de
+                // sincronismo (passo 2) agora so espera em fatias curtas
+                // (PRESENT_WAIT_SLICE), voltando sempre pro passo de
+                // alimentar entrada/drenar mais saida. Sempre tratada em
+                // ordem FIFO, igual a ordem de apresentacao que o proprio
+                // MediaCodec ja garante.
+                let mut pending: std::collections::VecDeque<
+                    ndk::media::media_codec::OutputBuffer<'_>,
+                > = std::collections::VecDeque::new();
+                const PRESENT_WAIT_SLICE: std::time::Duration =
+                    std::time::Duration::from_millis(10);
 
-            // Libera (mostrando ou descartando) o frame mais antigo
-            // pendente, atualizando a mesma telemetria (av_drift_ms,
-            // acquire_latest_buffer) que o caminho antigo atualizava
-            // inline no sync_callback.
-            macro_rules! release_pending_front {
-                ($render:expr) => {
-                    if let Some(buf) = pending.pop_front() {
-                        let pts_sec = buf.info().presentation_time_us() as f64 / 1_000_000.0;
-                        let _ = video_decoder.release_output(buf, $render);
-                        if $render {
-                            if let Ok(mut tex) = texture_output_clone.lock() {
-                                let _ = tex.acquire_latest_buffer();
+                // Libera (mostrando ou descartando) o frame mais antigo
+                // pendente, atualizando a mesma telemetria (av_drift_ms,
+                // acquire_latest_buffer) que o caminho antigo atualizava
+                // inline no sync_callback.
+                macro_rules! release_pending_front {
+                    ($render:expr) => {
+                        if let Some(buf) = pending.pop_front() {
+                            let pts_sec = buf.info().presentation_time_us() as f64 / 1_000_000.0;
+                            let _ = video_decoder.release_output(buf, $render);
+                            if $render {
+                                if let Ok(mut tex) = texture_output_clone.lock() {
+                                    let _ = tex.acquire_latest_buffer();
+                                }
+                            }
+                            let master_clock = sync_v.get_master_clock();
+                            let inst_drift_ms = ((master_clock - pts_sec) * 1000.0)
+                                .clamp(i32::MIN as f64, i32::MAX as f64);
+                            let prev_drift_ms = f32::from_bits(av_drift_v.load(Ordering::Relaxed));
+                            let smoothed_drift_ms =
+                                media_logic::sync::av_drift_ema_ms(prev_drift_ms, inst_drift_ms);
+                            av_drift_v.store(smoothed_drift_ms.to_bits(), Ordering::Relaxed);
+                        }
+                    };
+                }
+
+                let mut failure: Option<(media_logic::decoder_recovery::RecoveryAction, String)> =
+                    None;
+                loop {
+                    if !*is_running_v.lock().unwrap() {
+                        break;
+                    }
+
+                    // Detecção e reset imediato de época: ao sofrer seek, epoch_v é incrementado.
+                    // Resetar imediatamente no topo do loop garante que:
+                    // 1) pending.clear() elimina frames decodificados velhos (ex.: PTS 60s) que,
+                    //    em seeks para trás, causariam atraso positivo (+50s) no decide_frame_action
+                    //    e livelock permanente (evitando que o passo 3 de leitura nunca fosse atingido).
+                    // 2) video_decoder.flush() descarta buffers em trânsito no hardware MediaCodec.
+                    // 3) preroll.begin() ativa awaiting_landing, permitindo que a thread continue
+                    //    e pouse mesmo com o playback pausado (!is_playing_v).
+                    let latest_epoch = epoch_v.load(Ordering::SeqCst);
+                    if latest_epoch != current_epoch {
+                        current_epoch = latest_epoch;
+                        let _ = video_decoder.flush();
+                        pending.clear();
+                        preroll.begin();
+                        last_epoch_change_at = Some(std::time::Instant::now());
+                    }
+
+                    let speed_bits = speed_bits_v.load(Ordering::Relaxed);
+                    if speed_bits != applied_speed_bits {
+                        applied_speed_bits = speed_bits;
+                        let speed = f32::from_bits(speed_bits);
+                        if let Some(rate) = media_logic::codec::operating_rate(decoder_fps, speed) {
+                            match video_decoder.set_operating_rate(rate) {
+                                Ok(()) => crate::log_info!(
+                                    "decoder operating-rate={rate:.2} (speed {speed:.2}x)"
+                                ),
+                                Err(e) => crate::log_warn!("decoder operating-rate={rate:.2}: {e}"),
                             }
                         }
-                        let master_clock = sync_v.get_master_clock();
-                        let inst_drift_ms = ((master_clock - pts_sec) * 1000.0)
-                            .clamp(i32::MIN as f64, i32::MAX as f64);
-                        let prev_drift_ms = f32::from_bits(av_drift_v.load(Ordering::Relaxed));
-                        let smoothed_drift_ms =
-                            media_logic::sync::av_drift_ema_ms(prev_drift_ms, inst_drift_ms);
-                        av_drift_v.store(smoothed_drift_ms.to_bits(), Ordering::Relaxed);
                     }
-                };
-            }
 
-            loop {
-                if !*is_running_v.lock().unwrap() {
-                    break;
-                }
+                    if !*is_playing_v.lock().unwrap() && !preroll.is_awaiting_landing() {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        continue;
+                    }
 
-                // Detecção e reset imediato de época: ao sofrer seek, epoch_v é incrementado.
-                // Resetar imediatamente no topo do loop garante que:
-                // 1) pending.clear() elimina frames decodificados velhos (ex.: PTS 60s) que,
-                //    em seeks para trás, causariam atraso positivo (+50s) no decide_frame_action
-                //    e livelock permanente (evitando que o passo 3 de leitura nunca fosse atingido).
-                // 2) video_decoder.flush() descarta buffers em trânsito no hardware MediaCodec.
-                // 3) preroll.begin() ativa awaiting_landing, permitindo que a thread continue
-                //    e pouse mesmo com o playback pausado (!is_playing_v).
-                let latest_epoch = epoch_v.load(Ordering::SeqCst);
-                if latest_epoch != current_epoch {
-                    current_epoch = latest_epoch;
-                    let _ = video_decoder.flush();
-                    pending.clear();
-                    preroll.begin();
-                    last_epoch_change_at = Some(std::time::Instant::now());
-                }
-
-                let speed_bits = speed_bits_v.load(Ordering::Relaxed);
-                if speed_bits != applied_speed_bits {
-                    applied_speed_bits = speed_bits;
-                    let speed = f32::from_bits(speed_bits);
-                    if let Some(rate) = media_logic::codec::operating_rate(decoder_fps, speed) {
-                        match video_decoder.set_operating_rate(rate) {
-                            Ok(()) => crate::log_info!(
-                                "decoder operating-rate={rate:.2} (speed {speed:.2}x)"
-                            ),
-                            Err(e) => crate::log_warn!("decoder operating-rate={rate:.2}: {e}"),
+                    // 1. Drena tudo que o MediaCodec ja tiver pronto na saida,
+                    //    sem liberar nada ainda (try_dequeue_output nao
+                    //    bloqueia; para sozinho quando nao ha mais nada pronto
+                    //    agora — o teto de profundidade vem so do pool de
+                    //    buffers de saida do proprio hardware).
+                    loop {
+                        match video_decoder.try_dequeue_output() {
+                            Ok(Some(buf)) => {
+                                recovery.on_success();
+                                pending.push_back(buf);
+                            }
+                            Ok(None) => break,
+                            Err(e) => {
+                                failure = escalate_decoder_error(&mut recovery, e);
+                                break;
+                            }
                         }
                     }
-                }
+                    if failure.is_some() {
+                        break;
+                    }
+                    video_present_pending_v.store(pending.len() as u32, Ordering::Relaxed);
 
-                if !*is_playing_v.lock().unwrap() && !preroll.is_awaiting_landing() {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    continue;
-                }
-
-                // 1. Drena tudo que o MediaCodec ja tiver pronto na saida,
-                //    sem liberar nada ainda (try_dequeue_output nao
-                //    bloqueia; para sozinho quando nao ha mais nada pronto
-                //    agora — o teto de profundidade vem so do pool de
-                //    buffers de saida do proprio hardware).
-                while let Some(buf) = video_decoder.try_dequeue_output() {
-                    pending.push_back(buf);
-                }
-                video_present_pending_v.store(pending.len() as u32, Ordering::Relaxed);
-
-                // 2. Decide o que fazer com o frame mais antigo pendente
-                let mut should_feed_input = pending.len() < 2;
-                if let Some(front) = pending.front() {
-                    let pts_sec = front.info().presentation_time_us() as f64 / 1_000_000.0;
-                    let is_landing = preroll.is_awaiting_landing();
-                    let master_clock = sync_v.get_master_clock();
-                    match media_logic::frame_timing::decide_frame_action(
-                        pts_sec,
-                        master_clock,
-                        is_landing,
-                        late_skip_sec,
-                    ) {
-                        media_logic::frame_timing::FrameAction::WaitThenRender(d) => {
-                            if d <= std::time::Duration::from_millis(15) {
-                                std::thread::sleep(d);
+                    // 2. Decide o que fazer com o frame mais antigo pendente
+                    let mut should_feed_input = pending.len() < 2;
+                    if let Some(front) = pending.front() {
+                        let pts_sec = front.info().presentation_time_us() as f64 / 1_000_000.0;
+                        let is_landing = preroll.is_awaiting_landing();
+                        let master_clock = sync_v.get_master_clock();
+                        match media_logic::frame_timing::decide_frame_action(
+                            pts_sec,
+                            master_clock,
+                            is_landing,
+                            late_skip_sec,
+                        ) {
+                            media_logic::frame_timing::FrameAction::WaitThenRender(d) => {
+                                if d <= std::time::Duration::from_millis(15) {
+                                    std::thread::sleep(d);
+                                    release_pending_front!(true);
+                                    should_feed_input = false;
+                                } else {
+                                    std::thread::sleep(PRESENT_WAIT_SLICE);
+                                }
+                            }
+                            media_logic::frame_timing::FrameAction::Land => {
+                                preroll.take_landing();
+                                sync_v.update_master_clock(pts_sec);
                                 release_pending_front!(true);
                                 should_feed_input = false;
-                            } else {
-                                std::thread::sleep(PRESENT_WAIT_SLICE);
                             }
-                        }
-                        media_logic::frame_timing::FrameAction::Land => {
-                            preroll.take_landing();
-                            sync_v.update_master_clock(pts_sec);
-                            release_pending_front!(true);
-                            should_feed_input = false;
-                        }
-                        media_logic::frame_timing::FrameAction::RenderNow => {
-                            release_pending_front!(true);
-                            should_feed_input = false;
-                        }
-                        media_logic::frame_timing::FrameAction::Drop => {
-                            release_pending_front!(false);
-                            should_feed_input = false;
-                        }
-                    }
-                }
-
-                // Se acabamos de renderizar/descartar ou se já temos frames
-                // decodificados suficientes em fila (>= 2), voltamos imediatamente
-                // ao passo 1 para manter o ritmo de apresentação estável e pontual.
-                if !should_feed_input && !pending.is_empty() {
-                    continue;
-                }
-
-                // 3. Alimenta o proximo pacote de entrada — timeout curto (2ms)
-                //    se ja ha algo pendente aguardando a hora certa, pra
-                //    voltar logo ao passo 2; timeout normal (50ms) se nao
-                //    ha nada pendente (nada a perder esperando mais).
-                let recv_timeout = if pending.is_empty() {
-                    std::time::Duration::from_millis(50)
-                } else {
-                    std::time::Duration::from_millis(2)
-                };
-                match video_rx.recv_timeout(recv_timeout) {
-                    Ok(tagged) => {
-                        // Descontado incondicionalmente, mesmo se o pacote for de
-                        // uma epoca velha e descartado logo abaixo — ele saiu
-                        // fisicamente do canal de qualquer jeito, entao o gate de
-                        // buffer (rodando na thread de demux) precisa saber.
-                        let packet_len = tagged.packet.data().map(|d| d.len()).unwrap_or(0) as u64;
-                        saturating_sub_u64(&video_bytes_queued_v, packet_len);
-                        if tagged.epoch < current_epoch {
-                            continue;
-                        }
-                        if tagged.epoch > current_epoch {
-                            current_epoch = tagged.epoch;
-                            let _ = video_decoder.flush();
-                            // Pos-flush, qualquer OutputBuffer ainda pendente
-                            // aponta pra um indice que o MediaCodec ja
-                            // invalidou/reclamou internamente — descartar SEM
-                            // chamar release_output neles (seria usar um
-                            // handle morto; flush() ja cuida de liberar esses
-                            // slots do lado do codec).
-                            pending.clear();
-                            preroll.begin();
-                            last_epoch_change_at = Some(std::time::Instant::now());
-                        }
-                        let packet = tagged.packet;
-
-                        let was_active = preroll.is_active();
-                        if was_active {
-                            catchup_packets += 1;
-                        }
-
-                        let pts = packet.pts().unwrap_or(0);
-                        let pts_sec = pts as f64 * video_time_base;
-                        let lag = sync_v.get_master_clock() - pts_sec;
-                        if !was_active && lag > CATCH_UP_SKIP_THRESHOLD_SEC && packet.is_key() {
-                            crate::log_info!(
-                                "Video catch-up: retomando decode na keyframe (lag era {lag:.2}s)"
-                            );
-                        }
-                        if preroll.should_skip_packet(
-                            packet.is_key(),
-                            lag,
-                            CATCH_UP_SKIP_THRESHOLD_SEC,
-                        ) {
-                            continue;
-                        }
-
-                        if let Some(data) = packet.data() {
-                            let frame_data = if video_is_nal_based {
-                                crate::nal::convert_avcc_to_annexb(data)
-                            } else {
-                                data.to_vec()
-                            };
-                            // MediaCodec espera presentationTimeUs expressamente em MICROSSEGUNDOS (us).
-                            // Em conteineres como Matroska (MKV), video_time_base e 1/1000 (ms).
-                            // Converter pts para microssegundos reais evita que drivers como Qualcomm C2
-                            // interpretem o delta de ~42ms como 42us e superestimem o framerate para 23809 fps.
-                            let pts_us = (pts_sec * 1_000_000.0).max(0.0) as i64;
-                            let _ = video_decoder.feed_input(
-                                &frame_data,
-                                pts_us,
-                                0,
-                                // Sob pressão (entrada cheia porque estamos
-                                // segurando saída pendente demais): só alivia
-                                // descartando se houver excesso de buffers retidos (>= 4).
-                                // Durante operação normal com fila curta, NUNCA
-                                // ejeta frames prematuramente na tela fora da ordem do PTS.
-                                || {
-                                    if pending.len() >= 4 {
-                                        release_pending_front!(false);
-                                    }
-                                },
-                                || *is_running_v.lock().unwrap(),
-                            );
-                            if was_active && !preroll.is_active() {
-                                if let Some(start) = seek_started_at_v.lock().unwrap().take() {
-                                    let ms = start.elapsed().as_millis().min(u128::from(u32::MAX))
-                                        as u32;
-                                    seek_latency_v.store(ms, Ordering::Relaxed);
-                                    crate::log_info!(
-                                        "seek: landing={ms}ms catchup_packets={catchup_packets}"
-                                    );
-                                }
-                                catchup_packets = 0;
+                            media_logic::frame_timing::FrameAction::RenderNow => {
+                                release_pending_front!(true);
+                                should_feed_input = false;
+                            }
+                            media_logic::frame_timing::FrameAction::Drop => {
+                                release_pending_front!(false);
+                                should_feed_input = false;
                             }
                         }
                     }
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                        if let Some(t) = last_epoch_change_at {
-                            if t.elapsed() < std::time::Duration::from_secs(3) {
-                                crate::log_warn!(
-                                    "seek: fila de video vazia {}ms apos epoca mudar",
-                                    t.elapsed().as_millis()
+
+                    // Se acabamos de renderizar/descartar ou se já temos frames
+                    // decodificados suficientes em fila (>= 2), voltamos imediatamente
+                    // ao passo 1 para manter o ritmo de apresentação estável e pontual.
+                    if !should_feed_input && !pending.is_empty() {
+                        continue;
+                    }
+
+                    // 3. Alimenta o proximo pacote de entrada — timeout curto (2ms)
+                    //    se ja ha algo pendente aguardando a hora certa, pra
+                    //    voltar logo ao passo 2; timeout normal (50ms) se nao
+                    //    ha nada pendente (nada a perder esperando mais).
+                    let recv_timeout = if pending.is_empty() {
+                        std::time::Duration::from_millis(50)
+                    } else {
+                        std::time::Duration::from_millis(2)
+                    };
+                    match video_rx.recv_timeout(recv_timeout) {
+                        Ok(tagged) => {
+                            // Descontado incondicionalmente, mesmo se o pacote for de
+                            // uma epoca velha e descartado logo abaixo — ele saiu
+                            // fisicamente do canal de qualquer jeito, entao o gate de
+                            // buffer (rodando na thread de demux) precisa saber.
+                            let packet_len =
+                                tagged.packet.data().map(|d| d.len()).unwrap_or(0) as u64;
+                            saturating_sub_u64(&video_bytes_queued_v, packet_len);
+                            if tagged.epoch < current_epoch {
+                                continue;
+                            }
+                            if tagged.epoch > current_epoch {
+                                current_epoch = tagged.epoch;
+                                let _ = video_decoder.flush();
+                                // Pos-flush, qualquer OutputBuffer ainda pendente
+                                // aponta pra um indice que o MediaCodec ja
+                                // invalidou/reclamou internamente — descartar SEM
+                                // chamar release_output neles (seria usar um
+                                // handle morto; flush() ja cuida de liberar esses
+                                // slots do lado do codec).
+                                pending.clear();
+                                preroll.begin();
+                                last_epoch_change_at = Some(std::time::Instant::now());
+                            }
+                            let packet = tagged.packet;
+                            if !recovery.accept_packet(packet.is_key()) {
+                                continue;
+                            }
+
+                            let was_active = preroll.is_active();
+                            if was_active {
+                                catchup_packets += 1;
+                            }
+
+                            let pts = packet.pts().unwrap_or(0);
+                            let pts_sec = pts as f64 * video_time_base;
+                            let lag = sync_v.get_master_clock() - pts_sec;
+                            if !was_active && lag > CATCH_UP_SKIP_THRESHOLD_SEC && packet.is_key() {
+                                crate::log_info!(
+                                    "Video catch-up: retomando decode na keyframe (lag era {lag:.2}s)"
                                 );
                             }
+                            if preroll.should_skip_packet(
+                                packet.is_key(),
+                                lag,
+                                CATCH_UP_SKIP_THRESHOLD_SEC,
+                            ) {
+                                continue;
+                            }
+
+                            if let Some(data) = packet.data() {
+                                let frame_data = if video_is_nal_based {
+                                    crate::nal::convert_avcc_to_annexb(data)
+                                } else {
+                                    data.to_vec()
+                                };
+                                // MediaCodec espera presentationTimeUs expressamente em MICROSSEGUNDOS (us).
+                                // Em conteineres como Matroska (MKV), video_time_base e 1/1000 (ms).
+                                // Converter pts para microssegundos reais evita que drivers como Qualcomm C2
+                                // interpretem o delta de ~42ms como 42us e superestimem o framerate para 23809 fps.
+                                let pts_us = (pts_sec * 1_000_000.0).max(0.0) as i64;
+                                let fed = video_decoder.feed_input(
+                                    &frame_data,
+                                    pts_us,
+                                    0,
+                                    // Sob pressão (entrada cheia porque estamos
+                                    // segurando saída pendente demais): só alivia
+                                    // descartando se houver excesso de buffers retidos (>= 4).
+                                    // Durante operação normal com fila curta, NUNCA
+                                    // ejeta frames prematuramente na tela fora da ordem do PTS.
+                                    || {
+                                        if pending.len() >= 4 {
+                                            release_pending_front!(false);
+                                        }
+                                    },
+                                    || *is_running_v.lock().unwrap(),
+                                );
+                                match fed {
+                                    Ok(()) => recovery.on_success(),
+                                    Err(e) => {
+                                        failure = escalate_decoder_error(&mut recovery, e);
+                                        if failure.is_some() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                if was_active && !preroll.is_active() {
+                                    if let Some(start) = seek_started_at_v.lock().unwrap().take() {
+                                        let ms =
+                                            start.elapsed().as_millis().min(u128::from(u32::MAX))
+                                                as u32;
+                                        seek_latency_v.store(ms, Ordering::Relaxed);
+                                        crate::log_info!(
+                                            "seek: landing={ms}ms catchup_packets={catchup_packets}"
+                                        );
+                                    }
+                                    catchup_packets = 0;
+                                }
+                            }
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            if let Some(t) = last_epoch_change_at {
+                                if t.elapsed() < std::time::Duration::from_secs(3) {
+                                    crate::log_warn!(
+                                        "seek: fila de video vazia {}ms apos epoca mudar",
+                                        t.elapsed().as_millis()
+                                    );
+                                }
+                            }
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {}
+                    }
+                }
+
+                drop(pending);
+                let Some((action, error)) = failure else {
+                    break;
+                };
+                let error = match action {
+                    media_logic::decoder_recovery::RecoveryAction::Reload { attempt } => {
+                        crate::log_warn!(
+                            "decoder reload {attempt}/{}: {error}",
+                            media_logic::decoder_recovery::MAX_RELOADS_PER_FILE
+                        );
+                        let metrics = video_decoder.metrics();
+                        // The old codec has to let go of the ImageReader surface before the new
+                        // one connects to it.
+                        drop(video_decoder);
+                        match HwDecoder::new_configured_and_started(
+                            mime,
+                            &format_spec.media_format(),
+                            window.as_ref(),
+                        ) {
+                            Ok(mut decoder) => {
+                                decoder.adopt_metrics(metrics);
+                                send_codec_config(&decoder);
+                                // The new codec starts at the original format's operating rate.
+                                applied_speed_bits = configured_speed_bits;
+                                next_decoder = Some(decoder);
+                                continue;
+                            }
+                            Err(e) => format!("{error}; reload failed: {e}"),
                         }
                     }
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {}
+                    _ => error,
+                };
+                crate::log_error!("decoder failed, stopping playback: {error}");
+                crate::log::report_playback_error(format!("Video decoder failed: {error}"));
+                // Only the video thread leaving would end the demux thread while the clock and the
+                // audio output kept playing over a frozen frame, so the whole session stops.
+                // Stopped before paused: a play from now on finds `needs_reload` true.
+                interrupt_v.trigger_stop();
+                *is_running_v.lock().unwrap() = false;
+                *is_playing_v.lock().unwrap() = false;
+                sync_v.pause();
+                if let Ok(mut ao) = audio_output_v.lock() {
+                    if let Some(audio) = ao.as_mut() {
+                        let _ = audio.pause();
+                    }
                 }
             }
         });
@@ -1720,6 +1858,12 @@ impl PlaybackController {
     /// precisam ficar em sincronia, senao o audio continua tocando
     /// sozinho enquanto o video pausa (ou vice-versa).
     fn set_playing(&mut self, playing: bool) {
+        // Resuming the clock and the audio output over threads that are gone would show a frozen
+        // frame as playing; such a session only restarts through `reload_stopped`.
+        if playing && self.needs_reload() {
+            return;
+        }
+
         if let Some(session) = &self.session {
             session.set_playing(playing);
         }
@@ -1743,6 +1887,27 @@ impl PlaybackController {
 
     pub fn play(&mut self) {
         self.set_playing(true);
+    }
+
+    /// Whether the session's threads stopped on their own after a fatal video decoder error
+    /// (#179), so play cannot resume it and `reload_stopped` has to restart it. Only that path
+    /// leaves a session in place with `is_running` false: `stop` takes the session out.
+    pub fn needs_reload(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| !s.generation.is_running())
+    }
+
+    /// Reloads the file of a session that `needs_reload` where it stopped, playing, as `seek`
+    /// does once the demux thread is gone. It joins the old threads and opens the source again,
+    /// so callers run it off the render and UI threads.
+    pub fn reload_stopped(&mut self) -> Result<(), String> {
+        let Some(path) = self.current_path.clone() else {
+            return Ok(());
+        };
+        let position = self.sync_manager.get_master_clock();
+        self.stop();
+        self.load_at(&path, position).map_err(|e| e.to_string())
     }
 
     /// Estado real da sessao atual (nao um espelho otimista do lado
