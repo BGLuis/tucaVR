@@ -76,3 +76,43 @@ fn dash_segment_base_downloads_media_from_real_server() {
         "SegmentBase deveria ter baixado o arquivo de mídia inteiro (init + blocos), só recebeu {total} bytes — R-02 pode ter regredido"
     );
 }
+
+/// #183: the buffer level `core` publishes through the source's feed reaches the ABR on every
+/// segment download, read live rather than once at open. The test stands in for the demux
+/// thread, publishing a level that changes on every read.
+#[test]
+#[ignore]
+fn dash_abr_receives_the_published_buffer_level_on_each_segment() {
+    let mpd_url = format!("{}/dash/template/manifest.mpd", base_url());
+    let mut source =
+        DashStreamSource::open(&mpd_url).expect("open should succeed against the real MPD");
+    let feed = source.buffer_level_feed();
+    const TARGET_SEC: f64 = 8.0;
+
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut levels: Vec<f64> = Vec::new();
+    for reads in 0.. {
+        feed.publish(((reads % 8) + 1) as f64, TARGET_SEC);
+        let n = source
+            .read(&mut buf)
+            .expect("read should not fail against the real server");
+        if n == 0 {
+            break;
+        }
+        if let Some(level) = source.last_abr_buffer_level()
+            && levels.last() != Some(&level)
+        {
+            levels.push(level);
+        }
+    }
+
+    println!("ABR buffer levels seen per segment download: {levels:?}");
+    assert!(
+        levels.len() >= 2,
+        "the ABR should see the level change between segment downloads, saw {levels:?}"
+    );
+    assert!(
+        levels.iter().all(|&level| level > 0.0 && level <= 1.0),
+        "every level should be in (0, 1], saw {levels:?}"
+    );
+}

@@ -3,7 +3,7 @@
 use super::manifest::{
     DashManifest, DashRepresentation, parse_mpd, resolve_dash_url, resolve_template_url,
 };
-use crate::hls::abr::AdaptiveBitrateManager;
+use crate::hls::abr::{AdaptiveBitrateManager, BufferLevelFeed};
 use crate::prefetch::RangeSource;
 use std::collections::HashMap;
 use std::io;
@@ -61,12 +61,12 @@ pub struct DashStreamSource {
     mpd_url: String,
     manifest: DashManifest,
     abr: AdaptiveBitrateManager<DashRepresentation>,
+    buffer_level: BufferLevelFeed,
     init_segments: HashMap<String, Vec<u8>>,
     active_rep_id: String,
     current_segment_num: u64,
     start_number: u64,
     total_segments: Option<u64>,
-    segment_duration_sec: f64,
     buffer: Vec<u8>,
     buffer_offset: usize,
     virtual_stream_position: u64,
@@ -119,8 +119,7 @@ impl DashStreamSource {
             .cloned()
             .ok_or_else(|| "Nenhuma variante ativa".to_string())?;
 
-        let (start_number, seg_duration, total_segs) =
-            Self::calculate_segment_params(&active_rep, &manifest);
+        let (start_number, total_segs) = Self::calculate_segment_params(&active_rep, &manifest);
 
         let estimated_bytes =
             if active_rep.bandwidth > 0 && manifest.duration_sec.unwrap_or(0.0) > 0.0 {
@@ -134,12 +133,12 @@ impl DashStreamSource {
             mpd_url: normalized,
             manifest,
             abr,
+            buffer_level: BufferLevelFeed::default(),
             init_segments: HashMap::new(),
             active_rep_id: active_rep.id.clone(),
             current_segment_num: start_number,
             start_number,
             total_segments: total_segs,
-            segment_duration_sec: seg_duration,
             buffer: Vec::new(),
             buffer_offset: 0,
             virtual_stream_position: 0,
@@ -168,20 +167,30 @@ impl DashStreamSource {
     fn calculate_segment_params(
         rep: &DashRepresentation,
         manifest: &DashManifest,
-    ) -> (u64, f64, Option<u64>) {
+    ) -> (u64, Option<u64>) {
         if let Some(ref template) = rep.segment_template {
             let timescale = template.timescale.max(1) as f64;
             let duration_units = template.duration.unwrap_or(template.timescale) as f64;
             let seg_dur = (duration_units / timescale).max(0.1);
             let total_segs = manifest.duration_sec.map(|d| (d / seg_dur).ceil() as u64);
-            (template.start_number, seg_dur, total_segs)
+            (template.start_number, total_segs)
         } else {
-            (1, 2.0, None)
+            (1, None)
         }
     }
 
     pub fn mpd_url(&self) -> &str {
         &self.mpd_url
+    }
+
+    /// Handle through which `core` publishes the demux buffer level the ABR decides on.
+    pub fn buffer_level_feed(&self) -> BufferLevelFeed {
+        self.buffer_level.clone()
+    }
+
+    /// Buffer level the ABR received with the last segment download, `None` when unknown.
+    pub fn last_abr_buffer_level(&self) -> Option<f64> {
+        self.abr.last_buffer_level()
     }
 
     pub fn representations(&self) -> &[DashRepresentation] {
@@ -219,10 +228,9 @@ impl DashStreamSource {
             );
             self.active_rep_id = active_rep.id.clone();
             self.has_delivered_init_for_active_rep = false;
-            let (start_number, seg_duration, total_segs) =
+            let (start_number, total_segs) =
                 Self::calculate_segment_params(&active_rep, &self.manifest);
             self.start_number = start_number;
-            self.segment_duration_sec = seg_duration;
             self.total_segments = total_segs;
             self.segment_base_next_offset = Self::segment_base_start_offset(&active_rep);
             self.segment_base_eof = false;
@@ -424,7 +432,7 @@ impl DashStreamSource {
             // Notifica ABR para adaptação de qualidade
             let quality_changed =
                 self.abr
-                    .record_segment_download(data.len(), dur, self.segment_duration_sec);
+                    .record_segment_download(data.len(), dur, self.buffer_level.level());
             if quality_changed {
                 let _ = self.switch_to_active_representation();
             }
