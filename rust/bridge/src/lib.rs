@@ -1222,9 +1222,30 @@ pub extern "C" fn get_last_av_drift_ms() -> f32 {
     })
 }
 
+/// Play on a session stopped by a fatal video decoder error (#179) reloads the file, which joins
+/// threads and opens the source, so it runs in the background like `seek_video_playback`.
+fn reload_stopped_playback() {
+    spawn_loading(|| {
+        if let Ok(mut controller) = CONTROLLER.lock() {
+            if !controller.needs_reload() {
+                return;
+            }
+            match controller.reload_stopped() {
+                Ok(()) => emit_playback_feedback(FEEDBACK_PLAY),
+                Err(e) => set_last_playback_error(e),
+            }
+        }
+    });
+}
+
 #[no_mangle]
 pub extern "C" fn toggle_play_pause() {
     if let Ok(mut controller) = CONTROLLER.try_lock() {
+        if controller.needs_reload() {
+            drop(controller);
+            reload_stopped_playback();
+            return;
+        }
         controller.toggle_play_pause();
         emit_playback_feedback(if controller.is_playing() {
             FEEDBACK_PLAY
@@ -1234,6 +1255,11 @@ pub extern "C" fn toggle_play_pause() {
     } else {
         std::thread::spawn(|| {
             if let Ok(mut controller) = CONTROLLER.lock() {
+                if controller.needs_reload() {
+                    drop(controller);
+                    reload_stopped_playback();
+                    return;
+                }
                 controller.toggle_play_pause();
                 emit_playback_feedback(if controller.is_playing() {
                     FEEDBACK_PLAY
@@ -2932,7 +2958,11 @@ pub extern "C" fn toggle_play_pause_handle(handle: u32) {
     };
     std::thread::spawn(move || {
         if let Ok(mut controller) = controller.lock() {
-            controller.toggle_play_pause();
+            if !controller.needs_reload() {
+                controller.toggle_play_pause();
+            } else if let Err(e) = controller.reload_stopped() {
+                set_last_playback_error(e);
+            }
         }
     });
 }

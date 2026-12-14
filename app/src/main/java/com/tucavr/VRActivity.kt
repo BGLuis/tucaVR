@@ -121,8 +121,12 @@ class VRActivity : NativeActivity() {
         object : Runnable {
             override fun run() {
                 nativeTakeLastPlaybackError()?.let { rawError ->
+                    // The decoder failure goes first: when its reload fails, the message names
+                    // the codec's MIME type, which the unsupported-codec check also matches.
                     val displayMsg =
-                        if (rawError.contains("video/av01", ignoreCase = true) ||
+                        if (rawError.startsWith(VIDEO_DECODER_FAILED_PREFIX)) {
+                            localizedContext().getString(R.string.video_decoder_failed_error)
+                        } else if (rawError.contains("video/av01", ignoreCase = true) ||
                             rawError.contains("video/x-vnd.on2.vp9", ignoreCase = true) ||
                             rawError.contains("não possui suporte de hardware", ignoreCase = true) ||
                             rawError.contains("nao possui suporte de hardware", ignoreCase = true)
@@ -1241,6 +1245,10 @@ class VRActivity : NativeActivity() {
         const val ACTION_DEBUG_GENERATE_SCRUB_STRIP = "com.tucavr.debug.GENERATE_SCRUB_STRIP"
         private const val AUTO_PLAY_DELAY_MS = 3000L
         private const val PLAYBACK_ERROR_POLL_MS = 1000L
+
+        // Prefix of the fatal video decoder error in rust/core/src/playback.rs (#179); the detail
+        // after it stays in logcat.
+        private const val VIDEO_DECODER_FAILED_PREFIX = "Video decoder failed:"
 
         // Dimensões nominais dos VirtualDisplays de UI e Controles (devem bater com o nativo C++).
         const val UI_DISPLAY_WIDTH = 1920

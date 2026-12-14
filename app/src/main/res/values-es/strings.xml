@@ -701,6 +701,7 @@
     <!-- Codec capability & hardware acceleration (T6.1, T6.5) -->
     <string name="codec_hw_unsupported_error">Este dispositivo no tiene soporte de hardware para este códec.</string>
     <string name="codec_generic_unsupported_error">Este códec de video no es compatible con el reproductor.</string>
+    <string name="video_decoder_failed_error">El decodificador de vídeo falló y la reproducción se detuvo. Pulsa reproducir para intentarlo de nuevo.</string>
     <string name="codec_badge_hw">Decodificador HW</string>
     <string name="codec_badge_sw">Solo SW</string>
     <string name="codec_badge_unsupported">No compatible</string>
