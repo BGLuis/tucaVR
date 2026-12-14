@@ -153,12 +153,93 @@ class VRActivity : NativeActivity() {
     val lutStore: LutStore by lazy { LutStore(this) }
     val languageStore: LanguagePreferenceStore by lazy { LanguagePreferenceStore(this) }
     val networkPreferenceStore: NetworkPreferenceStore by lazy { NetworkPreferenceStore(this) }
+    val browserSearchEngineStore: com.tucavr.browser.domain.BrowserSearchEngineStore by lazy {
+        com.tucavr.browser.domain.BrowserSearchEngineStore(this)
+    }
 
     fun applySavedScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
         val t = screenTransformStore.get(environmentId)
         if (t.isCustomized) {
             nativeSetScreenTransform(t.posX, t.posY, t.posZ, t.scaleX, t.scaleY)
         }
+    }
+
+    // Second video screen (#49): muted, flat, on the bridge's second player handle. Kotlin keeps only
+    // whether it is open; native owns its transform and frames.
+    var secondScreenOpen = false
+        private set
+
+    /**
+     * Plays [path] (local file or http(s) URL) on the second screen, replacing its source when it is
+     * already open. False when the second player could not start; the GLES fallback build has no
+     * second screen at all.
+     */
+    fun openSecondScreen(path: String): Boolean {
+        if (BuildConfig.GRAPHICS_API != "VULKAN" || !nativeOpenSecondScreen(path)) return false
+        secondScreenOpen = true
+        applySecondScreenTransform()
+        controlsPresentation?.updateSecondScreenButton()
+        return true
+    }
+
+    fun closeSecondScreen() {
+        if (!secondScreenOpen) return
+        nativeCloseSecondScreen()
+        secondScreenOpen = false
+        controlsPresentation?.updateSecondScreenButton()
+    }
+
+    // Set by the controls bar's second-screen button (#50): the next video the user picks in the file
+    // browser opens on the second screen instead of replacing the main one.
+    var secondScreenPickPending = false
+        private set
+
+    fun onSecondScreenButtonClicked() {
+        when {
+            secondScreenOpen -> closeSecondScreen()
+            secondScreenPickPending -> secondScreenPickPending = false
+            else -> {
+                secondScreenPickPending = true
+                showSecondScreenToast(R.string.player_second_screen_pick_hint)
+                nativeRequestUiPanelVisible()
+            }
+        }
+        controlsPresentation?.updateSecondScreenButton()
+    }
+
+    /**
+     * Takes [source] for a pending second-screen pick. True means the caller must not play it on the main
+     * screen. Playlist advances and in-app browser media always belong to the main screen.
+     */
+    fun consumeSecondScreenPick(source: PlaybackSource): Boolean {
+        if (!secondScreenPickPending || queueDrivenStart || browserDrivenStart) return false
+        secondScreenPickPending = false
+        val path =
+            when (source) {
+                is PlaybackSource.LocalFile -> source.path
+                is PlaybackSource.Http -> source.url
+                is PlaybackSource.Dlna -> source.url
+                // Network shares take their credentials through their own JNI entry points, which have no
+                // second-player variant.
+                else -> null
+            }
+        when {
+            path == null -> showSecondScreenToast(R.string.player_second_screen_unsupported_source)
+            !openSecondScreen(path) -> showSecondScreenToast(R.string.player_second_screen_failed)
+        }
+        requestUiPanelHidden()
+        controlsPresentation?.updateSecondScreenButton()
+        return true
+    }
+
+    fun showSecondScreenToast(messageRes: Int) {
+        Toast.makeText(this, localizedContext().getString(messageRes), Toast.LENGTH_LONG).show()
+    }
+
+    // A width of 0 asks native for the default placement beside the main screen.
+    private fun applySecondScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
+        val t = screenTransformStore.getSecondScreen(environmentId)
+        nativeSetSecondScreenTransform(t?.posX ?: 0f, t?.posY ?: 0f, t?.posZ ?: 0f, t?.scaleX ?: 0f)
     }
 
     // Último `quality_reason` visto em updateDebugHud (chamado ~10x/s pelo C++ via JNI) — usado
@@ -339,6 +420,23 @@ class VRActivity : NativeActivity() {
                             if (mode >= 0) nativeSetScreenMode(mode)
                         }
                         ACTION_DEBUG_CYCLE_SCREEN_MODE -> nativeCycle3DMode()
+                        ACTION_DEBUG_OPEN_SECOND_SCREEN -> {
+                            val path = intent.getStringExtra(EXTRA_SECOND_SCREEN_PATH)
+                            if (!path.isNullOrBlank()) {
+                                VRLog.i("debug second screen open: ok=${openSecondScreen(path)}")
+                            }
+                        }
+                        ACTION_DEBUG_CLOSE_SECOND_SCREEN -> closeSecondScreen()
+                        // Not persisted: places the second screen for captures, like SET_CAMERA_OFFSET.
+                        ACTION_DEBUG_MOVE_SECOND_SCREEN ->
+                            if (BuildConfig.GRAPHICS_API == "VULKAN") {
+                                nativeSetSecondScreenTransform(
+                                    intent.getFloatExtra("x", 0f),
+                                    intent.getFloatExtra("y", 0f),
+                                    intent.getFloatExtra("z", 0f),
+                                    intent.getFloatExtra("width", 0f),
+                                )
+                            }
                         ACTION_DEBUG_SET_THERMAL_STATUS -> {
                             val status = intent.getIntExtra(EXTRA_THERMAL_STATUS, -1)
                             if (status >= 0) thermalMonitor.simulateThermalStatus(status)
@@ -409,6 +507,9 @@ class VRActivity : NativeActivity() {
             IntentFilter().apply {
                 addAction(ACTION_DEBUG_SET_SCREEN_MODE)
                 addAction(ACTION_DEBUG_CYCLE_SCREEN_MODE)
+                addAction(ACTION_DEBUG_OPEN_SECOND_SCREEN)
+                addAction(ACTION_DEBUG_CLOSE_SECOND_SCREEN)
+                addAction(ACTION_DEBUG_MOVE_SECOND_SCREEN)
                 addAction(ACTION_DEBUG_SET_THERMAL_STATUS)
                 addAction(ACTION_DEBUG_SET_ENVIRONMENT)
                 addAction(ACTION_DEBUG_CAPTURE_FRAME)
@@ -931,7 +1032,12 @@ class VRActivity : NativeActivity() {
         nativeKeyboardProxy.postDelayed({
             nativeKeyboardProxy.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            val shown = imm.showSoftInput(nativeKeyboardProxy, InputMethodManager.SHOW_IMPLICIT)
+            VRLog.d(
+                "showNativeKeyboardFor: shown=$shown " +
+                    "proxyDisplay=${nativeKeyboardProxy.display?.displayId} " +
+                    "hasFocus=${nativeKeyboardProxy.hasFocus()}",
+            )
         }, 300L)
     }
 
@@ -1057,8 +1163,46 @@ class VRActivity : NativeActivity() {
             activity.runOnUiThread {
                 val targetEnv = envId?.takeIf { it.isNotBlank() } ?: activity.environmentStore.getActiveEnvironment()
                 activity.screenTransformStore.reset(targetEnv)
+                // Native recenters the second screen beside the main one along with it.
+                activity.screenTransformStore.resetSecondScreen(targetEnv)
             }
         }
+
+        @JvmStatic
+        fun onNativeSecondScreenTransformChanged(
+            activity: VRActivity,
+            envId: String?,
+            posX: Float,
+            posY: Float,
+            posZ: Float,
+            boundWidth: Float,
+        ) {
+            activity.runOnUiThread {
+                val targetEnv = envId?.takeIf { it.isNotBlank() } ?: activity.environmentStore.getActiveEnvironment()
+                activity.screenTransformStore.saveSecondScreen(targetEnv, posX, posY, posZ, boundWidth)
+            }
+        }
+
+        @JvmStatic
+        fun onNativeSecondScreenUnavailable(
+            activity: VRActivity,
+            reason: Int,
+        ) {
+            activity.runOnUiThread {
+                if (!activity.secondScreenOpen) return@runOnUiThread
+                activity.closeSecondScreen()
+                activity.showSecondScreenToast(
+                    if (reason == SECOND_SCREEN_LOAD_FAILED) {
+                        R.string.player_second_screen_failed
+                    } else {
+                        R.string.player_second_screen_format_mismatch
+                    },
+                )
+            }
+        }
+
+        // Reason values of onNativeSecondScreenUnavailable (SecondScreenUnavailableReason in native code).
+        private const val SECOND_SCREEN_LOAD_FAILED = 1
 
         private const val PICK_VIDEO_REQUEST_CODE = 1001
         private const val PICK_ENVIRONMENT_REQUEST_CODE = 1002
@@ -1073,6 +1217,12 @@ class VRActivity : NativeActivity() {
         // de um video ja tocando via adb, sem relançar o intent/autoplay acima.
         const val ACTION_DEBUG_SET_SCREEN_MODE = "com.tucavr.debug.SET_SCREEN_MODE"
         const val ACTION_DEBUG_CYCLE_SCREEN_MODE = "com.tucavr.debug.CYCLE_SCREEN_MODE"
+
+        // Second screen (#49) from adb, without the headset: open with a file path or URL, close, place.
+        const val ACTION_DEBUG_OPEN_SECOND_SCREEN = "com.tucavr.debug.OPEN_SECOND_SCREEN"
+        const val EXTRA_SECOND_SCREEN_PATH = "path"
+        const val ACTION_DEBUG_CLOSE_SECOND_SCREEN = "com.tucavr.debug.CLOSE_SECOND_SCREEN"
+        const val ACTION_DEBUG_MOVE_SECOND_SCREEN = "com.tucavr.debug.MOVE_SECOND_SCREEN"
         const val ACTION_DEBUG_SET_THERMAL_STATUS = "com.tucavr.debug.SET_THERMAL_STATUS"
         const val EXTRA_THERMAL_STATUS = "status"
         const val ACTION_DEBUG_SET_ENVIRONMENT = "com.tucavr.debug.SET_ENVIRONMENT"
@@ -1395,7 +1545,11 @@ class VRActivity : NativeActivity() {
                     )
 
                 activity.browserVirtualDisplay?.display?.let { display ->
-                    val controller = VRBrowserController(activity, width, height, dpi)
+                    // Isolate WebView onto the VirtualDisplay's own DisplayContext so Chromium
+                    // never mutates VRActivity's displayId (which would break InputMethodManager
+                    // for nativeKeyboardProxy on display 0 with b/117267690).
+                    val browserContext = activity.createDisplayContext(display)
+                    val controller = VRBrowserController(browserContext, width, height, dpi)
                     activity.browserController = controller
                     activity.browserPresentation =
                         VRWebBrowserPresentation(
@@ -1694,6 +1848,11 @@ class VRActivity : NativeActivity() {
     // controls are hidden, so the queue only gets there by advancing on its own (#298).
     private var queueDrivenStart = false
 
+    // Set while playback is launched from the in-app browser (#115) so startSession preserves the
+    // suspended browser page and stopPlayback returns directly to it instead of Home.
+    private var browserDrivenStart = false
+    private var returnToBrowserOnPlaybackExit = false
+
     private fun startSession(source: PlaybackSource) {
         val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         currentSessionId = sessionId
@@ -1705,8 +1864,11 @@ class VRActivity : NativeActivity() {
         ambientAudioManager.setDucked(true)
         // The browser and Full Stats would otherwise stay up over the video. A playlist advancing
         // on its own leaves them alone: the user is reading the page or watching the stats (#298).
-        if (!queueDrivenStart) {
+        if (!queueDrivenStart && !browserDrivenStart) {
+            returnToBrowserOnPlaybackExit = false
             closeBrowserSession()
+            runOnUiThread { dismissFullStats() }
+        } else if (browserDrivenStart) {
             runOnUiThread { dismissFullStats() }
         }
         // T7.6: informa o idioma ativo para a auto-selecao de faixa de
@@ -1788,6 +1950,7 @@ class VRActivity : NativeActivity() {
     ) {
         val resolvedSize = if (sizeBytes > 0L) sizeBytes else runCatching { File(filePath).length() }.getOrDefault(0L)
         val source = PlaybackSource.LocalFile(filePath, resolvedSize)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = File(filePath).name)
@@ -1804,6 +1967,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Http(url)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = url)
@@ -1823,6 +1987,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Smb(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1850,6 +2015,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Ftp(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1868,6 +2034,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Sftp(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1894,6 +2061,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Nfs(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1912,6 +2080,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Dlna(server, title, url, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = title)
@@ -1929,6 +2098,7 @@ class VRActivity : NativeActivity() {
         resumeAtMs: Long? = null,
     ) {
         val source = PlaybackSource.Webdav(server, path, sizeBytes)
+        if (consumeSecondScreenPick(source)) return
         updateCurrentPlaybackSource(source)
         startSession(source)
         historyTracker.startTracking(source, title = path.substringAfterLast('/'))
@@ -1999,14 +2169,24 @@ class VRActivity : NativeActivity() {
             debugEventLogWriter.close()
             lastMediaProgressCurrent = 0f
             lastMediaProgressTotal = 0f
+            secondScreenPickPending = false
+            closeSecondScreen()
+            // closeSecondScreen skips the refresh when only a pick was pending.
+            controlsPresentation?.updateSecondScreenButton()
             nativeStopVideo()
             controlsPresentation?.resetPlaybackState()
+            val shouldReturnToBrowser = returnToBrowserOnPlaybackExit
+            returnToBrowserOnPlaybackExit = false
             // Se a Activity estiver finalizando ou destruída, não tenta recarregar painéis
             if (!isFinishing && !isDestroyed) {
-                nativeRequestUiPanelVisible()
-                presentation?.popPlayer()
-                presentation?.loadFiles()
-                presentation?.onPlaybackStopped()
+                if (shouldReturnToBrowser) {
+                    resumeBrowserSession()
+                } else {
+                    nativeRequestUiPanelVisible()
+                    presentation?.popPlayer()
+                    presentation?.loadFiles()
+                    presentation?.onPlaybackStopped()
+                }
             }
         }
     }
@@ -2017,6 +2197,17 @@ class VRActivity : NativeActivity() {
     )
 
     external fun nativeStopVideo()
+
+    external fun nativeOpenSecondScreen(path: String): Boolean
+
+    external fun nativeCloseSecondScreen()
+
+    external fun nativeSetSecondScreenTransform(
+        posX: Float,
+        posY: Float,
+        posZ: Float,
+        boundWidth: Float,
+    )
 
     external fun nativeSetCustomEnvironmentsDir(dir: String)
 
@@ -2290,6 +2481,7 @@ class VRActivity : NativeActivity() {
                     transform.scaleY,
                 )
             }
+            if (secondScreenOpen) applySecondScreenTransform(environmentId)
 
             val volume = EnvironmentRegistry.get(environmentId)?.ambientVolume ?: 0.0f
             if (volume > 0.0f) {
@@ -2303,12 +2495,16 @@ class VRActivity : NativeActivity() {
     fun resetScreenPosition() {
         val currentEnv = environmentStore.getActiveEnvironment()
         screenTransformStore.reset(currentEnv)
+        // Native places an open second screen beside the main one again.
+        screenTransformStore.resetSecondScreen(currentEnv)
         nativeResetScreenPosition()
     }
 
     fun recenterAndResetScreen() {
         val currentEnv = environmentStore.getActiveEnvironment()
         screenTransformStore.reset(currentEnv)
+        // Native places an open second screen beside the main one again.
+        screenTransformStore.resetSecondScreen(currentEnv)
         nativeResetScreenPosition()
         nativeRecenter()
     }
@@ -2325,6 +2521,7 @@ class VRActivity : NativeActivity() {
 
     fun openBrowserSession() {
         runOnUiThread {
+            returnToBrowserOnPlaybackExit = false
             browserPresentation?.navigateToHome()
             nativeSetBrowserActive(true)
         }
@@ -2332,13 +2529,44 @@ class VRActivity : NativeActivity() {
 
     fun closeBrowserSession() {
         runOnUiThread {
+            returnToBrowserOnPlaybackExit = false
             nativeSetBrowserActive(false)
             browserPresentation?.navigateToHome()
+            if (currentPlaybackSource == null && !isFinishing && !isDestroyed) {
+                nativeRequestUiPanelVisible()
+            }
         }
+    }
+
+    private fun suspendBrowserForPlayback() {
+        nativeSetBrowserActive(false)
+        browserPresentation?.suspendForPlayback()
+    }
+
+    private fun resumeBrowserSession() {
+        browserPresentation?.resumeFromPlayback()
+        nativeSetBrowserActive(true)
     }
 
     fun setBrowserGeometryMode(isCurved: Boolean) {
         nativeSetBrowserGeometryMode(isCurved)
+    }
+
+    fun canOpenInMetaBrowser(): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.isMetaBrowserInstalled(this)
+
+    fun openUrlInMetaBrowser(url: String): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.openInMetaBrowser(this, url)
+
+    fun playBrowserMedia(url: String) {
+        runOnUiThread {
+            returnToBrowserOnPlaybackExit = true
+            suspendBrowserForPlayback()
+            browserDrivenStart = true
+            try {
+                playUrl(url)
+            } finally {
+                browserDrivenStart = false
+            }
+        }
     }
 
     val modalStatsCoordinator = ModalStatsCoordinator()

@@ -105,9 +105,32 @@ APK, so it is not an attack surface in that case.
 | Action | Extras | Effect |
 |---|---|---|
 | `com.tucavr.debug.SET_THERMAL_STATUS` | `--ei status <int>` | Simulates a thermal status in `ThermalMonitor`. |
-| `com.tucavr.debug.SET_CAMERA_OFFSET` | `--ef yaw`, `pitch`, `x`, `y`, `z` | Offsets the debug camera (`nativeSetDebugCameraOffset`). |
+| `com.tucavr.debug.SET_CAMERA_OFFSET` | `--ef yaw`, `pitch`, `x`, `y`, `z` | Offsets the debug camera (`nativeSetDebugCameraOffset`). The yaw and pitch also turn the spatial-audio listener, so Ambisonics head tracking can be checked from a compositor recording without a wearer. |
 | `com.tucavr.debug.PLAY_SFTP` | `--es host`, `--ei port` (default 22), `--es path`, `--es user`, `--es password` | Starts SFTP playback without navigating the UI or wearing the headset (reproduces network-stall scenarios in an automated, repeatable way). |
 | `com.tucavr.debug.GENERATE_SCRUB_STRIP` | — | Generates the seekbar scrub strip of the current SMB/SFTP source, as a seekbar drag does, and logs `debug scrub strip: ok=<bool> ms=<duration>` (`VRLog`). The strip is cached per video in memory and in `cache/network_scrub_strips/`: restart the app and delete that folder to measure a cold generation. |
+
+### Second video screen via ADB (debuggable builds)
+
+The second screen (#49) plays a second file, muted, on the bridge's second player handle, beside the main screen. The Vulkan build only. It is drawn only while the main video is flat: sphere modes and photos hide it. It shares the main video's YCbCr conversion, so a file whose decoder output differs from the main one (bit depth, YCbCr model or range) cannot be shown: the app then closes the second screen and says so in a toast, as it does when the file fails to load. These broadcasts drive it without the headset UI:
+
+```bash
+# Open (or replace the source of) the second screen: a local path or an http(s) URL
+adb shell am broadcast -a com.tucavr.debug.OPEN_SECOND_SCREEN --es path /sdcard/Movies/b.mp4
+# Place it for a capture, in scene meters (not saved); width <= 0 puts it back beside the main screen
+adb shell am broadcast -a com.tucavr.debug.MOVE_SECOND_SCREEN --ef x 1.2 --ef y 1.5 --ef z -2.2 --ef width 1.4
+# Close it: frees the player handle, which stops the player and releases its MediaCodec
+adb shell am broadcast -a com.tucavr.debug.CLOSE_SECOND_SCREEN
+```
+
+The open result is logged as `debug second screen open: ok=<bool>` (`VRLog`). The render loop logs the screen and decoder counts whenever either changes. `liveDecoders` counts the playback sessions alive across both players, and each one holds a video `MediaCodec`:
+
+```bash
+adb logcat -s VRPlayerAppVK | grep -E "MultiScreen|Second screen"
+# MultiScreen: screens=2 liveDecoders=2 secondHandle=1   <- both screens playing
+# MultiScreen: screens=1 liveDecoders=1 secondHandle=-1  <- after CLOSE_SECOND_SCREEN
+```
+
+For an independent count, `adb shell dumpsys media.resource_manager` lists the codec resources each process holds.
 
 ### Switching the Virtual Environment via ADB (debuggable builds)
 

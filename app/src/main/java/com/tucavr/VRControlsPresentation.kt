@@ -84,6 +84,7 @@ class VRControlsPresentation(
     private lateinit var btnPrevious: VoidIconButton
     private lateinit var btnNext: VoidIconButton
     private lateinit var btnQueue: VoidIconButton
+    private lateinit var btnSecondScreen: VoidIconButton
 
     private var hudReceiver: android.content.BroadcastReceiver? = null
     private lateinit var timeLabel: TextView
@@ -487,6 +488,17 @@ class VRControlsPresentation(
         if (::titleLabel.isInitialized) {
             titleLabel.setTextIfChanged(title)
         }
+    }
+
+    /** Active while the second screen is open or waiting for its source; a click then closes or cancels it. */
+    fun updateSecondScreenButton() {
+        if (!::btnSecondScreen.isInitialized) return
+        val engaged = activity.secondScreenOpen || activity.secondScreenPickPending
+        btnSecondScreen.style = if (engaged) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+        btnSecondScreen.contentDescription =
+            uiContext.getString(
+                if (activity.secondScreenOpen) R.string.player_btn_second_screen_close else R.string.player_btn_second_screen_open,
+            )
     }
 
     fun resetPlaybackState() {
@@ -1227,6 +1239,27 @@ class VRControlsPresentation(
                 setOnClickListener { toggleMenu(ControlsMenuType.ENVIRONMENT) }
             }
         leftGroup.addView(btnEnvironment)
+
+        btnSecondScreen =
+            VoidIconButton(
+                uiContext,
+                R.drawable.icon_second_screen,
+                VoidButtonStyle.SECONDARY,
+                isCircular = true,
+                isTransparent = true,
+            ).apply {
+                minimumWidth = secondaryIconPx
+                minimumHeight = secondaryIconPx
+                layoutParams =
+                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
+                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
+                    }
+                // The GLES fallback build has no second screen.
+                visibility = if (BuildConfig.GRAPHICS_API == "VULKAN") View.VISIBLE else View.GONE
+                setOnClickListener { activity.onSecondScreenButtonClicked() }
+            }
+        leftGroup.addView(btnSecondScreen)
+        updateSecondScreenButton()
 
         btnQueue =
             VoidIconButton(

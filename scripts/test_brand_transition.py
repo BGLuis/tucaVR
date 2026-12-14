@@ -379,11 +379,11 @@ def test_t1_r1_01():
     1,
     "M1",
     "R1",
-    "Verify presence of committed asset exports (simbolo.svg, logo_final.svg, intro.json, vr_splash.png)",
+    "Verify presence of committed asset exports (simbolo.svg, logo_final.svg, logo_lockup.svg, intro.json, vr_splash.png)",
 )
 def test_t1_r1_02():
     logo_dir = REPO_ROOT / "design" / "logo"
-    required = ["simbolo.svg", "logo_final.svg", "intro.json", "vr_splash.png"]
+    required = ["simbolo.svg", "logo_final.svg", "logo_lockup.svg", "intro.json", "vr_splash.png"]
     missing = [f for f in required if not (logo_dir / f).exists()]
     if missing:
         return False, f"Missing committed exports in design/logo: {missing}"
@@ -422,16 +422,18 @@ def test_t1_r1_03():
     1,
     "M1",
     "R1",
-    "Verify XML syntax and viewBox of simbolo.svg (512x512) and logo_final.svg (778x300)",
+    "Verify XML syntax and viewBox of simbolo.svg (512x512), logo_final.svg (778x300), and logo_lockup.svg (680x228)",
 )
 def test_t1_r1_04():
     logo_dir = REPO_ROOT / "design" / "logo"
     simbolo = logo_dir / "simbolo.svg"
     logo_final = logo_dir / "logo_final.svg"
+    logo_lockup = logo_dir / "logo_lockup.svg"
 
     for path, expected_vb in [
         (simbolo, (512, 512)),
         (logo_final, (778, 300)),
+        (logo_lockup, (680, 228)),
     ]:
         if not path.exists():
             return False, f"File {path.name} does not exist"
@@ -452,7 +454,7 @@ def test_t1_r1_04():
             )
     return (
         True,
-        "simbolo.svg (512x512) and logo_final.svg (778x300) have valid structure and viewBox",
+        "simbolo.svg (512x512), logo_final.svg (778x300), and logo_lockup.svg (680x228) have valid structure and viewBox",
     )
 
 
@@ -763,6 +765,41 @@ def test_t1_r3_05():
 
 
 @register_test(
+    "T1_R3_06_ui_brand_drawables_and_adoption",
+    1,
+    "M2",
+    "R3",
+    "Verify frameless UI brand VectorDrawables exist, pass path/palette bounds, and are used in SidebarView & SettingsScreen",
+)
+def test_t1_r3_06():
+    drawable_dir = REPO_ROOT / "app" / "src" / "main" / "res" / "drawable"
+    for name in ["brand_symbol.xml", "brand_logo_lockup.xml"]:
+        f = drawable_dir / name
+        if not f.exists():
+            return False, f"Missing UI brand VectorDrawable: {name}"
+        content = f.read_text(encoding="utf-8")
+        if "<vector" not in content or "</vector>" not in content:
+            return False, f"{name} is not a valid VectorDrawable"
+        if "#121212" in content.lower():
+            return False, f"{name} must be transparent (found #121212 backdrop fill)"
+        for h in re.findall(r"#[0-9a-fA-F]{6}", content):
+            if h.lower() not in CANONICAL_HEX_SET:
+                return False, f"{name} uses non-canonical color '{h}'"
+        for idx, p in enumerate(re.findall(r'android:pathData=["\']([^"\']+)["\']', content)):
+            if len(p) >= 800:
+                return False, f"{name} path #{idx + 1} has length {len(p)} (>= 800 Lint VectorPath limit)"
+
+    for rel in [
+        "app/src/main/java/com/tucavr/screens/components/SidebarView.kt",
+        "app/src/main/java/com/tucavr/screens/SettingsScreen.kt",
+    ]:
+        src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        if "VoidBrandLogo.lockup" not in src:
+            return False, f"{rel} does not render VoidBrandLogo.lockup"
+    return True, "UI brand VectorDrawables are valid, transparent, lint-safe, and adopted in SidebarView & SettingsScreen"
+
+
+@register_test(
     "T1_R4_01_gradle_lottie_dependency",
     1,
     "M3",
@@ -801,7 +838,7 @@ def test_t1_r4_02():
     1,
     "M3",
     "R4",
-    "Verify intro.json contains valid Lottie schema (v, fr=60, ip=0, op=96, w=1400, h=560, layers)",
+    "Verify intro.json contains valid Lottie schema (v, fr=60, ip=0, op=156, w=1400, h=560, layers)",
 )
 def test_t1_r4_03():
     intro_path = REPO_ROOT / "app" / "src" / "main" / "assets" / "intro.json"
@@ -818,10 +855,10 @@ def test_t1_r4_03():
 
     if data.get("fr") != 60:
         return False, f"intro.json framerate is {data.get('fr')}, expected 60"
-    if (data.get("ip"), data.get("op")) != (0, 96):
+    if (data.get("ip"), data.get("op")) != (0, 156):
         return (
             False,
-            f"intro.json in/out frames are ({data.get('ip')}, {data.get('op')}), expected (0, 96)",
+            f"intro.json in/out frames are ({data.get('ip')}, {data.get('op')}), expected (0, 156)",
         )
     if (data.get("w"), data.get("h")) != (1400, 560):
         return (
@@ -853,7 +890,7 @@ def test_t1_r4_03():
     if not ok:
         return False, f"intro.json violates shape key order constraint: {err}"
 
-    return True, "intro.json conforms strictly to Lottie schema (60 fps, 96 frames, 1400x560, ty-first shapes)"
+    return True, "intro.json conforms strictly to Lottie schema (60 fps, 156 frames, 1400x560, ty-first shapes)"
 
 
 @register_test(
@@ -956,9 +993,20 @@ def test_t2_r1_01():
     if missing_dep:
         return False, missing_dep
 
-    exports = [
-        logo_dir / name for name in ("simbolo.svg", "logo_final.svg", "intro.json", "vr_splash.png")
-    ] + [REPO_ROOT / "app" / "src" / "main" / "assets" / name for name in ("intro.json", "vr_splash.png")]
+    drawable_dir = REPO_ROOT / "app" / "src" / "main" / "res" / "drawable"
+    exports = (
+        [logo_dir / name for name in ("simbolo.svg", "logo_final.svg", "logo_lockup.svg", "intro.json", "vr_splash.png")]
+        + [REPO_ROOT / "app" / "src" / "main" / "assets" / name for name in ("intro.json", "vr_splash.png")]
+        + [
+            drawable_dir / name
+            for name in (
+                "ic_launcher_foreground.xml",
+                "ic_launcher_monochrome.xml",
+                "brand_symbol.xml",
+                "brand_logo_lockup.xml",
+            )
+        ]
+    )
     before = {path: path.read_bytes() for path in exports}
 
     code, stdout, stderr = run_cmd([sys.executable, "logo.py"], cwd=logo_dir)
@@ -986,7 +1034,7 @@ def test_t2_r1_01():
 )
 def test_t2_r1_02():
     logo_dir = REPO_ROOT / "design" / "logo"
-    for name in ["simbolo.svg", "logo_final.svg"]:
+    for name in ["simbolo.svg", "logo_final.svg", "logo_lockup.svg"]:
         f = logo_dir / name
         if not f.exists():
             return False, f"{name} does not exist"
@@ -1005,11 +1053,11 @@ def test_t2_r1_02():
     2,
     "M1",
     "R1",
-    "Verify all colors in simbolo.svg and logo_final.svg adhere strictly to canonical brand tokens",
+    "Verify all colors in simbolo.svg, logo_final.svg, and logo_lockup.svg adhere strictly to canonical brand tokens",
 )
 def test_t2_r1_03():
     logo_dir = REPO_ROOT / "design" / "logo"
-    for name in ["simbolo.svg", "logo_final.svg"]:
+    for name in ["simbolo.svg", "logo_final.svg", "logo_lockup.svg"]:
         f = logo_dir / name
         if not f.exists():
             return False, f"{name} does not exist"
@@ -1342,7 +1390,7 @@ def test_t2_r3_05():
     2,
     "M3",
     "R4",
-    "Verify intro.json duration is mathematically 1.600 s (96 frames @ 60 fps)",
+    "Verify intro.json duration is mathematically 2.600 s (156 frames @ 60 fps)",
 )
 def test_t2_r4_01():
     intro_path = REPO_ROOT / "app" / "src" / "main" / "assets" / "intro.json"
@@ -1352,12 +1400,12 @@ def test_t2_r4_01():
     fr = data.get("fr", 0)
     total_frames = data.get("op", 0) - data.get("ip", 0)
     duration = total_frames / fr if fr else 0
-    if abs(duration - 1.600) > 1e-4:
+    if abs(duration - 2.600) > 1e-4:
         return (
             False,
-            f"intro.json duration is {duration:.4f}s, expected strictly 1.600s",
+            f"intro.json duration is {duration:.4f}s, expected strictly 2.600s",
         )
-    return True, f"intro.json duration is exactly {duration:.3f}s (96 frames @ 60 fps)"
+    return True, f"intro.json duration is exactly {duration:.3f}s (156 frames @ 60 fps)"
 
 
 
@@ -1684,10 +1732,16 @@ def test_t3_pair_06():
     files_after = set(diff_after.splitlines())
 
     newly_modified = files_after - files_before
+    allowed_generated_drawables = {
+        "app/src/main/res/drawable/ic_launcher_foreground.xml",
+        "app/src/main/res/drawable/ic_launcher_monochrome.xml",
+        "app/src/main/res/drawable/brand_symbol.xml",
+        "app/src/main/res/drawable/brand_logo_lockup.xml",
+    }
     modified_outside_assets = [
         f
         for f in newly_modified
-        if not f.startswith(("design/logo/", "app/src/main/assets/"))
+        if not f.startswith(("design/logo/", "app/src/main/assets/")) and f not in allowed_generated_drawables
     ]
     if modified_outside_assets:
         return (

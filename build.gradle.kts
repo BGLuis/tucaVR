@@ -1,12 +1,6 @@
 plugins {
     id("com.android.application") version "9.5.3" apply false
-    id("org.jetbrains.kotlin.android") version "2.5.0" apply false
-    // T9.1: KSP for Room (androidx.room:room-compiler) — faster than
-    // kapt and the currently recommended path for Room 2.6+. Version
-    // "1.9.0-1.0.13" confirmed to exist on Maven Central (repository
-    // com.google.devtools.ksp) and matched to the Kotlin 1.9.0 already used in the
-    // project (see the plugin above) — the suffix after the "-" is KSP's own
-    // version, independent of the Kotlin version.
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
     id("com.google.devtools.ksp") version "2.3.15" apply false
     id("org.jlleitschuh.gradle.ktlint") version "15.0.0" apply false
 }

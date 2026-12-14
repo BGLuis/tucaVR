@@ -41,7 +41,7 @@
     <string name="field_error_invalid_url">Invalid URL format</string>
 
     <!-- Home (VRPresentation.renderHome) -->
-    <string name="home_title">tucaVR</string>
+    <string name="home_title">Home</string>
     <string name="home_btn_local_files"> Local Files</string>
     <string name="home_btn_network"> Network</string>
     <string name="home_btn_continue_watching"> Continue Watching</string>
@@ -477,6 +477,12 @@
     <string name="player_btn_next">Next</string>
     <string name="player_btn_speed">Speed</string>
     <string name="player_btn_volume">Volume</string>
+    <string name="player_btn_second_screen_open">Add second screen</string>
+    <string name="player_btn_second_screen_close">Close second screen</string>
+    <string name="player_second_screen_pick_hint">Pick a video for the second screen. It plays without sound.</string>
+    <string name="player_second_screen_unsupported_source">The second screen plays local files and HTTP or DLNA links only.</string>
+    <string name="player_second_screen_failed">Could not open the second screen.</string>
+    <string name="player_second_screen_format_mismatch">This video cannot play on the second screen next to the current one: their formats differ.</string>
     <string name="player_menu_screen_title">Screen</string>
     <string name="player_menu_screen_size">SIZE</string>
     <string name="player_menu_screen_size_small">Small</string>
@@ -624,7 +630,7 @@
     <!-- Settings: About (Phase 1.0 T2.4 / Issue #71) -->
     <string name="settings_section_about">About</string>
     <string name="settings_about_description">Application version, open-source component licences, translator credits and privacy information.</string>
-    <string name="settings_about_version_format">%1$s %2$s (%3$d)</string>
+    <string name="settings_about_version_format">v%1$s (%2$d)</string>
     <string name="settings_about_app_tagline">2D, 3D and VR video player for Meta Quest 3. No telemetry or analytics.</string>
     <string name="settings_about_licenses_title">Open-source licences</string>
     <string name="settings_about_licenses_subtitle">Third-party components included in the app.</string>
@@ -787,7 +793,7 @@
     <string name="webbrowser_btn_forward">Forward</string>
     <string name="webbrowser_btn_reload">Reload</string>
     <string name="webbrowser_btn_home">Home</string>
-    <string name="webbrowser_hint_url">Enter a URL...</string>
+    <string name="webbrowser_hint_url">Search or enter URL...</string>
     <string name="webbrowser_btn_add_bookmark">Add bookmark</string>
     <string name="webbrowser_btn_remove_bookmark">Remove bookmark</string>
     <string name="webbrowser_btn_toggle_curved">Toggle curved VR geometry</string>
@@ -817,6 +823,20 @@
     <string name="webbrowser_error_malformed_url">This address isn’t valid.</string>
     <string name="webbrowser_error_generic">Something went wrong while loading this page.</string>
     <string name="webbrowser_error_label_url">Address</string>
+    <string name="webbrowser_btn_open_meta_browser">Open in Meta Browser</string>
+    <string name="webbrowser_btn_open_in_player">Open in Player</string>
+    <string name="webbrowser_media_play">Play video</string>
+    <string name="webbrowser_media_pause">Pause video</string>
+    <string name="webbrowser_media_rewind_10s">-10s</string>
+    <string name="webbrowser_media_forward_10s">+10s</string>
+    <string name="webbrowser_media_mute">Mute video</string>
+    <string name="webbrowser_media_unmute">Unmute video</string>
+    <string name="webbrowser_media_time_format">%1$s / %2$s</string>
+    <string name="webbrowser_status_media_protected">Protected or DRM video cannot be opened in the native player. Try Open in Meta Browser.</string>
+    <string name="webbrowser_status_open_meta_browser_failed">Could not open Meta Browser on this device.</string>
+    <string name="webbrowser_btn_open_in_player_quality">Open in Player (%1$s)</string>
+    <string name="webbrowser_btn_switch_quality">Switch video quality</string>
+    <string name="webbrowser_search_engine_label">Search engine</string>
 
     <!-- Sidebar navigation -->
     <string name="sidebar_item_home">Home</string>
@@ -942,6 +962,8 @@
     <string name="settings_network_desc">Default connection timeout for remote sources and trusted SFTP server fingerprints.</string>
     <string name="settings_network_timeout_label">Connection Timeout</string>
     <string name="settings_network_timeout_desc">Maximum wait time when connecting to SMB, SFTP, FTP, NFS, WebDAV and HTTP(S) servers.</string>
+    <string name="settings_network_search_engine_label">Browser search engine</string>
+    <string name="settings_network_search_engine_desc">Search engine used when typing queries in the browser address bar.</string>
     <string name="settings_network_timeout_seconds_format">%1$ds</string>
     <string name="settings_network_trusted_sftp_title">Trusted SFTP Servers</string>
     <string name="settings_network_trusted_sftp_desc">Servers whose SSH host key fingerprint was verified and pinned on first connection.</string>

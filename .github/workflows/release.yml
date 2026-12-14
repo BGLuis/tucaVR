@@ -164,10 +164,11 @@ jobs:
         if: steps.reuse-check.outputs.signed_reused != 'true'
         run: cargo install cargo-ndk --locked
 
-      - name: Setup Android NDK
+      - name: Setup Android SDK & NDK
         if: steps.reuse-check.outputs.signed_reused != 'true'
         run: |
-          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0" "ndk;$NDK_VERSION"
 
       - name: Setup and Compile FFmpeg
         if: steps.reuse-check.outputs.signed_reused != 'true'

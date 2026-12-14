@@ -38,10 +38,10 @@ class DownloadService : Service() {
             localizedString: (resId: Int, formatArgs: Array<out Any>) -> String,
         ): String {
             if (speedBps == null) {
-                return localizedString(R.string.downloads_notification_progress_format, arrayOf(displayName, percent))
+                return localizedString(R.string.downloads_notification_progress_format, arrayOf<Any>(displayName, percent))
             }
-            val speed = localizedString(R.string.downloads_speed_mbps_format, arrayOf(speedBps / (1024.0 * 1024.0)))
-            return localizedString(R.string.downloads_notification_progress_speed_format, arrayOf(displayName, percent, speed))
+            val speed = localizedString(R.string.downloads_speed_mbps_format, arrayOf<Any>(speedBps / (1024.0 * 1024.0)))
+            return localizedString(R.string.downloads_notification_progress_speed_format, arrayOf<Any>(displayName, percent, speed))
         }
     }
 

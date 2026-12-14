@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.tucavr.R
+import com.tucavr.browser.engine.MetaBrowserLauncher
 import com.tucavr.browser.state.WebBrowserEvent
 import com.tucavr.browser.state.WebBrowserUiState
 import com.tucavr.designsystem.KeyboardBinding
@@ -48,6 +49,7 @@ import com.tucavr.designsystem.KeyboardBinding
 fun BrowserToolbar(
     state: WebBrowserUiState,
     onEvent: (WebBrowserEvent) -> Unit,
+    canOpenInMetaBrowser: Boolean = false,
     onShowNativeKeyboard: ((KeyboardBinding) -> Unit)? = null,
     onHideNativeKeyboard: (() -> Unit)? = null,
 ) {
@@ -192,6 +194,21 @@ fun BrowserToolbar(
                         contentDescription = stringResource(R.string.webbrowser_btn_toggle_curved),
                         tint = if (state.isCurvedGeometry) BrowserColors.accent else BrowserColors.text,
                     )
+                }
+
+                // Open current page in Meta Quest Browser (#114)
+                if (canOpenInMetaBrowser) {
+                    val canLaunchUrl = MetaBrowserLauncher.isLaunchableUrl(state.url)
+                    IconButton(
+                        onClick = { onEvent(WebBrowserEvent.OpenInMetaBrowser) },
+                        enabled = canLaunchUrl,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_browser_open_external),
+                            contentDescription = stringResource(R.string.webbrowser_btn_open_meta_browser),
+                            tint = if (canLaunchUrl) BrowserColors.text else BrowserColors.textSecondary,
+                        )
+                    }
                 }
 
                 // Close button

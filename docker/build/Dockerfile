@@ -3,7 +3,7 @@
 # tucaVR — debug APK build image
 #
 # Independent stages (BuildKit builds sdk, ffmpeg and rust in parallel):
-#   sdk    -> Android SDK 34, NDK 26.3, CMake 3.22.1, build-tools
+#   sdk    -> Android SDK 37.0, NDK 26.3, CMake 3.22.1, build-tools 36.0.0
 #   ffmpeg -> FFmpeg cross-compiled for arm64-v8a (ffmpeg-android-maker)
 #   rust   -> Pinned Rust + the aarch64-linux-android target + cargo-ndk
 #   final  -> only what the build needs at runtime (no nasm/yasm/curl/wget,
@@ -50,8 +50,8 @@ RUN <<EOT
     rm /tmp/cmdline-tools.zip
     yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
     "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
-        "platforms;android-34" \
-        "build-tools;34.0.0" \
+        "platforms;android-37.0" \
+        "build-tools;36.0.0" \
         "ndk;${NDK_VERSION}" \
         "cmake;3.22.1"
     # Nothing here writes to the SDK afterwards; make it readable by any UID.

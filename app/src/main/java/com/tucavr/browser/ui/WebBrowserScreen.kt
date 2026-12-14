@@ -13,10 +13,12 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,12 +29,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,9 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.tucavr.R
 import com.tucavr.browser.data.BrowserBookmark
+import com.tucavr.browser.domain.BrowserAddressResolver
 import com.tucavr.browser.engine.BrowserErrorPage
 import com.tucavr.browser.engine.BrowserInputScript
+import com.tucavr.browser.engine.BrowserMediaDetector
 import com.tucavr.browser.engine.BrowserMediaScript
+import com.tucavr.browser.engine.DetectedPageMedia
 import com.tucavr.browser.engine.VRBrowserController
 import com.tucavr.browser.state.MediaCommand
 import com.tucavr.browser.state.WebBrowserEvent
@@ -64,15 +72,22 @@ import com.tucavr.designsystem.KeyboardBinding
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private const val ERROR_PAGE_BASE_URL = "about:tucavr-error"
+private const val MAX_INTERCEPTED_STREAMS = 24
 
 @Composable
 fun WebBrowserScreen(
     state: WebBrowserUiState,
     mediaCommands: SharedFlow<MediaCommand>,
     browserController: VRBrowserController? = null,
+    canOpenInMetaBrowser: Boolean = false,
+    onOpenInMetaBrowser: ((String) -> Boolean)? = null,
+    onOpenMediaInPlayer: ((String) -> Unit)? = null,
+    onPageMediaUpdated: ((DetectedPageMedia) -> Unit)? = null,
     onShowNativeKeyboard: ((KeyboardBinding) -> Unit)? = null,
     onHideNativeKeyboard: (() -> Unit)? = null,
     onCloseBrowser: (() -> Unit)? = null,
@@ -93,9 +108,14 @@ fun WebBrowserScreen(
     // The WebView delegates below outlive a language switch (they are keyed on the controller), so they
     // read these through state instead of capturing the values of the first composition.
     val loadFailedMessage by rememberUpdatedState(stringResource(R.string.webbrowser_status_load_failed))
+    val protectedMediaMessage by rememberUpdatedState(stringResource(R.string.webbrowser_status_media_protected))
+    val metaBrowserFailedMessage by rememberUpdatedState(stringResource(R.string.webbrowser_status_open_meta_browser_failed))
     val context by rememberUpdatedState(LocalContext.current)
+    val latestOnPageMediaUpdated by rememberUpdatedState(onPageMediaUpdated)
     val errorPageServed = remember { AtomicBoolean(false) }
     val userStopped = remember { AtomicBoolean(false) }
+    val interceptedStreamUrls = remember { Collections.synchronizedList(ArrayList<String>()) }
+    val lastMediaJson = remember { AtomicReference<String?>(null) }
     val webView = browserController?.webView
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -112,11 +132,26 @@ fun WebBrowserScreen(
                     selection: Int,
                 ) {
                     val view = webView ?: return
+                    val previous = webKeyboardText.value
                     val newStr = text.toString()
-                    val script = BrowserInputScript.diffEditScript(webKeyboardText.value, newStr)
+                    val script = BrowserInputScript.diffEditScript(previous, newStr)
                     webKeyboardText.value = newStr
                     if (script != null) {
-                        view.evaluateJavascript(script, null)
+                        view.evaluateJavascript(script) { result ->
+                            if (result == "false") {
+                                val ic = browserController.activeInputConnection ?: return@evaluateJavascript
+                                when {
+                                    newStr.startsWith(previous) ->
+                                        ic.commitText(newStr.substring(previous.length), 1)
+                                    previous.startsWith(newStr) ->
+                                        ic.deleteSurroundingText(previous.length - newStr.length, 0)
+                                    else -> {
+                                        ic.deleteSurroundingText(previous.length, 0)
+                                        ic.commitText(newStr, 1)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -146,8 +181,60 @@ fun WebBrowserScreen(
             }
         }
 
+        controller.onWebInputConnectionCreated = {
+            onShowNativeKeyboard?.invoke(webKeyboardBinding)
+        }
+
+        controller.onPageMediaStateChanged = { json ->
+            lastMediaJson.set(json)
+            val snapshot = synchronized(interceptedStreamUrls) { interceptedStreamUrls.toList() }
+            val parsed = BrowserMediaDetector.parseMediaStateJson(json, snapshot)
+            latestOnPageMediaUpdated?.invoke(parsed)
+        }
+
         view.webViewClient =
             object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): WebResourceResponse? {
+                    val reqUrl = request.url?.toString()
+                    if (BrowserMediaDetector.isDirectMediaStreamUrl(reqUrl) && reqUrl != null) {
+                        val added =
+                            synchronized(interceptedStreamUrls) {
+                                if (reqUrl !in interceptedStreamUrls && interceptedStreamUrls.size < MAX_INTERCEPTED_STREAMS) {
+                                    interceptedStreamUrls.add(reqUrl)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        if (added) {
+                            view.post {
+                                val rawJson = lastMediaJson.get()
+                                val snapshot = synchronized(interceptedStreamUrls) { interceptedStreamUrls.toList() }
+                                val updated =
+                                    if (rawJson != null) {
+                                        BrowserMediaDetector.parseMediaStateJson(rawJson, snapshot)
+                                    } else {
+                                        val ranked =
+                                            BrowserMediaDetector.rankMediaSources(
+                                                domSources = emptyList(),
+                                                interceptedStreamUrls = snapshot,
+                                                hasMediaKeys = false,
+                                            )
+                                        DetectedPageMedia(
+                                            directUrl = ranked.firstOrNull()?.url,
+                                            sources = ranked,
+                                        )
+                                    }
+                                latestOnPageMediaUpdated?.invoke(updated)
+                            }
+                        }
+                    }
+                    return null
+                }
+
                 override fun onPageStarted(
                     view: WebView,
                     url: String?,
@@ -157,6 +244,9 @@ fun WebBrowserScreen(
                     if (!isErrorPage) {
                         errorPageServed.set(false)
                         userStopped.set(false)
+                        synchronized(interceptedStreamUrls) { interceptedStreamUrls.clear() }
+                        lastMediaJson.set(null)
+                        latestOnPageMediaUpdated?.invoke(DetectedPageMedia())
                     }
                     updateWebViewState(
                         if (isErrorPage) null else url,
@@ -178,6 +268,10 @@ fun WebBrowserScreen(
                     if (!isErrorPage) {
                         view.evaluateJavascript(
                             BrowserInputScript.focusBridgeScript(VRBrowserController.IME_BRIDGE_NAME),
+                            null,
+                        )
+                        view.evaluateJavascript(
+                            BrowserMediaScript.observerScript(VRBrowserController.MEDIA_BRIDGE_NAME),
                             null,
                         )
                     }
@@ -307,15 +401,16 @@ fun WebBrowserScreen(
 
         onDispose {
             controller.onWebInputFocusChanged = null
+            controller.onWebInputConnectionCreated = null
+            controller.onPageMediaStateChanged = null
         }
     }
 
-    // Listen for cross-presentation media commands and evaluate JavaScript directly in WebView
+    // Listen for cross-presentation media commands and evaluate JavaScript directly in WebView (#118)
     LaunchedEffect(mediaCommands, webView) {
         mediaCommands.collectLatest { command ->
             val view = webView ?: return@collectLatest
-            val script = BrowserMediaScript.uriFor(command).removePrefix("javascript:")
-            view.evaluateJavascript(script, null)
+            view.evaluateJavascript(BrowserMediaScript.evalFor(command), null)
         }
     }
 
@@ -330,6 +425,7 @@ fun WebBrowserScreen(
             if (!state.isFullScreen) {
                 BrowserToolbar(
                     state = state,
+                    canOpenInMetaBrowser = canOpenInMetaBrowser,
                     onShowNativeKeyboard = onShowNativeKeyboard,
                     onHideNativeKeyboard = onHideNativeKeyboard,
                     onEvent = { event ->
@@ -354,19 +450,17 @@ fun WebBrowserScreen(
                                 onEvent(event)
                                 onToggleGeometry?.invoke(!state.isCurvedGeometry)
                             }
+                            is WebBrowserEvent.OpenInMetaBrowser -> {
+                                val launched = onOpenInMetaBrowser?.invoke(state.url) ?: false
+                                if (!launched) {
+                                    updateWebViewState(null, null, null, null, null, null, null, metaBrowserFailedMessage)
+                                }
+                                onEvent(event)
+                            }
                             is WebBrowserEvent.OnUrlSubmitted -> {
-                                val submitted = event.url.trim()
-                                val targetUrl =
-                                    if (submitted.startsWith("http://") ||
-                                        submitted.startsWith("https://") ||
-                                        submitted.startsWith("about:")
-                                    ) {
-                                        submitted
-                                    } else {
-                                        "https://$submitted"
-                                    }
-                                if (!state.isLoadingUrl(targetUrl)) {
-                                    onEvent(event)
+                                val targetUrl = BrowserAddressResolver.resolve(event.url, state.searchEngine)
+                                if (targetUrl.isNotEmpty() && !state.isLoadingUrl(targetUrl)) {
+                                    onEvent(WebBrowserEvent.OnUrlSubmitted(targetUrl))
                                     webView?.loadUrl(targetUrl)
                                 }
                             }
@@ -412,6 +506,10 @@ fun WebBrowserScreen(
                 if (state.url == "about:blank" || state.url.isBlank()) {
                     ShortcutsPanel(
                         bookmarks = state.bookmarks,
+                        searchEngine = state.searchEngine,
+                        onSelectSearchEngine = { engine ->
+                            onEvent(WebBrowserEvent.SelectSearchEngine(engine))
+                        },
                         onBookmarkClick = { bookmark ->
                             onEvent(WebBrowserEvent.OnUrlSubmitted(bookmark.url))
                             webView?.loadUrl(bookmark.url)
@@ -502,6 +600,27 @@ fun WebBrowserScreen(
                     }
                 }
             }
+
+            // In-browser media control bar (#118) + Open in tucaVR Player action (#115)
+            if (!state.isFullScreen &&
+                state.url != "about:blank" &&
+                state.url.isNotBlank() &&
+                state.pageMedia.shouldShowMediaBar
+            ) {
+                BrowserMediaBar(
+                    media = state.pageMedia,
+                    onMediaCommand = { cmd -> onEvent(WebBrowserEvent.SendMediaCommand(cmd)) },
+                    onOpenInPlayer = { selectedUrl ->
+                        if (state.pageMedia.isPlayableInNativePlayer && selectedUrl != null) {
+                            onEvent(WebBrowserEvent.SendMediaCommand(MediaCommand.Pause))
+                            onEvent(WebBrowserEvent.OpenMediaInPlayer)
+                            onOpenMediaInPlayer?.invoke(selectedUrl)
+                        } else {
+                            updateWebViewState(null, null, null, null, null, null, null, protectedMediaMessage)
+                        }
+                    },
+                )
+            }
         }
 
         // Add/edit bookmarks modal
@@ -515,6 +634,130 @@ fun WebBrowserScreen(
                     onEvent(WebBrowserEvent.SaveBookmark(title, url))
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun BrowserMediaBar(
+    media: DetectedPageMedia,
+    onMediaCommand: (MediaCommand) -> Unit,
+    onOpenInPlayer: (String?) -> Unit,
+) {
+    // Default to the highest-ranked source; preserve a manual pick while it remains in media.sources.
+    var manualSelectedUrl by remember { mutableStateOf<String?>(null) }
+    val activeSource =
+        media.sources.firstOrNull { it.url == manualSelectedUrl }
+            ?: media.sources.firstOrNull()
+    val targetUrl = activeSource?.url ?: media.directUrl
+    val activeLabel = activeSource?.label
+
+    Surface(
+        color = BrowserColors.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (media.hasVideo) {
+                TextButton(onClick = { onMediaCommand(MediaCommand.Skip(-10)) }) {
+                    Text(
+                        text = stringResource(R.string.webbrowser_media_rewind_10s),
+                        color = BrowserColors.text,
+                    )
+                }
+                Button(
+                    onClick = {
+                        onMediaCommand(if (media.paused) MediaCommand.Play else MediaCommand.Pause)
+                    },
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = BrowserColors.surfaceAlt,
+                            contentColor = BrowserColors.text,
+                        ),
+                ) {
+                    Text(
+                        text =
+                            stringResource(
+                                if (media.paused) R.string.webbrowser_media_play else R.string.webbrowser_media_pause,
+                            ),
+                    )
+                }
+                TextButton(onClick = { onMediaCommand(MediaCommand.Skip(10)) }) {
+                    Text(
+                        text = stringResource(R.string.webbrowser_media_forward_10s),
+                        color = BrowserColors.text,
+                    )
+                }
+                TextButton(onClick = { onMediaCommand(MediaCommand.ToggleMute) }) {
+                    Text(
+                        text =
+                            stringResource(
+                                if (media.muted) R.string.webbrowser_media_unmute else R.string.webbrowser_media_mute,
+                            ),
+                        color = BrowserColors.textSecondary,
+                    )
+                }
+                if (media.durationSec > 0.0) {
+                    Text(
+                        text =
+                            stringResource(
+                                R.string.webbrowser_media_time_format,
+                                BrowserMediaDetector.formatMediaTime(media.currentTimeSec),
+                                BrowserMediaDetector.formatMediaTime(media.durationSec),
+                            ),
+                        color = BrowserColors.textSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            if (media.isPlayableInNativePlayer && media.sources.size > 1) {
+                val currentIdx = media.sources.indexOfFirst { it.url == targetUrl }.coerceAtLeast(0)
+                val chipLabel = activeLabel ?: stringResource(R.string.webbrowser_btn_switch_quality)
+                Button(
+                    onClick = {
+                        val nextIdx = (currentIdx + 1) % media.sources.size
+                        manualSelectedUrl = media.sources[nextIdx].url
+                    },
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = BrowserColors.surfaceAlt,
+                            contentColor = BrowserColors.text,
+                        ),
+                ) {
+                    Text(text = chipLabel)
+                }
+            }
+
+            Button(
+                onClick = { onOpenInPlayer(targetUrl) },
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = if (media.isPlayableInNativePlayer) BrowserColors.accent else BrowserColors.surfaceAlt,
+                        contentColor = if (media.isPlayableInNativePlayer) BrowserColors.text else BrowserColors.textSecondary,
+                    ),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = null,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                val buttonText =
+                    if (media.isPlayableInNativePlayer && activeLabel != null && media.sources.size <= 1) {
+                        stringResource(R.string.webbrowser_btn_open_in_player_quality, activeLabel)
+                    } else {
+                        stringResource(R.string.webbrowser_btn_open_in_player)
+                    }
+                Text(text = buttonText)
+            }
         }
     }
 }

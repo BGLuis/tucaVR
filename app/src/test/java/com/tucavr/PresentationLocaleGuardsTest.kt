@@ -44,6 +44,10 @@ class PresentationLocaleGuardsTest {
             source.contains("LocalContext provides"),
         )
         assertTrue(
+            "BaseComposePresentation must provide the localized LocalResources so stringResource follows a live switch (#329)",
+            source.contains("LocalResources provides"),
+        )
+        assertTrue(
             "BaseComposePresentation must expose refreshLocalization() for a live switch (#296)",
             source.contains("fun refreshLocalization()"),
         )

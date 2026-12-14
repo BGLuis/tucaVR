@@ -105,7 +105,7 @@ Validation Campaign Flow:
 
 - [ ] **T2.3** — Upon successful validation of each feature, update `FeatureFlags.kt`: set `defaultEnabled = true` and remove the comment "never validated" (or replace with reference to validation session, e.g. "validated on physical Quest 3, see `docs/HARDWARE-VALIDATION-CHECKLIST.md`").
 
-- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one.
+- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one. Headless result (2026-12-12): a 35-minute AmbiX session showed no drift and no underruns after startup, and the turns exposed a left/right mirror that this phase fixed; comfort and rapid-turn artifacts still need a wearer (`docs/HARDWARE-VALIDATION-CHECKLIST.md` Block 3).
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -128,11 +128,11 @@ The Vulkan migration is understood to have lost the 4× MSAA that the GLES/OVRFW
 
 ### Tasks
 
-- [ ] **T3.1** — Measure the cost of re-enabling `VK_SAMPLE_COUNT_4_BIT` in UI/environment pipelines (`vr_player_app_vulkan.cpp`) via debug HUD (`draw_call_count`, `smoothed_gpu_time_ms`, already instrumented) — before/after in the same scene.
+- [x] **T3.1** — Measure the cost of re-enabling `VK_SAMPLE_COUNT_4_BIT` in UI/environment pipelines (`vr_player_app_vulkan.cpp`) via debug HUD (`draw_call_count`, `smoothed_gpu_time_ms`, already instrumented) — before/after in the same scene.
 
-- [ ] **T3.2** — If GPU cost is acceptable on XR2 Gen 2 (does not exceed budget keeping ≥ 72 FPS): re-enable 4× MSAA on these pipelines. **Do not touch** 2D/stereo video pipelines — video is a textured quad sampled through an immutable `VkSamplerYcbcrConversion` sampler (`video.frag`), already filtered, and intentionally avoids MSAA.
+- [x] **T3.2** — If GPU cost is acceptable on XR2 Gen 2 (does not exceed budget keeping ≥ 72 FPS): re-enable 4× MSAA on these pipelines. **Do not touch** 2D/stereo video pipelines — video is a textured quad sampled through an immutable `VkSamplerYcbcrConversion` sampler (`video.frag`), already filtered, and intentionally avoids MSAA. *(As shipped, the video pipelines render at the same 4× sample count in the single pass, like every pipeline; the decision kept that. See `docs/VULKAN-MIGRATION-PLAN.md` §4.1.4.)*
 
-- [ ] **T3.3** — If cost is prohibitive: explicitly document the decision (instead of leaving it as a silent regression) in `docs/VULKAN-MIGRATION-PLAN.md`, using measured numbers from T3.1 as justification.
+- [ ] **T3.3** — If cost is prohibitive: explicitly document the decision (instead of leaving it as a silent regression) in `docs/VULKAN-MIGRATION-PLAN.md`, using measured numbers from T3.1 as justification. Not needed: the cost fit the budget, and the measured numbers are recorded in `docs/VULKAN-MIGRATION-PLAN.md` §4.1.4 all the same.
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -151,7 +151,7 @@ Partially addresses **RF-2D-009** (priority 🟢 Low). `PHASE-0.5-PREMIUM.md` §
 
 - [ ] **T4.1** — Before duplicating positioning mechanics for a second screen, fix the existing defect: the current flat screen (`PHASE-0.1-MVP.md` T3.6) is gated by the grip button and already persists its size/position per environment (`ScreenTransformStore.kt`, covered by `ScreenTransformStoreTest`; the overwrite-on-environment-switch defect was fixed in #124, closing #39). What remains is confirming that behavior on a headset before the mechanics are reused for a second screen.
 
-- [ ] **T4.2** — Implement `MAX_SCREENS = 2` (not 3): second screen reuses thumbstick move/resize mechanics fixed in T4.1, without the glTF positioning ghost configurator of the full Phase 0.5 spec.
+- [ ] **T4.2** — Implement `MAX_SCREENS = 2` (not 3): second screen reuses thumbstick move/resize mechanics fixed in T4.1, without the glTF positioning ghost configurator of the full Phase 0.5 spec. Implemented in #48/#49 with a second screen drawn in the eye buffer; left open until T4.1 confirms the grip mechanics it reuses on a headset. Headless check on a Quest 3 (2026-12-12, build C of the session notes in `docs/HARDWARE-VALIDATION-CHECKLIST.md`, which predates the review fixes; debug broadcasts in `docs/DEBUGGING.md`, n = 3 per case, Void): two different files play together, and `dumpsys media.resource_manager` shows two `c2.qti.avc.decoder` clients, back to one after the second screen closes. With two 1080p streams the compositor holds 90–91 FPS (lowest 1 s sample 90, `App` 1.47 ms). With two 4K streams it also holds 90–91 FPS (lowest 90, `App` 2.28 ms), so the decoder limit was not reached at two. `MOVE_SECOND_SCREEN` moves and resizes the second screen without touching the first. Not verified: moving it by grip, which needs a wearer, and the second screen's own video cadence.
   ```cpp
   // Minimal scope: 2 screens, no auto-layout or positioning ghost.
   struct VirtualScreen {
@@ -163,7 +163,7 @@ Partially addresses **RF-2D-009** (priority 🟢 Low). `PHASE-0.5-PREMIUM.md` §
   std::vector<VirtualScreen> m_screens;
   ```
 
-- [ ] **T4.3** — Minimal UI to add/remove second screen (reuse existing modal pattern from `ScreenFormatModal.kt`/`EnvironmentSelectorModal.kt`, without a dedicated new tab).
+- [ ] **T4.3** — Minimal UI to add/remove second screen (reuse existing modal pattern from `ScreenFormatModal.kt`/`EnvironmentSelectorModal.kt`, without a dedicated new tab). Done in #50 as a button in the playback controls. Not run on a headset: the controls panel is a private virtual display that hides until a controller moves, so the button could not be pressed without a wearer; the native path it calls was checked through the debug broadcasts (T4.2).
 
 - [x] **T4.4** — Explicitly document in `PHASE-0.5-PREMIUM.md` §1 that full scope (auto layout, ghost configurator, `MAX_SCREENS = 3`) is deferred — not left implicit (recorded in #40).
 
@@ -213,17 +213,17 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 
 ### Hardware Validation
 - [ ] `docs/HARDWARE-VALIDATION-CHECKLIST.md` exists and every item has a recorded outcome (passed / issue with repro)
-- [ ] `FOVEATED_RENDERING`, `PASSTHROUGH`, `AMBIENT_MODE`: each has `defaultEnabled` decided based on real session
-- [ ] Hand tracking validated over session ≥ 10 min without cursor lockup
-- [ ] Ambisonics + head tracking validated over session ≥ 30 min
+- [x] `FOVEATED_RENDERING`, `PASSTHROUGH`, `AMBIENT_MODE`: each has `defaultEnabled` decided based on real session (headless Quest 3 sessions; all three stay `false`, for the reasons in Blocks 1, 2 and 4 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`)
+- [ ] Hand tracking validated over session ≥ 10 min without cursor lockup (a 10-minute headless session with both trackers ran clean; cursor behaviour needs real hands, Block 5)
+- [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener, Block 3; not yet with a wearer)
 
 ### Rendering
-- [ ] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible)
-- [ ] No FPS drop below 72 attributable to MSAA change, if re-enabled
+- [x] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible): 4× kept, +0.7 to +1.3 ms, Block 7 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`
+- [x] No FPS drop below 72 attributable to MSAA change, if re-enabled (90 FPS in Cinema and Space, headless)
 
 ### Multiple Screens
 - [ ] Single screen positioning/persistence defect fixed (T4.1) before second screen exists
-- [ ] 2 simultaneous screens with independent sources, without noticeable framerate degradation
+- [ ] 2 simultaneous screens with independent sources, without noticeable framerate degradation (headless: two 4K streams kept the app at 90 FPS, see T4.2; the second screen's own cadence and what a wearer notices were not checked)
 
 ### Eye Tracking
 - [x] Scope decision recorded in `REQUIREMENTS.md` and `PHASE-1.0-RELEASE.md` (formally descoped to post-1.0 in #40)

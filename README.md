@@ -1,36 +1,33 @@
-<div align="center">
+<p align="center">
+  <img alt="tucaVR" src="design/logo/logo_final.svg" width="520" />
+</p>
 
-<!-- GitHub status badges -->
+<p align="center">Immersive 2D/3D VR video player for Meta Quest 3 — stream straight from your NAS over SMB, NFS, FTP, SFTP, WebDAV, DLNA or HTTP(S).</p>
 
-![GitHub Stars](https://www.shieldcn.dev/github/stars/bgluis/tucaVR.svg?variant=secondary&size=sm)
-![GitHub Forks](https://www.shieldcn.dev/github/forks/bgluis/tucaVR.svg?variant=secondary&size=sm)
-![Watchers](https://www.shieldcn.dev/github/watchers/bgluis/tucaVR.svg?variant=secondary&size=sm)
-![Contributors](https://www.shieldcn.dev/github/contributors/bgluis/tucaVR.svg?theme=emerald&size=sm)
-![License](https://www.shieldcn.dev/github/license/bgluis/tucaVR.svg?variant=ghost&size=sm)
+<p align="center"><b>English</b> · <a href="README.pt-BR.md">Português (BR)</a></p>
 
-<br/>
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/stars/BGLuis/tucaVR.svg?variant=secondary&size=sm&mode=dark" /><img alt="GitHub Stars" src="https://shieldcn.dev/github/stars/BGLuis/tucaVR.svg?variant=secondary&size=sm&mode=light" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/forks/BGLuis/tucaVR.svg?variant=secondary&size=sm&mode=dark" /><img alt="GitHub Forks" src="https://shieldcn.dev/github/forks/BGLuis/tucaVR.svg?variant=secondary&size=sm&mode=light" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/watchers/BGLuis/tucaVR.svg?variant=secondary&size=sm&mode=dark" /><img alt="Watchers" src="https://shieldcn.dev/github/watchers/BGLuis/tucaVR.svg?variant=secondary&size=sm&mode=light" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/contributors/BGLuis/tucaVR.svg?theme=emerald&size=sm&mode=dark" /><img alt="Contributors" src="https://shieldcn.dev/github/contributors/BGLuis/tucaVR.svg?theme=emerald&size=sm&mode=light" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/license/BGLuis/tucaVR.svg?variant=ghost&size=sm&mode=dark" /><img alt="License" src="https://shieldcn.dev/github/license/BGLuis/tucaVR.svg?variant=ghost&size=sm&mode=light" /></picture>
+</p>
 
-<!-- Technology badges -->
-
-![Kotlin](https://www.shieldcn.dev/badge/Kotlin-1.9.0-7F52FF.svg?logo=kotlin&variant=branded&size=sm)
-![Rust](https://www.shieldcn.dev/badge/Rust-stable-000000.svg?logo=rust&variant=branded&size=sm)
-![C++](https://www.shieldcn.dev/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&variant=branded&size=sm)
-![Vulkan](https://www.shieldcn.dev/badge/Vulkan-default-AC162C.svg?logo=vulkan&variant=branded&size=sm)
-![OpenXR](https://www.shieldcn.dev/badge/OpenXR-1.1.63-000000.svg?logo=khronosgroup&variant=branded&size=sm)
-![Android](https://www.shieldcn.dev/badge/Android-SDK%2034-3DDC84.svg?logo=android&variant=branded&size=sm)
-
-  <h3>tucaVR</h3>
-  A fully immersive 2D/3D video player for the Meta Quest 3 that streams straight from your own NAS over SMB, NFS, FTP, SFTP, WebDAV, DLNA or HTTP(S).
-
-**English** · [Português (BR)](README.pt-BR.md)
-
-</div>
+<p align="center">
+  <img alt="Kotlin" src="https://shieldcn.dev/badge/Kotlin-2.4.21-7F52FF.svg?logo=kotlin&variant=branded&size=sm" />
+  <img alt="Rust" src="https://shieldcn.dev/badge/Rust-stable-000000.svg?logo=rust&variant=branded&size=sm" />
+  <img alt="C++" src="https://shieldcn.dev/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&variant=branded&size=sm" />
+  <img alt="Vulkan" src="https://shieldcn.dev/badge/Vulkan-default-AC162C.svg?logo=vulkan&variant=branded&size=sm" />
+  <img alt="OpenXR" src="https://shieldcn.dev/badge/OpenXR-1.1.65-000000.svg?logo=khronosgroup&variant=branded&size=sm" />
+  <img alt="Android" src="https://shieldcn.dev/badge/Android-SDK%2037-3DDC84.svg?logo=android&variant=branded&size=sm" />
+</p>
 
 # 📖 About
 
-**tucaVR** (from _Tamarutaca_, shortened to _tuca_) is an open source immersive media player for the Meta Quest 3 / Quest 3s. It runs as a **100% VR application** — a `NativeActivity` with `com.oculus.vr.mode = vr_only`, no classic flat Android UI — so the file browser, the network screens and the playback controls are all rendered as panels floating in 3D space.
+**tucaVR** (from _Tamarutaca_, shortened to _tuca_) is an open source immersive media player for the **Meta Quest 3 / Quest 3s**. It runs as a **100% VR application** — a `NativeActivity` with `com.oculus.vr.mode = vr_only`, no classic flat Android UI — so the file browser, network screens, web browser and playback controls are all rendered as interactive panels floating in 3D space.
 
-The project is built on three languages, each doing what it is best at:
+The project is built on three languages, each doing what it is best at (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for full pipeline details):
 
 ```mermaid
 graph LR
@@ -42,22 +39,23 @@ graph LR
     C -- "C ABI" --> R
 ```
 
-- **Kotlin** (`app/`) — Android shell and the UI, drawn as plain Android `View`s inside an `android.app.Presentation` on a `VirtualDisplay`, then projected as textures onto 3D quads by the native layer. Also handles encrypted credential storage, Room-backed playback history and localization.
-- **C++** (`native/`, C++20) — OpenXR session, swapchains and the render loop. Vulkan is the default backend (independent of OVRFW), with an OpenGL ES path kept as a frozen fallback built on Meta's `SampleXrFramework` (OVRFW). Decoded frames arrive as `AHardwareBuffer`s and are bound zero-copy as external textures.
-- **Rust** (`rust/`) — cross-compiled to `aarch64-linux-android`. Demuxing with `ffmpeg-next`, hardware decoding through `ndk::MediaCodec`, audio output via Oboe, and every network protocol client written in pure Rust (no native TLS/SSH libraries, to keep cross-compilation sane).
+- **Kotlin** (`app/`) — Android shell and UI: pure Android `View`s inside `android.app.Presentation`s on `VirtualDisplay`s for the main panels (plus a 60 fps Lottie brand intro), and Jetpack Compose + Android System WebView for the in-app web browser panel. Also handles encrypted credential storage, Room-backed playback history/playlists/downloads/bookmarks, and localization.
+- **C++** (`native/`, C++20) — OpenXR session, swapchains and the render loop. Vulkan is the default backend (independent of OVRFW), with an OpenGL ES path kept as a frozen fallback built on Meta's `SampleXrFramework` (OVRFW). Decoded frames arrive as `AHardwareBuffer`s and are bound zero-copy as external textures or direct OpenXR composition layers.
+- **Rust** (`rust/`) — cross-compiled to `aarch64-linux-android`. Demuxing with `ffmpeg-next`, hardware decoding through `ndk::MediaCodec` with adaptive fallback, audio output via Oboe, and every network protocol client written in pure Rust (no native TLS/SSH libraries, keeping cross-compilation clean).
 
 Kotlin never calls Rust directly: it talks to C++ over JNI, and C++ is the only consumer of the Rust `bridge` crate's flat `extern "C"` API.
 
 ### What it plays
 
-| Area          | Support                                                                                                  |
-| ------------- | -------------------------------------------------------------------------------------------------------- |
-| **Video**     | H.264, H.265/HEVC and AV1 with hardware decode (`MediaCodec`); containers handled by FFmpeg              |
-| **3D / VR**   | Side-by-Side and Over/Under (half & full), 360° mono and stereo, VR180 — with automatic format detection |
-| **Audio**     | Oboe output with A/V sync, spatial audio, per-track selection                                            |
-| **Subtitles** | External subtitle files with automatic charset detection (`chardetng`)                                   |
-| **Streaming** | HTTP(S) direct URLs, HLS (including AES-128 encrypted segments) and DASH                                 |
-| **Rendering** | Vulkan by default, OpenGL ES available as a fallback backend                                             |
+| Area          | Support                                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Video**     | H.264, H.265/HEVC and AV1 with hardware decode (`MediaCodec`), adaptive decoder fallback and visible crop-rect sampling; containers handled by FFmpeg       |
+| **3D / VR**   | 17 screen modes: Flat 2D, Side-by-Side & Over/Under (half & full), 360° & 180° mono/stereo, Cubemap (3×2 & 6×1), EAC (3×2) and Fisheye 190° — auto-detected |
+| **Photos**    | Flat, 360° and 3D stereoscopic photos presented via direct OpenXR layers with EXIF orientation and XMP GPano detection                                      |
+| **Audio**     | Oboe output with A/V sync, spatial audio (world-locked or screen-locked), per-track selection and playback speed control                                    |
+| **Subtitles** | Embedded and external subtitles (ASS/SSA/SRT/VTT) with automatic charset detection (`chardetng`)                                                            |
+| **Streaming** | HTTP(S) direct URLs, HLS (including AES-128 encrypted segments) and DASH                                                                                    |
+| **Rendering** | Vulkan by default (direct OpenXR video & photo layers, LUT color grading, HDR, upscaling, foveated rendering, chroma key & passthrough); GLES fallback      |
 
 ### Where it plays from
 
@@ -77,15 +75,15 @@ Remote reads go through a prefetching, chunked reader that issues concurrent ran
 
 ### Quality of life
 
-An in-app web browser (Android System WebView) rendered on its own panel, photo and 360°/3D photo viewing, hand tracking, passthrough, selectable 3D environments, downloads and playlists.
-
-Playback history with "continue watching" and resume prompts, generated thumbnails for local and network files, encrypted credential storage (`EncryptedSharedPreferences`), saved servers, sorting and filtering in the file browser, thermal monitoring, and a fully localized UI (English, Portuguese-BR, and Spanish; see [`docs/i18n.md`](docs/i18n.md) for translation contribution guidelines).
+- **In-app VR web browser** (Jetpack Compose + Android System WebView) rendered on its own floating panel, with in-page media detection and playback controls, **Open in Player** with stream quality ranking, **Open in Meta Browser** (for full immersive WebXR and Widevine L1), bookmarks, configurable search engine, and isolated native Quest keyboard input.
+- **VR comfort & environments**: hand tracking, dominant-hand selection, bed mode, selectable and custom 3D environments, passthrough with chroma key / packed-alpha support, and configurable screen distance/FOV/glow.
+- **Library & reliability**: playback history with "continue watching" and resume prompts, playlists, background downloads, generated thumbnails for local and network files, encrypted credential storage (`EncryptedSharedPreferences`), saved servers, sorting/filtering, thermal monitoring, and a fully localized UI (English, Portuguese-BR, and Spanish; see [`docs/i18n.md`](docs/i18n.md) for translation guidelines).
 
 # 📋 Motivation
 
 The project was born so I could reach my own files on my own NAS, over any network protocol, without having to pay 20 dollars for it — and as a hands-on performance experiment in Rust.
 
-# 💻 Getting started
+# 💻 Getting Started
 
 ### Requirements
 
@@ -95,19 +93,19 @@ The project was born so I could reach my own files on my own NAS, over any netwo
 
 **Toolchain**
 
-| Tool                                                                                        | Version                                                      | Download                    |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------- |
-| [Git](https://git-scm.com/downloads)                                                        | any                                                          | git-scm.com                 |
-| [JDK (Temurin)](https://adoptium.net/temurin/releases/?version=17)                          | **17**                                                       | adoptium.net                |
-| [Android SDK Platform](https://developer.android.com/studio)                                | **API 34** (min API 26)                                      | developer.android.com       |
-| [Android NDK](https://developer.android.com/ndk/downloads)                                  | **26.3.11579264**                                            | developer.android.com       |
-| [CMake](https://cmake.org/download/)                                                        | **3.22.1**                                                   | cmake.org                   |
-| [Rust (rustup)](https://rustup.rs/)                                                         | stable                                                       | rustup.rs                   |
-| [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)                                            | latest                                                       | github.com/bbqsrc/cargo-ndk |
-| [Android Platform Tools (adb)](https://developer.android.com/tools/releases/platform-tools) | latest                                                       | developer.android.com       |
-| [Docker + Compose](https://docs.docker.com/get-docker/)                                     | _optional_ — only for the network protocol integration tests | docs.docker.com             |
+| Tool                                                                                        | Version                                                                            | Download                    |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------- |
+| [Git](https://git-scm.com/downloads)                                                        | any                                                                                | git-scm.com                 |
+| [JDK (Temurin)](https://adoptium.net/temurin/releases/?version=17)                          | **17**                                                                             | adoptium.net                |
+| [Android SDK Platform](https://developer.android.com/studio)                                | **API 37** (`compileSdk 37`, `targetSdk 34`, `minSdk 26`)                          | developer.android.com       |
+| [Android NDK](https://developer.android.com/ndk/downloads)                                  | **26.3.11579264**                                                                  | developer.android.com       |
+| [CMake](https://cmake.org/download/)                                                        | **3.22.1**                                                                         | cmake.org                   |
+| [Rust (rustup)](https://rustup.rs/)                                                         | stable _(local build only — optional in Docker mode)_                              | rustup.rs                   |
+| [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)                                            | latest _(local build only — optional in Docker mode)_                              | github.com/bbqsrc/cargo-ndk |
+| [Android Platform Tools (adb)](https://developer.android.com/tools/releases/platform-tools) | latest                                                                             | developer.android.com       |
+| [Docker + Compose](https://docs.docker.com/get-docker/)                                     | _Docker build option_ (Rust/FFmpeg container) & network protocol integration tests | docs.docker.com             |
 
-> **Gradle is not in that list on purpose** — the repository ships the Gradle Wrapper (8.7), so `./gradlew` bootstraps it for you.
+> **Gradle is not in that list on purpose** — the repository ships the Gradle Wrapper (`9.9.3`, AGP `9.5.3`), so `./gradlew` bootstraps it for you.
 
 **Meta OpenXR SDK**
 
@@ -118,7 +116,7 @@ The project was born so I could reach my own files on my own NAS, over any netwo
 1. Clone the repository:
 
 ```sh
-git clone https://github.com/bgluis/tucaVR.git
+git clone https://github.com/BGLuis/tucaVR.git
 ```
 
 2. Enter the project directory:
@@ -133,7 +131,7 @@ cd tucaVR
 ./scripts/setup-deps.sh
 ```
 
-4. Cross-compile FFmpeg for `arm64-v8a` (one time only — it takes several minutes):
+4. Cross-compile FFmpeg for `arm64-v8a` (one time only, required only for local host Rust builds — Docker mode compiles FFmpeg inside its image):
 
 ```sh
 cd ffmpeg-android-maker
@@ -143,35 +141,33 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264
 cd ..
 ```
 
-From here you can build in one of two ways. Step 4 is only needed in host mode (see Method B); Docker mode compiles FFmpeg inside its image.
-
 #### Method A — unified build (recommended)
 
-The unified script runs Gradle, whose `buildRust` task (`scripts/build-rust.sh`) cross-compiles Rust and copies the resulting `.so` files into `jniLibs` before the native build and APK assembly:
+The unified script runs Gradle, whose `buildRust` task (`scripts/build-rust.sh`) cross-compiles Rust and copies the resulting `.so` files into `jniLibs` before the native C++ build and APK assembly:
 
 ```sh
 ./scripts/build.sh          # Rust + C++ + Gradle
 # or, equivalently:
 make build                  # same as scripts/build.sh
-make deploy                 # build + adb install on the connected headset
+make docker-build           # full build inside a container (no host toolchain needed)
+make deploy                 # build + adb install + launch on the connected headset
 ```
 
 The APK lands in `app/build/outputs/apk/debug/app-debug.apk`.
 
 #### Method B — step by step (manual)
 
-APK assembly automatically runs the Gradle `buildRust` task (`scripts/build-rust.sh`), so Android
-Studio's **Build > Make Project** and `./gradlew assembleDebug` include current
-Rust, C++, and Kotlin changes.
+APK assembly automatically runs the Gradle `buildRust` task (`scripts/build-rust.sh`), so Android Studio's **Build > Make Project** and `./gradlew assembleDebug` include current Rust, C++, and Kotlin changes.
 
 The build system automatically selects between **Docker** and **Host Machine** for compiling Rust & FFmpeg:
-- **Docker Mode (Default when host Rust toolchain is absent):** No Rust, `cargo-ndk`, or `ffmpeg-android-maker` installation is needed on your host machine—only Docker (or Podman) is required.
-- **Host Machine Mode:** To compile natively on your host machine without Docker, install:
+
+- **Docker Mode (default when host Rust tools are absent):** no Rust, `cargo-ndk`, or `ffmpeg-android-maker` installation is needed on your host machine — only Docker (or Podman) is required.
+- **Host Machine Mode:** to compile natively without Docker, install:
   1. Rust with `aarch64-linux-android` target (`rustup target add aarch64-linux-android`).
   2. `cargo-ndk` (`cargo install cargo-ndk`).
   3. Android NDK 26.3 (`26.3.11579264`).
-  4. FFmpeg binaries in `ffmpeg-android-maker` (`./scripts/setup-deps.sh` followed by `./ffmpeg-android-maker.sh --target-abis=arm64-v8a --android-api-level=26`).
-- **Overriding Build Mode:** Set `-PrustBuildMode=docker`, `-PrustBuildMode=host`, or `-PrustBuildMode=skip` on the command line or in `gradle.properties`, or export `RUST_BUILD_MODE`.
+  4. FFmpeg binaries in `ffmpeg-android-maker` (steps 3 and 4 above).
+- **Overriding Build Mode:** pass `-PrustBuildMode=docker`, `-PrustBuildMode=host`, or `-PrustBuildMode=skip` on the command line or in `gradle.properties`, or export `RUST_BUILD_MODE`.
 
 To build manually from a terminal:
 
@@ -185,7 +181,7 @@ Install it on the headset:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-> To build against the OpenGL ES fallback backend instead of Vulkan:
+> To build against the frozen OpenGL ES fallback backend instead of Vulkan:
 >
 > ```sh
 > ./gradlew assembleDebug -PvrplayerGraphicsApi=GLES
@@ -205,18 +201,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 # 🧪 Testing
 
-`rust/core`, `rust/audio` and `rust/bridge` **do not compile on a normal host** — they pull in `ndk-sys`/`oboe-sys`, which expect the Android NDK toolchain. That is exactly why pure logic (A/V sync, resample math, playback clamps) was extracted into the dependency-free `media-logic` crate: so it can be tested on a laptop. See [`docs/TESTING-PLAN.md`](docs/TESTING-PLAN.md) for the full rationale.
+`rust/core`, `rust/audio` and `rust/bridge` **do not compile on a normal host** — they pull in `ndk-sys`/`oboe-sys`, which expect the Android NDK toolchain. That is why pure logic (A/V sync, resample math, format detection, playback clamps) lives in the dependency-free `media-logic` crate, and pure-Rust protocol clients live in `protocols`. See [`docs/TESTING-PLAN.md`](docs/TESTING-PLAN.md) for the full testing strategy.
 
 ```sh
-# Rust unit tests (host-testable crates only)
+# Run all host test suites (Rust + C++ host + Kotlin JVM + brand assets)
+make test
+
+# Or run individual checks:
 cd rust && cargo test -p protocols -p media-logic
-
-# Rust lint (CI runs this with -D warnings)
 cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
-
-# Kotlin JVM unit tests + lint
-./gradlew testDebugUnitTest
-./gradlew ktlintCheck
+./scripts/test-native-host.sh
+./scripts/test-brand-transition.sh --skip-gradle
+./gradlew testDebugUnitTest ktlintCheck :app:lintDebug
 ```
 
 Network protocol integration tests run against real SMB/HTTP/HTTPS/FTP/SFTP/WebDAV servers (plus generated DASH fixtures) in Docker — no headset required:
@@ -226,20 +222,20 @@ Network protocol integration tests run against real SMB/HTTP/HTTPS/FTP/SFTP/WebD
 ./scripts/test-network-protocols.sh --keep   # leaves them running for debugging
 ```
 
-Anything that needs actual OpenXR rendering, controller haptics or hardware `MediaCodec` decode has **no automated coverage** and must be verified on a physical Quest 3. For the on-device debug HUD, forcing screen modes over adb and the optional Vulkan validation layers, see [`docs/DEBUGGING.md`](docs/DEBUGGING.md).
-
-# 📄 License
-
-Released under the [MIT License](LICENSE).
+Anything that needs actual OpenXR rendering, controller haptics or hardware `MediaCodec` decode has **no automated coverage** and must be verified on a physical Quest 3. For the on-device debug HUD, forcing screen modes over `adb` and optional Vulkan validation layers, see [`docs/DEBUGGING.md`](docs/DEBUGGING.md).
 
 # 🔒 Privacy
 
-tucaVR has no analytics or tracking and sends nothing to the developer. See the [Privacy Policy](docs/PRIVACY.md).
+tucaVR has no analytics or tracking and sends nothing to the developer. See the [Privacy Policy](docs/PRIVACY.md) and our [Security Policy](SECURITY.md).
 
 # 🤝 Contributors
 
-Contributions are welcome — start with [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Contributions are welcome — start with [`CONTRIBUTING.md`](CONTRIBUTING.md) and our [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
- <a href="https://github.com/bgluis/tucaVR/graphs/contributors">
-   <img alt="Contributors" src="https://contrib.rocks/image?repo=bgluis/tucaVR"/>
- </a>
+<a href="https://github.com/BGLuis/tucaVR/graphs/contributors">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/contributors/BGLuis/tucaVR.svg?title=false&preset=transparent&border=false&mode=dark" /><img alt="Contributors" src="https://shieldcn.dev/contributors/BGLuis/tucaVR.svg?title=false&preset=transparent&border=false&mode=light" /></picture>
+</a>
+
+# 📄 License
+
+Distributed under the [MIT License](LICENSE).
