@@ -4,8 +4,8 @@
 //! (`AMediaCodecActionCode_isRecoverable`/`isTransient` only reach the asynchronous error
 //! callback), so the caller cannot tell a transient error from a fatal one. Deleting and
 //! recreating the codec is the one action valid for every class, so a run of consecutive errors
-//! triggers a reload, and a fixed number of reloads per file keeps a decoder that fails on every
-//! attempt from reloading forever.
+//! triggers a reload, and a fixed number of reloads per session keeps a decoder that fails on
+//! every attempt from reloading forever.
 //!
 //! Zero I/O: tested with `cargo test -p media-logic decoder_recovery`.
 
@@ -15,8 +15,10 @@ use std::time::Duration;
 /// errors the Quest 3 decoder raises on corrupt input has not been observed yet.
 pub const CONSECUTIVE_ERRORS_BEFORE_RELOAD: u32 = 3;
 
-/// Reloads allowed per file; the next run of errors is fatal.
-pub const MAX_RELOADS_PER_FILE: u32 = 2;
+/// Reloads allowed per playback session, one load of a file: seeks and the loop back to the start
+/// at the end of the file keep the count, so a region that breaks the decoder on every pass ends
+/// playback on the third pass instead of reloading forever. The next run of errors is fatal.
+pub const MAX_RELOADS_PER_SESSION: u32 = 2;
 
 /// How long the decoder may keep refusing input before that counts as one error, so a codec that
 /// wedges without raising one still reaches a reload. A starting value: the Quest 3 decodes 8K
@@ -26,7 +28,7 @@ pub const INPUT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryAction {
     Continue,
-    /// Recreate the decoder. `attempt` counts from 1 to `MAX_RELOADS_PER_FILE`.
+    /// Recreate the decoder. `attempt` counts from 1 to `MAX_RELOADS_PER_SESSION`.
     Reload {
         attempt: u32,
     },
@@ -55,7 +57,7 @@ impl DecoderRecovery {
             return RecoveryAction::Continue;
         }
         self.consecutive_errors = 0;
-        if self.reloads >= MAX_RELOADS_PER_FILE {
+        if self.reloads >= MAX_RELOADS_PER_SESSION {
             return RecoveryAction::Fatal;
         }
         self.reloads += 1;

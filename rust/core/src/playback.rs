@@ -1580,7 +1580,7 @@ impl PlaybackController {
                     media_logic::decoder_recovery::RecoveryAction::Reload { attempt } => {
                         crate::log_warn!(
                             "decoder reload {attempt}/{}: {error}",
-                            media_logic::decoder_recovery::MAX_RELOADS_PER_FILE
+                            media_logic::decoder_recovery::MAX_RELOADS_PER_SESSION
                         );
                         let metrics = video_decoder.metrics();
                         // The old codec has to let go of the ImageReader surface before the new
