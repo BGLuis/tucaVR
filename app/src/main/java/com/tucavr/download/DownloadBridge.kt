@@ -16,10 +16,10 @@ interface NativeDownloadBridge {
     fun nativeGetStats(id: String): LongArray?
 
     /**
-     * Hoje sem call-site em Kotlin: a auto-pausa de downloads durante playback de rede já
-     * funciona porque `rust/bridge/src/lib.rs` chama `DOWNLOAD_MANAGER.set_playback_active(...)`
-     * diretamente nos pontos de abertura/fechamento de vídeo de rede. Esta ponte fica reservada
-     * para um controle manual futuro (ex.: pausar downloads a partir de uma tela de configurações).
+     * No Kotlin call site yet: `rust/bridge/src/lib.rs` already pauses downloads while any player
+     * reads from the network, from its own start/stop entry points. This is a separate, manual
+     * hold (for example from a settings screen): `true` keeps downloads paused whatever the
+     * players do, until `false` or a process state reset releases it.
      */
     fun nativeSetPlaybackActive(active: Boolean)
 }
