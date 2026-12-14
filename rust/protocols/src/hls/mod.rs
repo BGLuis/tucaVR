@@ -8,7 +8,7 @@ pub mod playlist;
 pub mod segment;
 pub mod stream;
 
-pub use abr::{AdaptiveBitrateManager, BitrateVariant};
+pub use abr::{AdaptiveBitrateManager, BitrateVariant, BufferLevelFeed};
 pub use playlist::{
     HlsKey, HlsMasterPlaylist, HlsMediaPlaylist, HlsPlaylist, HlsSegment, HlsVariant,
     fetch_and_probe_variants, parse_playlist,

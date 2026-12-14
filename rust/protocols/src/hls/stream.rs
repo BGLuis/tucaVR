@@ -1,6 +1,6 @@
 //! Pipeline de streaming e prefetching para HLS (T8.2, T8.3, T8.5).
 
-use super::abr::AdaptiveBitrateManager;
+use super::abr::{AdaptiveBitrateManager, BufferLevelFeed};
 use super::playlist::{HlsMediaPlaylist, HlsPlaylist, HlsVariant, parse_playlist};
 use super::segment::{fetch_init_segment, fetch_segment};
 use crate::prefetch::RangeSource;
@@ -14,6 +14,7 @@ pub struct HlsStreamSource {
     master_url: String,
     media_playlist: HlsMediaPlaylist,
     abr: AdaptiveBitrateManager,
+    buffer_level: BufferLevelFeed,
     key_cache: HashMap<String, Vec<u8>>,
     init_cache: HashMap<String, Vec<u8>>,
     last_emitted_map_uri: Option<String>,
@@ -98,6 +99,7 @@ impl HlsStreamSource {
             master_url: url.to_string(),
             media_playlist,
             abr,
+            buffer_level: BufferLevelFeed::default(),
             key_cache: HashMap::new(),
             init_cache: HashMap::new(),
             last_emitted_map_uri: None,
@@ -112,6 +114,11 @@ impl HlsStreamSource {
 
     pub fn master_url(&self) -> &str {
         &self.master_url
+    }
+
+    /// Handle through which `core` publishes the demux buffer level the ABR decides on.
+    pub fn buffer_level_feed(&self) -> BufferLevelFeed {
+        self.buffer_level.clone()
     }
 
     pub fn variants(&self) -> &[HlsVariant] {
@@ -232,15 +239,17 @@ impl HlsStreamSource {
         let (data, dur) =
             fetch_segment(&self.client, &segment, &mut self.key_cache).map_err(io::Error::other)?;
 
-        // Inform ABR about segment download performance.
-        let quality_changed = self
-            .abr
-            .record_segment_download(data.len(), dur, segment.duration);
         // Note: FFmpeg's mov demuxer ignores duplicated moov atoms mid-stream.
         // Mid-stream ABR switching for fMP4 requires demuxer restart across C ABI (matching DASH).
-        // For fMP4, maintain the active variant across the stream (Refs #177).
+        // For fMP4, maintain the active variant across the stream (Refs #177): the download only
+        // feeds the estimate, so the ABR's current variant stays the one actually playing.
         let is_fmp4 = segment.map.is_some();
-        if quality_changed && !is_fmp4 {
+        if is_fmp4 {
+            self.abr.record_bandwidth_sample(data.len(), dur);
+        } else if self
+            .abr
+            .record_segment_download(data.len(), dur, self.buffer_level.level())
+        {
             let _ = self.reload_media_playlist();
         }
 
@@ -381,6 +390,62 @@ segment1.m4s
         expected.extend_from_slice(b"SEGMENT_1_PAYLOAD");
 
         assert_eq!(all_bytes, expected);
+    }
+
+    #[test]
+    fn fmp4_downloads_keep_the_abr_on_the_variant_actually_playing() {
+        let server = MockServer::start();
+
+        let master = r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720
+high.m3u8
+"#;
+        let high_playlist = r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:2
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:2.0,
+seg0.m4s
+#EXTINF:2.0,
+seg1.m4s
+#EXT-X-ENDLIST
+"#;
+        server.mock(|when, then| {
+            when.method(GET).path("/master.m3u8");
+            then.status(200).body(master);
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/high.m3u8");
+            then.status(200).body(high_playlist);
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/init.mp4");
+            then.status(200).body(b"INIT");
+        });
+        for seg in ["/seg0.m4s", "/seg1.m4s"] {
+            server.mock(|when, then| {
+                when.method(GET).path(seg);
+                then.status(200).body(b"SEGMENT");
+            });
+        }
+
+        let mut source =
+            HlsStreamSource::open(&server.url("/master.m3u8")).expect("open should succeed");
+        assert_eq!(source.current_variant_index(), 1);
+        // A draining buffer and a few bytes per segment: an ABR free to decide would step down,
+        // but an fMP4 stream keeps playing the variant it opened.
+        source.buffer_level_feed().publish(0.5, 8.0);
+
+        let mut all_bytes = Vec::new();
+        source
+            .read_to_end(&mut all_bytes)
+            .expect("read should succeed");
+
+        assert_eq!(source.current_variant_index(), 1);
+        assert_eq!(all_bytes, b"INITSEGMENTSEGMENT");
     }
 
     #[test]

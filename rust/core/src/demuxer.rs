@@ -107,6 +107,9 @@ pub struct Demuxer {
     /// Renditions an HLS/DASH stream may switch to mid-stream (empty for plain files), read from
     /// the playlist before the source disappears into the opaque `StreamIo`.
     pub variants: Vec<media_logic::codec::StreamVariant>,
+    /// Where the demux thread publishes its buffer level for the HLS/DASH ABR (#183), taken from
+    /// the source before it disappears into the opaque `StreamIo`; `None` for every other source.
+    pub abr_buffer_level: Option<protocols::hls::BufferLevelFeed>,
     /// Atomic interrupt handle to cancel blocking libavformat I/O reads on stop or seek (#173).
     interrupt: InterruptHandle,
 }
@@ -167,6 +170,7 @@ impl Demuxer {
         let interrupt = interrupt.unwrap_or_default();
         let mut network_stats = None;
         let mut variants = Vec::new();
+        let mut abr_buffer_level = None;
 
         let ictx = if let Some(target) = protocols::smb::SmbTarget::from_internal(path) {
             let shared = Self::smb_source(path, &target, cache, profile)?;
@@ -241,6 +245,7 @@ impl Demuxer {
             .map_err(|e| e.to_string())?
         } else if path.contains(".m3u8") || path.starts_with("hls://") {
             let source = protocols::hls::HlsStreamSource::open(path)?;
+            abr_buffer_level = Some(source.buffer_level_feed());
             variants = source
                 .variants()
                 .iter()
@@ -261,6 +266,7 @@ impl Demuxer {
             .map_err(|e| e.to_string())?
         } else if path.contains(".mpd") || path.starts_with("dash://") {
             let source = protocols::dash::DashStreamSource::open(path)?;
+            abr_buffer_level = Some(source.buffer_level_feed());
             variants = source
                 .representations()
                 .iter()
@@ -350,6 +356,7 @@ impl Demuxer {
             network_stats,
             corrupt_packets: Arc::new(AtomicU64::new(0)),
             variants,
+            abr_buffer_level,
             interrupt,
         })
     }

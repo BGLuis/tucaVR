@@ -946,10 +946,8 @@ mod tests {
         let mut abr = AdaptiveBitrateManager::new(reps);
         assert_eq!(abr.current_variant_index(), 1); // Inicia na mediana (720p)
 
-        // 3 downloads lentos reduzem para 360p
-        assert!(!abr.record_segment_download(1_000_000, Duration::from_secs(9), 10.0));
-        assert!(!abr.record_segment_download(1_000_000, Duration::from_secs(9), 10.0));
-        assert!(abr.record_segment_download(1_000_000, Duration::from_secs(9), 10.0));
+        // A slow download with the buffer draining (20 %) steps down to 360p
+        assert!(abr.record_segment_download(1_000_000, Duration::from_secs(9), Some(0.2)));
         assert_eq!(abr.current_variant_index(), 0);
         assert_eq!(abr.current_variant().unwrap().id, "360p");
     }

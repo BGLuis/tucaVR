@@ -66,7 +66,7 @@ DASH (Dynamic Adaptive Streaming over HTTP, ISO/IEC 23009-1) provides standardiz
   - Asynchronous downloads of initialization segments and sequential media segments with prefetching
   - Byte-range requests for SegmentBase streams
 - [x] **T2.3** — Implement **adaptive bitrate selection** (ABR):
-  - Conservative bandwidth estimation (P20 percentile) with safe variant selection
+  - Bandwidth estimated as a √bytes-weighted sliding median of segment downloads; the variant is chosen with the demux buffer level (`rust/protocols/src/hls/abr.rs`, #183)
 - [x] **T2.4** — Integrate DASH streams with **FFmpeg demuxer**:
   - Demuxer detects `.mpd` and `dash://` schemes (`rust/core/src/demuxer.rs:197`)
 - [x] **T2.5** — Seek support in DASH:
