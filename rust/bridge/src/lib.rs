@@ -8,6 +8,7 @@
 // Ver ADR-002 (revisado) em docs/REQUIREMENTS.md.
 
 use core::playback::PlaybackController;
+use media_logic::download_pause::{is_network_source, NetworkReaders};
 use media_logic::player_handles::{self, PlayerHandles, MAX_PLAYERS, PRIMARY_HANDLE};
 use once_cell::sync::Lazy;
 use std::os::raw::c_void;
@@ -88,6 +89,25 @@ static SECONDARY_COMMAND_SEQ: [AtomicU64; MAX_PLAYERS] = [const { AtomicU64::new
 // the second screen instead of leaving an empty quad open (see UpdateSecondScreenFrame). Any
 // later command makes it stale, so a failure can never be reported for a newer source.
 static SECONDARY_FAILED_SEQ: [AtomicU64; MAX_PLAYERS] = [const { AtomicU64::new(0) }; MAX_PLAYERS];
+
+// Who wants offline downloads paused (#360). Every change goes through
+// update_network_readers, which hands the download worker the OR of all entries.
+static NETWORK_READERS: Mutex<NetworkReaders> = Mutex::new(NetworkReaders::new());
+
+fn update_network_readers(change: impl FnOnce(&mut NetworkReaders)) {
+    let mut readers = NETWORK_READERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    change(&mut readers);
+    // Set under the lock so two concurrent changes reach the worker in the order they applied.
+    DOWNLOAD_MANAGER.set_playback_active(readers.should_pause_downloads());
+}
+
+// Called on the thread that received the start/stop, before any load thread is spawned, so the
+// last call made over JNI is the one that holds even when the loads finish out of order.
+fn set_player_network_source(handle: u32, network: bool) {
+    update_network_readers(|readers| readers.set_player(handle, network));
+}
 
 /// Controller of a secondary (non-primary) handle, or `None` for handle 0 and out-of-range
 /// handles. Callers route handle 0 to the original handle-less functions instead.
@@ -1422,6 +1442,7 @@ pub extern "C" fn start_smb_playback(
         }
     };
 
+    set_player_network_source(PRIMARY_HANDLE, true);
     spawn_loading(move || {
         let internal_uri = target.to_internal();
         unsafe {
@@ -1436,7 +1457,6 @@ pub extern "C" fn start_smb_playback(
 
         reset_3d_mode();
         reset_quality_for_new_video();
-        DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
             apply_playback_preferences_before_load(&mut controller);
@@ -1665,6 +1685,7 @@ pub extern "C" fn start_ftp_playback(
         }
     };
 
+    set_player_network_source(PRIMARY_HANDLE, true);
     spawn_loading(move || {
         let internal_uri = target.to_internal();
         unsafe {
@@ -1679,7 +1700,6 @@ pub extern "C" fn start_ftp_playback(
 
         reset_3d_mode();
         reset_quality_for_new_video();
-        DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
             apply_playback_preferences_before_load(&mut controller);
@@ -1831,6 +1851,7 @@ pub extern "C" fn start_sftp_playback(
         return;
     }
 
+    set_player_network_source(PRIMARY_HANDLE, true);
     spawn_loading(move || {
         let internal_uri = target.to_internal();
         unsafe {
@@ -1845,7 +1866,6 @@ pub extern "C" fn start_sftp_playback(
 
         reset_3d_mode();
         reset_quality_for_new_video();
-        DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
             apply_playback_preferences_before_load(&mut controller);
@@ -2046,6 +2066,7 @@ pub extern "C" fn start_nfs_playback(
         }
     };
 
+    set_player_network_source(PRIMARY_HANDLE, true);
     spawn_loading(move || {
         let internal_uri = target.to_internal();
         unsafe {
@@ -2060,7 +2081,6 @@ pub extern "C" fn start_nfs_playback(
 
         reset_3d_mode();
         reset_quality_for_new_video();
-        DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
             apply_playback_preferences_before_load(&mut controller);
@@ -2224,6 +2244,7 @@ pub extern "C" fn start_webdav_playback(
         }
     };
 
+    set_player_network_source(PRIMARY_HANDLE, true);
     spawn_loading(move || {
         let internal_uri = target.to_internal();
         unsafe {
@@ -2238,7 +2259,6 @@ pub extern "C" fn start_webdav_playback(
 
         reset_3d_mode();
         reset_quality_for_new_video();
-        DOWNLOAD_MANAGER.set_playback_active(true);
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
             apply_playback_preferences_before_load(&mut controller);
@@ -2561,6 +2581,7 @@ pub extern "C" fn start_video_playback(path: *const std::os::raw::c_char, start_
         Err(_) => return,
     };
 
+    set_player_network_source(PRIMARY_HANDLE, is_network_source(&path_str));
     spawn_loading(move || {
         unsafe {
             log(4, &format!("Loading video: {}", path_str));
@@ -2568,9 +2589,6 @@ pub extern "C" fn start_video_playback(path: *const std::os::raw::c_char, start_
 
         reset_3d_mode();
         reset_quality_for_new_video();
-        if path_str.starts_with("http://") || path_str.starts_with("https://") {
-            DOWNLOAD_MANAGER.set_playback_active(true);
-        }
         if let Ok(mut controller) = CONTROLLER.lock() {
             controller.stop();
             apply_playback_preferences_before_load(&mut controller);
@@ -2593,7 +2611,7 @@ pub extern "C" fn start_video_playback(path: *const std::os::raw::c_char, start_
 
 #[no_mangle]
 pub extern "C" fn stop_video_playback() {
-    DOWNLOAD_MANAGER.set_playback_active(false);
+    set_player_network_source(PRIMARY_HANDLE, false);
     if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
         qc.set_content_fps(0.0);
     }
@@ -2614,7 +2632,7 @@ pub extern "C" fn reset_process_state() {
             LUT_GENERATION_COUNTER.fetch_add(1, Ordering::SeqCst);
         }
     }
-    DOWNLOAD_MANAGER.set_playback_active(false);
+    update_network_readers(NetworkReaders::reset);
     if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
         qc.set_content_fps(0.0);
     }
@@ -2700,9 +2718,9 @@ pub extern "C" fn seek_video_playback(position: f32) {
 // The secondary player stays muted and keeps none of the primary's global state (3D mode,
 // quality controller, playback preferences, loading indicator, telemetry caches). Two things
 // are shared on purpose: starting it cancels the primary's scrub-strip generation, and its
-// errors go to the shared error ring under the current session id. The download manager's
-// auto-pause during network playback is one flag driven by the primary only, so a network
-// source on this player does not pause downloads.
+// errors go to the shared error ring under the current session id. A network source on this
+// player pauses offline downloads like one on the primary (NETWORK_READERS keeps one entry per
+// handle).
 // ============================================================================
 
 /// Reserves a secondary player handle; `u32::MAX` when every slot is taken.
@@ -2783,6 +2801,7 @@ pub extern "C" fn start_video_playback_handle(
     // Same reason as in start_smb_playback: a strip generation in flight competes with the
     // decoder setup for SESSION_SETUP_LOCK.
     core::thumbnail::cancel_strip_generation();
+    set_player_network_source(handle, is_network_source(&path_str));
     let seq = next_secondary_command(index);
     std::thread::spawn(move || {
         let Ok(mut controller) = controller.lock() else {
@@ -2813,6 +2832,7 @@ pub extern "C" fn stop_video_playback_handle(handle: u32) {
         }
         return;
     };
+    set_player_network_source(handle, false);
     let seq = next_secondary_command(index);
     std::thread::spawn(move || {
         if let Ok(mut controller) = controller.lock() {
@@ -4245,7 +4265,7 @@ pub extern "C" fn download_get_stats(
 
 #[no_mangle]
 pub extern "C" fn download_set_playback_active(active: u32) {
-    DOWNLOAD_MANAGER.set_playback_active(active != 0);
+    update_network_readers(|readers| readers.set_external(active != 0));
 }
 
 // ---------------------------------------------------------------------------
