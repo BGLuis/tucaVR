@@ -710,6 +710,7 @@
     <!-- Codec capability & hardware acceleration (T6.1, T6.5) -->
     <string name="codec_hw_unsupported_error">This device does not have hardware support for this codec.</string>
     <string name="codec_generic_unsupported_error">This video codec is not supported by the player.</string>
+    <string name="video_decoder_failed_error">The video decoder failed and playback stopped. Press play to try again.</string>
     <string name="codec_badge_hw">HW Decoder</string>
     <string name="codec_badge_sw">SW Only</string>
     <string name="codec_badge_unsupported">Unsupported</string>

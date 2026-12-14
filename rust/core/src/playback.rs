@@ -1604,6 +1604,7 @@ impl PlaybackController {
                     _ => error,
                 };
                 crate::log_error!("decoder failed, stopping playback: {error}");
+                // VRActivity matches this prefix to show a localized message.
                 crate::log::report_playback_error(format!("Video decoder failed: {error}"));
                 // Only the video thread leaving would end the demux thread while the clock and the
                 // audio output kept playing over a frozen frame, so the whole session stops.
