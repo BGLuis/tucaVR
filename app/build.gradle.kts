@@ -37,7 +37,12 @@ val graphicsApi = project.findProperty("vrplayerGraphicsApi")?.toString() ?: "VU
 
 android {
     namespace = "com.tucavr"
-    compileSdk = 37
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 1
+            }
+    }
 
     buildFeatures {
         prefab = true

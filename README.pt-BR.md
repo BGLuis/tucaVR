@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img alt="Kotlin" src="https://shieldcn.dev/badge/Kotlin-2.4.21-7F52FF.svg?logo=kotlin&variant=branded&size=sm" />
+  <img alt="Kotlin" src="https://shieldcn.dev/badge/Kotlin-2.5.0-7F52FF.svg?logo=kotlin&variant=branded&size=sm" />
   <img alt="Rust" src="https://shieldcn.dev/badge/Rust-stable-000000.svg?logo=rust&variant=branded&size=sm" />
   <img alt="C++" src="https://shieldcn.dev/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&variant=branded&size=sm" />
   <img alt="Vulkan" src="https://shieldcn.dev/badge/Vulkan-padr%C3%A3o-AC162C.svg?logo=vulkan&variant=branded&size=sm" />
