@@ -528,8 +528,7 @@ impl PlaybackController {
         }
 
         let was_playing = self.is_playing();
-        self.stop();
-        self.load_at(&path, position_sec)
+        self.reload_same_file(&path, position_sec)
             .map_err(|e| e.to_string())?;
         if !was_playing {
             self.pause();
@@ -1906,8 +1905,53 @@ impl PlaybackController {
             return Ok(());
         };
         let position = self.sync_manager.get_master_clock();
+        self.reload_same_file(&path, position)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Stops the session and loads the same file again at `position`, keeping the subtitle choice
+    /// `stop` forgets: the picked track, or Off. The first load already auto-selected by language,
+    /// so no selection now means Off or no match, and the reload does not auto-select again.
+    fn reload_same_file(
+        &mut self,
+        path: &str,
+        position: f64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let identity =
+            |t: &crate::subtitle_loader::SubtitleTrackInfo| (t.source_path.clone(), t.stream_index);
+        let subtitle_track = self.selected_subtitle_track;
+        let selected_before = usize::try_from(subtitle_track)
+            .ok()
+            .and_then(|index| self.available_subtitle_tracks.get(index))
+            .map(identity);
+        let preferred_language = if subtitle_track < 0 {
+            self.preferred_subtitle_language.take()
+        } else {
+            None
+        };
         self.stop();
-        self.load_at(&path, position).map_err(|e| e.to_string())
+        self.selected_subtitle_track = subtitle_track;
+        let loaded = self.load_at(path, position);
+        if preferred_language.is_some() {
+            self.preferred_subtitle_language = preferred_language;
+        }
+        let tracks_after: Vec<_> = self
+            .available_subtitle_tracks
+            .iter()
+            .map(identity)
+            .collect();
+        let kept =
+            media_logic::subtitle::selection_after_reload(selected_before.as_ref(), &tracks_after);
+        // `load_at` loaded the track at the old index, which is right only when it is still the
+        // same track.
+        if loaded.is_ok() && kept != subtitle_track {
+            match usize::try_from(kept) {
+                Ok(index) => self.load_subtitle_track(index),
+                Err(_) => self.subtitles.clear_selection(),
+            }
+        }
+        self.selected_subtitle_track = kept;
+        loaded
     }
 
     /// Estado real da sessao atual (nao um espelho otimista do lado
@@ -2005,9 +2049,9 @@ impl PlaybackController {
         }
     }
 
-    /// Avanca para a proxima trilha de audio (com wrap-around) e recarrega
-    /// o video na posicao atual para aplicar a troca. Usa stop()+load_at()
-    /// direto (nao seek()): so um reload reconfigura o AudioDecoder pro stream novo.
+    /// Moves to the next audio track (wrapping around) and reloads the video at the current
+    /// position to apply it, through `reload_same_file` rather than `seek()`: only a reload
+    /// reconfigures the AudioDecoder for the new stream.
     pub fn cycle_audio_track(&mut self) {
         if self.audio_track_count <= 1 {
             return;
@@ -2018,12 +2062,11 @@ impl PlaybackController {
             return;
         };
         let was_playing = self.is_playing();
-        self.stop();
         // Erro descartado de proposito: cycle_audio_track() nao tem
         // caminho de reporte pro usuario (diferente de seek_video_playback,
         // ver bridge/lib.rs) — trocar de trilha e uma acao secundaria, uma
         // falha aqui nao deveria virar um erro de playback "principal".
-        let _ = self.load_at(&path, current_position);
+        let _ = self.reload_same_file(&path, current_position);
         if !was_playing {
             self.pause();
         }

@@ -417,9 +417,41 @@ pub fn match_subtitle_language(track_languages: &[String], system_language: &str
         .position(|lang| normalize_language_code(lang) == target)
 }
 
+/// The subtitle selection to keep after the same file is loaded again: the index of the track the
+/// user had, found by identity because the reloaded list may order the tracks differently, or
+/// none (-1) when the reload no longer lists it, such as a sidecar file deleted meanwhile.
+pub fn selection_after_reload<T: PartialEq>(selected: Option<&T>, tracks: &[T]) -> i32 {
+    selected
+        .and_then(|track| tracks.iter().position(|t| t == track))
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_keeps_a_track_at_the_same_index() {
+        assert_eq!(selection_after_reload(Some(&"pt"), &["en", "pt", "es"]), 1);
+    }
+
+    #[test]
+    fn reload_follows_a_track_that_moved() {
+        // video.en.srt was deleted, so pt-BR moved up and index 1 is another track now.
+        assert_eq!(selection_after_reload(Some(&"pt"), &["pt", "embedded"]), 0);
+    }
+
+    #[test]
+    fn reload_drops_a_track_the_file_no_longer_lists() {
+        assert_eq!(selection_after_reload(Some(&"pt"), &["en", "es"]), -1);
+        assert_eq!(selection_after_reload(Some(&"pt"), &[]), -1);
+    }
+
+    #[test]
+    fn reload_keeps_no_selection() {
+        assert_eq!(selection_after_reload(None, &["en", "pt"]), -1);
+    }
 
     #[test]
     fn test_parse_timestamp_ms_standard_formats() {
