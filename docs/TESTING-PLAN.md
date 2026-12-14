@@ -62,7 +62,11 @@ unit tests in the same file): `sync` (`SyncManager`), `audio_resample`,
 `retry_backoff`, `quality` (adaptive quality controller), `upscaling`,
 `format3d` (3D format detection and the `ScreenMode` index encoding),
 `metadata_wire`, `codec`, `av1`, `color`, `yuv_convert`, `subtitle`,
-`subtitle_ass`, `subtitle_pgs` and `spatial_audio/`.
+`subtitle_ass`, `subtitle_pgs`, `subtitle_store`, `track_info`, `crop`, `sar`,
+`lut` (`.cube` parser), `pixel_detect` (stereo layout from pixels), `refresh`
+(display rate vs. content cadence), `retire_ring`, `cancel_registry`,
+`thumbnail_seek`, `download_pause` (which players pause offline downloads) and
+`spatial_audio/`.
 
 The original four modules, whose rationale is still relevant:
 
