@@ -6,7 +6,7 @@ use ndk::media::media_format::MediaFormat;
 use ndk::native_window::NativeWindow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Coordena a JANELA de criacao/configuracao/start de sessoes MediaCodec entre
 // a decodificacao principal (playback.rs) e a geracao de tira de scrub em
@@ -58,8 +58,8 @@ pub struct HwDecoder {
     frames_output: Arc<AtomicU64>,
     frames_dropped: Arc<AtomicU64>,
     // F4: without this counter a persistent decode error looked like no error at all in the
-    // telemetry. Counted by every error path of `decode_packet`, `feed_input` and
-    // `try_dequeue_output`; `adopt_metrics` carries it across a decoder reload (#179).
+    // telemetry. Counts the errors listed in `metrics()`; `adopt_metrics` carries it across a
+    // decoder reload (#179).
     decode_errors: Arc<AtomicU64>,
 }
 
@@ -99,7 +99,8 @@ impl HwDecoder {
     /// C++, mas inutil pra saber se o decoder em si esta produzindo no
     /// ritmo certo quando o gargalo esta a montante (rede/demux).
     /// `decode_errors` (F4): counted by every error path of `decode_packet`, `feed_input` and
-    /// `try_dequeue_output` (codec not initialized, a buffer queue or dequeue failing).
+    /// `try_dequeue_output` (codec not initialized, a buffer queue or dequeue failing, input
+    /// refused for longer than `media_logic::decoder_recovery::INPUT_STALL_TIMEOUT`).
     pub fn metrics(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>) {
         (
             self.frames_output.clone(),
@@ -330,7 +331,10 @@ impl HwDecoder {
                         continue;
                     }
                     Ok(_) => continue,
-                    Err(_) => break,
+                    Err(_) => {
+                        self.decode_errors.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
                 }
             }
         }
@@ -374,6 +378,7 @@ impl HwDecoder {
             "Codec not initialized".to_string()
         })?;
 
+        let mut stalled_since: Option<Instant> = None;
         loop {
             if !should_continue() {
                 return Ok(());
@@ -395,6 +400,16 @@ impl HwDecoder {
                     return Ok(());
                 }
                 Ok(DequeuedInputBufferResult::TryAgainLater) => {
+                    // A codec that wedges without raising an error would hold this loop forever;
+                    // as an error it reaches the decoder reload instead.
+                    let since = *stalled_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= media_logic::decoder_recovery::INPUT_STALL_TIMEOUT {
+                        self.decode_errors.fetch_add(1, Ordering::Relaxed);
+                        return Err(format!(
+                            "input stalled for {:?}",
+                            media_logic::decoder_recovery::INPUT_STALL_TIMEOUT
+                        ));
+                    }
                     on_stalled();
                     std::thread::sleep(Duration::from_millis(5));
                 }

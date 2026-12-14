@@ -9,12 +9,19 @@
 //!
 //! Zero I/O: tested with `cargo test -p media-logic decoder_recovery`.
 
+use std::time::Duration;
+
 /// Errors in a row, with no success between them, that trigger a reload. A starting value: which
 /// errors the Quest 3 decoder raises on corrupt input has not been observed yet.
 pub const CONSECUTIVE_ERRORS_BEFORE_RELOAD: u32 = 3;
 
 /// Reloads allowed per file; the next run of errors is fatal.
 pub const MAX_RELOADS_PER_FILE: u32 = 2;
+
+/// How long the decoder may keep refusing input before that counts as one error, so a codec that
+/// wedges without raising one still reaches a reload. A starting value: the Quest 3 decodes 8K
+/// HEVC at about 50 fps, about 20 ms a frame, so two seconds is far past normal backpressure.
+pub const INPUT_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryAction {
