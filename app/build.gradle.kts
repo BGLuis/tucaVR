@@ -37,7 +37,12 @@ val graphicsApi = project.findProperty("vrplayerGraphicsApi")?.toString() ?: "VU
 
 android {
     namespace = "com.tucavr"
-    compileSdk = 37
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 1
+            }
+    }
 
     buildFeatures {
         prefab = true
@@ -207,7 +212,7 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.4.2")
 
     // Jetpack Compose and Material 3
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material3:material3")
