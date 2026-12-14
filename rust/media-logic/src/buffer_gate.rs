@@ -140,9 +140,80 @@ pub fn next_gate_state(
     }
 }
 
+/// Packets each demux queue holds when it is not sized by time (about 5 s at 60 fps), and the
+/// floor of the queues that are.
+pub const PACKET_QUEUE_MIN_CAPACITY: usize = 300;
+
+/// Ceiling against a broken frame rate or frame size in the container metadata: 120 fps over
+/// 8 s with the headroom below. Past it the queue stops the demux thread before the gate does,
+/// as a fixed-size queue always did.
+pub const PACKET_QUEUE_MAX_CAPACITY: usize = 1200;
+
+/// Room over the target: the gate stops reading only once the target is passed.
+const PACKET_QUEUE_HEADROOM: f64 = 1.25;
+
+/// Packets a demux queue needs to hold `target_sec` of media at `packets_per_sec`. The queues
+/// block the demux thread when full, so a queue sized in packets (300 is ~5 s of 60 fps video,
+/// ~6.4 s of 48 kHz AAC) would stop it before a gate target of 8 s, and the gate would never
+/// report a full buffer. An unknown rate keeps [`PACKET_QUEUE_MIN_CAPACITY`].
+pub fn packet_queue_capacity(target_sec: f64, packets_per_sec: f64) -> usize {
+    if !(packets_per_sec.is_finite() && packets_per_sec > 0.0 && target_sec > 0.0) {
+        return PACKET_QUEUE_MIN_CAPACITY;
+    }
+    let needed = (target_sec * packets_per_sec * PACKET_QUEUE_HEADROOM).ceil();
+    if needed >= PACKET_QUEUE_MAX_CAPACITY as f64 {
+        PACKET_QUEUE_MAX_CAPACITY
+    } else {
+        (needed as usize).max(PACKET_QUEUE_MIN_CAPACITY)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_holds_the_network_target_of_60_fps_video() {
+        let capacity = packet_queue_capacity(8.0, 60.0);
+        // More than the target: the gate stops reading only once the target is passed.
+        assert!(capacity as f64 / 60.0 > 8.0, "{capacity} packets");
+    }
+
+    #[test]
+    fn queue_holds_the_network_target_of_48_khz_aac() {
+        let aac_packets_per_sec = 48_000.0 / 1024.0;
+        let capacity = packet_queue_capacity(8.0, aac_packets_per_sec);
+        assert!(
+            capacity as f64 / aac_packets_per_sec > 8.0,
+            "{capacity} packets"
+        );
+    }
+
+    #[test]
+    fn queue_never_shrinks_below_the_fixed_size() {
+        assert_eq!(packet_queue_capacity(8.0, 24.0), PACKET_QUEUE_MIN_CAPACITY);
+    }
+
+    #[test]
+    fn unknown_rate_keeps_the_fixed_size() {
+        assert_eq!(packet_queue_capacity(8.0, 0.0), PACKET_QUEUE_MIN_CAPACITY);
+        assert_eq!(
+            packet_queue_capacity(8.0, f64::NAN),
+            PACKET_QUEUE_MIN_CAPACITY
+        );
+        assert_eq!(
+            packet_queue_capacity(8.0, f64::INFINITY),
+            PACKET_QUEUE_MIN_CAPACITY
+        );
+    }
+
+    #[test]
+    fn broken_rate_metadata_is_capped() {
+        assert_eq!(
+            packet_queue_capacity(8.0, 90_000.0),
+            PACKET_QUEUE_MAX_CAPACITY
+        );
+    }
 
     fn targets() -> BufferTargets {
         BufferTargets {

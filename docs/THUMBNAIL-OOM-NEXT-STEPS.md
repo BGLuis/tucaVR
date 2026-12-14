@@ -129,7 +129,8 @@ at once. Do **not** duplicate the fix per protocol.
   time; **Current:** `kVideoImageCacheLimit = 32`) with a real LRU eviction and
   complete destruction. Correct.
 - `rust/core/src/playback.rs` — bounded packet queues (90/100 at the time;
-  **Current:** `bounded(300)`).
+  **Current:** `bounded(300)`; HLS/DASH size them by time for the 8 s network target,
+  300 to 1200 packets, `media_logic::buffer_gate::packet_queue_capacity`).
 - `rust/core/src/texture.rs` — `ImageReader` with `maxImages=4`.
 - `demuxer.rs` — `probesize`/`analyzeduration` already at 1 MB / 1 s.
 

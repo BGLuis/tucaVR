@@ -141,6 +141,33 @@ fn try_send_sample_until_stopped(
     }
 }
 
+/// Audio packets per second of the selected track, from its sample rate and frame size. A track
+/// that does not report them counts as 50 per second, the shortest common frame (20 ms Opus; AAC
+/// at 48 kHz is 47); no audio track gives 0.0.
+fn audio_packets_per_sec(demuxer: &Demuxer) -> f64 {
+    let Some(stream) = demuxer
+        .audio_stream_index
+        .and_then(|idx| demuxer.input_context.stream(idx))
+    else {
+        return 0.0;
+    };
+    let params = stream.parameters();
+    // SAFETY: `params` outlives the pointer, which is only read here.
+    let (sample_rate, frame_size) = unsafe {
+        let p = params.as_ptr();
+        if p.is_null() {
+            (0, 0)
+        } else {
+            ((*p).sample_rate, (*p).frame_size)
+        }
+    };
+    if sample_rate > 0 && frame_size > 0 {
+        f64::from(sample_rate) / f64::from(frame_size)
+    } else {
+        50.0
+    }
+}
+
 /// Fonte de aleatoriedade barata para o jitter do backoff (ver
 /// `media_logic::retry_backoff::backoff_with_jitter`) — não precisa
 /// qualidade criptográfica, só evitar que sessões diferentes se recuperando
@@ -829,13 +856,30 @@ impl PlaybackController {
         self.video_bytes_queued.store(0, Ordering::Relaxed);
         self.audio_bytes_queued.store(0, Ordering::Relaxed);
 
-        // Backstop de seguranca, nao mais o mecanismo principal de controle de
-        // buffer (isso agora e o buffer_gate por duracao/bytes, ver abaixo) —
-        // so evita que um bug no gate consuma memoria sem limite. Dimensionado
-        // generosamente (~5s a 60fps) pra nao ser o fator limitante antes do
-        // teto de bytes (paused_byte_ceiling_for_device) entrar em acao.
-        let (video_tx, video_rx) = crossbeam_channel::bounded::<TaggedPacket>(300);
-        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<TaggedPacket>(300);
+        // Safety backstop, no longer the main buffer control (that is the buffer_gate by
+        // duration/bytes, below): it only keeps a gate bug from using memory without bound.
+        // HLS/DASH size it by time, so that it holds the 8 s network target the ABR measures
+        // the buffer against (#183); 300 packets (~5 s at 60 fps) would stop the demux thread
+        // first and the gate would never report a full buffer.
+        let (video_queue_capacity, audio_queue_capacity) = if demuxer.abr_buffer_level.is_some() {
+            let target_sec = BUFFER_TARGETS.playing_network_sec;
+            (
+                // The fastest variant the ABR can switch to, not the one that opened: the queues
+                // keep their size across a switch.
+                media_logic::buffer_gate::packet_queue_capacity(target_sec, f64::from(decoder_fps)),
+                media_logic::buffer_gate::packet_queue_capacity(
+                    target_sec,
+                    audio_packets_per_sec(&demuxer),
+                ),
+            )
+        } else {
+            (
+                media_logic::buffer_gate::PACKET_QUEUE_MIN_CAPACITY,
+                media_logic::buffer_gate::PACKET_QUEUE_MIN_CAPACITY,
+            )
+        };
+        let (video_tx, video_rx) = crossbeam_channel::bounded::<TaggedPacket>(video_queue_capacity);
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<TaggedPacket>(audio_queue_capacity);
         // Clone do Sender so pra poder consultar profundidade (`len()`) de
         // fora da thread de demux — nao envia nada por este handle, ver
         // get_video_queue_depth().
@@ -916,10 +960,26 @@ impl PlaybackController {
             // porque e de la que esta sessao de fato partiu.
             let mut last_good_pos_sec: f64 = start_time.max(0.0);
             let mut consecutive_read_errors: u32 = 0;
-            // Fonte de rede (PrefetchReader por tras) vs. local/http:// puro —
-            // decide qual alvo do BUFFER_TARGETS o gate usa (ver
-            // media_logic::buffer_gate::BufferTargets).
-            let is_network_source = demuxer.network_stats.is_some();
+            // Network source (a PrefetchReader behind it, or HLS/DASH) vs. local/plain http://:
+            // decides which BUFFER_TARGETS target the gate uses (see
+            // media_logic::buffer_gate::BufferTargets). HLS/DASH have no PrefetchReader, but
+            // the local target (2 s) would stall on any segment download slower than that.
+            let is_network_source =
+                demuxer.network_stats.is_some() || demuxer.abr_buffer_level.is_some();
+            let abr_buffer_level = demuxer.abr_buffer_level.clone();
+            // False from the start of the session, a seek or a restart until the gate first stops
+            // reading on a full buffer: while it fills, the buffer is low by construction, not
+            // draining, and reading it as a level would drop the ABR to the lowest variant.
+            let mut abr_buffer_filled = false;
+            // Runs BEFORE each seek, not after: libavformat may read inside the seek itself (the
+            // mpegts demuxer has no read_seek and bisects over packets), and the segment
+            // downloads it triggers must not see the pre-seek level.
+            let forget_abr_level = |filled: &mut bool| {
+                *filled = false;
+                if let Some(feed) = &abr_buffer_level {
+                    feed.clear();
+                }
+            };
             let mut buffer_gate_state = media_logic::buffer_gate::GateState::Read;
             loop {
                 if !*is_running_d.lock().unwrap() {
@@ -929,6 +989,7 @@ impl PlaybackController {
                 if let Ok(DemuxCommand::SeekTo(target_sec)) = command_rx.try_recv() {
                     generation_d.clear_seek();
                     let target_ts = (target_sec * 1_000_000.0) as i64;
+                    forget_abr_level(&mut abr_buffer_filled);
                     // Limite superior explícito (..target_ts) força o FFmpeg a encontrar
                     // uma keyframe <= target_ts (AVSEEK_FLAG_BACKWARD), evitando que seeks
                     // para trás saltem para frente. Se falhar, tenta range aberto como fallback.
@@ -966,6 +1027,11 @@ impl PlaybackController {
                     f64::from_bits(last_enqueued_video_dts_bits_d.load(Ordering::Relaxed)),
                     sync_d.get_master_clock(),
                 );
+                if abr_buffer_filled {
+                    if let Some(feed) = &abr_buffer_level {
+                        feed.publish(buffered_sec, BUFFER_TARGETS.playing_network_sec);
+                    }
+                }
                 let bytes_queued = video_bytes_queued_d.load(Ordering::Relaxed)
                     + audio_bytes_queued_d.load(Ordering::Relaxed);
                 let is_paused = !*is_playing_d.lock().unwrap();
@@ -986,6 +1052,7 @@ impl PlaybackController {
                     is_network_source,
                 );
                 if buffer_gate_state == media_logic::buffer_gate::GateState::Wait {
+                    abr_buffer_filled = true;
                     for sub in &mut inline_subtitles {
                         sub.flush_pending_pgs_if_selected(&subtitles_d, subtitle_session_gen);
                     }
@@ -1077,6 +1144,7 @@ impl PlaybackController {
                         }
                     }
                     crate::demuxer::ReadPacketOutcome::Eof => {
+                        forget_abr_level(&mut abr_buffer_filled);
                         let _ = demuxer.input_context.seek(0, 0..1);
                         for sub in &mut inline_subtitles {
                             sub.on_seek();
@@ -1107,6 +1175,7 @@ impl PlaybackController {
                                 last_good_pos_sec, consecutive_read_errors, READ_ERROR_MAX_RESUME_ATTEMPTS
                             );
                             let target_ts = (last_good_pos_sec * 1_000_000.0) as i64;
+                            forget_abr_level(&mut abr_buffer_filled);
                             if let Err(_e) = demuxer.input_context.seek(target_ts, ..target_ts) {
                                 let _ = demuxer.input_context.seek(target_ts, ..);
                             }
@@ -1125,6 +1194,7 @@ impl PlaybackController {
                             crate::log_warn!(
                                 "Demuxer: erro de leitura persistente apos {consecutive_read_errors} tentativas ({e}), reiniciando do inicio"
                             );
+                            forget_abr_level(&mut abr_buffer_filled);
                             let _ = demuxer.input_context.seek(0, 0..1);
                             for sub in &mut inline_subtitles {
                                 sub.on_seek();
