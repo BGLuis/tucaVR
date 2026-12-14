@@ -44,13 +44,17 @@ class PresentationLocaleGuardsTest {
             source.contains("LocalContext provides"),
         )
         assertTrue(
+            "BaseComposePresentation must provide the localized LocalResources so stringResource follows a live switch (#329)",
+            source.contains("LocalResources provides"),
+        )
+        assertTrue(
             "BaseComposePresentation must expose refreshLocalization() for a live switch (#296)",
             source.contains("fun refreshLocalization()"),
         )
 
         val screen = stripComments(read(WEB_BROWSER_SCREEN))
         assertTrue(
-            "WebBrowserScreen's Gecko delegates outlive a switch, so they must read the context through state (#296)",
+            "WebBrowserScreen's WebView clients outlive a switch, so they must read the context through state (#296)",
             screen.contains("rememberUpdatedState(LocalContext.current)"),
         )
 

@@ -38,7 +38,7 @@ flowchart TB
         VRPres["VRPresentation (screen host: AppNavigator + screens/*)"]
         VRCtrl["VRControlsPresentation (VR Controls Bar)"]
         VRModal["VRModalPresentation (Dialogs and Modals)"]
-        VRBrowser["VRWebBrowserPresentation (Compose + GeckoView)"]
+        VRBrowser["VRWebBrowserPresentation (Compose + WebView)"]
         Crypto["EncryptedSharedPreferences (Credentials)"]
         RoomDB["Room DB (Playback History)"]
     end
@@ -176,7 +176,7 @@ The `ScreenMode` enumeration is synchronized across Rust, C++ and Kotlin (see `n
 
 ## 4. User Interface Pipeline (VirtualDisplay & Presentation)
 
-To provide a rich, dynamic and consistent user interface on the Quest without breaking the `NativeActivity vr_only` mode, tucaVR renders standard Android interfaces directly into operating-system-managed `VirtualDisplay`s. The main panels use classic Views (`com.tucavr.designsystem`); the in-app web browser panel uses Jetpack Compose hosting a GeckoView.
+To provide a rich, dynamic and consistent user interface on the Quest without breaking the `NativeActivity vr_only` mode, tucaVR renders standard Android interfaces directly into operating-system-managed `VirtualDisplay`s. The main panels use classic Views (`com.tucavr.designsystem`); the in-app web browser panel uses Jetpack Compose hosting Android System WebView.
 
 ```mermaid
 sequenceDiagram
@@ -214,7 +214,7 @@ The system allocates four simultaneous, independent `VirtualDisplay`s (see the c
    - **Zone 3: Context Rail (432px):** Dynamic context pane (selected file details with metadata/preview, live telemetry preview rail in settings, direct action buttons). Single tap on a file selects and populates Zone 3; a second tap or the Play button in Zone 3 begins playback directly.
 2. **Playback Controls Bar (`controlsVirtualDisplay`):** `kControlsTexWidth = 1582`, `kControlsTexHeight = 800`, managed by `VRControlsPresentation`. A floating curved bar below the screen with Play/Pause, seek bar, volume, audio/subtitle selectors, and Stats for Nerds 3-state cycle toggle.
 3. **Modals, Dialogs & Docked Stats (`modalVirtualDisplay`):** `kModalTexWidth = 1024`, `kModalTexHeight = 768`, managed by `VRModalPresentation`. Floating quad for confirmation dialogs, resume prompts ("Retomar de XX:XX?"), and docked Stats for Nerds. In docked mode, the panel is positioned at radius 2.4m to the right of the video screen, oriented with yaw facing $(0, y, 0)$ directly toward the viewer. Its azimuth is computed (`ClearDockedAzimuthDeg` in `native/include/panel_visibility.h`) to clear the Main UI Canvas at its configured FOV and the browser: about 46° at FOV 50°, 56° at 80° and 66° at 100°.
-4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + GeckoView, in `browser/`).
+4. **In-app Web Browser (browser `VirtualDisplay`):** `kBrowserTexWidth = 2560`, `kBrowserTexHeight = 1440`, managed by `VRWebBrowserPresentation` (Jetpack Compose + Android System WebView, in `browser/`).
 
 ### 4.2 Interaction and Touch Synthesis (Controller Raycasting)
 
@@ -282,6 +282,7 @@ graph TD
 3. The **`ndk::MediaCodec`** decoder decodes the packets directly into a native Android surface bound to an `AImageReader`.
 4. The `AImageReader` retains the output buffers as opaque `AHardwareBuffer*` pointers.
 5. C++ obtains the pointer through `get_current_video_frame()` and maps it directly into the Vulkan GPU via `VkImportAndroidHardwareBufferInfoANDROID`, without a single pixel byte passing through the CPU.
+6. The Vulkan renderer calls `get_current_video_frame_with_crop()` instead, which also returns the `AImage` crop rectangle: hardware decoders pad the buffer (an H.264 1080p frame can arrive in 1920x1088), and the imported `VkImage` must keep the buffer's full size, so the shaders sample only the visible area through a UV offset and scale (`native/include/video_crop.h`).
 
 ### 5.2 A/V Sync and Master Clock (`SyncManager`)
 
@@ -325,6 +326,8 @@ graph LR
 ```
 
 Rust playback spawns exactly three threads: demux, video and audio. The `HwDecoder` is moved wholesale into the video thread (`rust/core/src/playback.rs`, `rust/core/src/decoder.rs`); there is no separate decoder or sync thread.
+
+Those three threads exist once per player handle. The bridge keeps a fixed table of two `PlaybackController`s indexed by a `u32` handle (`media_logic::player_handles`). Handle 0 is the primary player, and every `extern "C"` function without a handle parameter acts on it. Handle 1 drives the second screen: it decodes video only, with no audio output and therefore no mixing, and it does not publish the thread ids that C++ registers with the XR runtime.
 
 ### 6.1 The Golden `try_lock()` Rule in the Render Loop
 
@@ -412,9 +415,9 @@ sequenceDiagram
     loop Sustained Graphics Loop (72 / 90 / 120 Hz)
         Cpp->>Ovr: xrWaitFrame()
         Cpp->>Ovr: xrBeginFrame()
-        Cpp->>Rust: get_current_video_frame() [try_lock]
+        Cpp->>Rust: get_current_video_frame_with_crop() [try_lock]
         alt New Frame Available
-            Rust-->>Cpp: AHardwareBuffer*
+            Rust-->>Cpp: AHardwareBuffer* + crop rectangle
             Cpp->>Vk: GetOrImportVideoFrame() (VkImage + YCbCr Sampler)
         else Lock Busy or No Frame
             Rust-->>Cpp: nullptr
@@ -444,12 +447,12 @@ sequenceDiagram
     Vid->>GPU: Decoding on dedicated silicon (Qualcomm VPU)
     GPU-->>IR: Decoded frame written to the internal Surface
     IR->>IR: AImageReader_acquireLatestImage()
-    IR-->>Vid: AHardwareBuffer*
-    Cpp->>Vid: get_current_video_frame()
-    Vid-->>Cpp: AHardwareBuffer*
+    IR-->>Vid: AHardwareBuffer* + AImage crop rectangle
+    Cpp->>Vid: get_current_video_frame_with_crop()
+    Vid-->>Cpp: AHardwareBuffer* + crop rectangle
     Cpp->>GPU: vkCreateImage(VkExternalMemoryImageCreateInfo)
     Cpp->>GPU: vkAllocateMemory(VkImportAndroidHardwareBufferInfoANDROID)
-    Cpp->>GPU: Fragment shader samples the texture via VkSamplerYcbcrConversion
+    Cpp->>GPU: Fragment shader samples the crop's visible area via VkSamplerYcbcrConversion
 ```
 
 ### 9.3 UI Interaction by Raycast and Touch Dispatch

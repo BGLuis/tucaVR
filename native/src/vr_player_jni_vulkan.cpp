@@ -22,6 +22,7 @@
 #include "vr_player_ambient.h"
 #include "color_grading.h"
 #include "dominant_hand.h"
+#include "virtual_screen.h"
 
 extern std::string g_sessionId;
 extern std::mutex g_sessionIdMutex;
@@ -51,6 +52,10 @@ extern "C" {
     extern void set_session_id(const char* session_id);
     extern void start_video_playback(const char* path, float startTimeSec);
     extern void stop_video_playback();
+    // Player handles (#48): the second screen's video-only player.
+    extern uint32_t playback_handle_allocate();
+    extern uint32_t playback_handle_free(uint32_t handle);
+    extern void start_video_playback_handle(uint32_t handle, const char* path, float startTimeSec);
     extern void toggle_play_pause();
     extern void seek_video_playback(float position_seconds);
     extern void set_video_volume(float volume);
@@ -104,6 +109,7 @@ extern "C" {
     // aparelho, pra escalar o teto do buffer profundo pausado por dispositivo
     // em vez de um numero fixo cravado pro Quest 3.
     extern void set_device_total_memory_bytes(uint64_t bytes);
+    extern void set_video_decoders(const char* list);
     extern void set_spatial_audio_mode(uint32_t mode);
     extern uint32_t get_spatial_audio_mode();
     extern void set_spatial_audio_head_tracking(uint32_t enabled);
@@ -365,6 +371,13 @@ extern std::atomic<bool> g_requestUiPanelHidden;
 extern std::atomic<bool> g_requestControlsPanelVisible;
 extern std::atomic<bool> g_stopVideoRequested;
 extern std::atomic<bool> g_newVideoSessionRequested;
+extern std::atomic<uint32_t> g_secondScreenHandle;
+extern std::atomic<uint32_t> g_secondScreenGeneration;
+extern std::atomic<bool> g_secondScreenTransformRequested;
+extern std::atomic<float> g_requestedSecondScreenPosX;
+extern std::atomic<float> g_requestedSecondScreenPosY;
+extern std::atomic<float> g_requestedSecondScreenPosZ;
+extern std::atomic<float> g_requestedSecondScreenBoundWidth;
 extern std::atomic<bool> g_modalPanelActive;
 extern std::atomic<bool> g_modalPanelShowRequested;
 extern std::atomic<bool> g_modalPanelHideRequested;
@@ -631,6 +644,51 @@ Java_com_tucavr_VRActivity_nativePlayVideo(JNIEnv* env, jobject, jstring path, j
     env->ReleaseStringUTFChars(path, pathStr);
     g_requestControlsPanelVisible.store(true);
     g_newVideoSessionRequested.store(true);
+}
+
+// Second screen (#49): starts `path` on the second player, allocating its handle on first use; a second call while it
+// is open replaces the source. False when no player handle is free.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_tucavr_VRActivity_nativeOpenSecondScreen(JNIEnv* env, jobject, jstring path) {
+    uint32_t handle = g_secondScreenHandle.load();
+    if (handle == vrplayer::kInvalidPlayerHandle) {
+        handle = playback_handle_allocate();
+        if (handle == vrplayer::kInvalidPlayerHandle) {
+            LOGW("nativeOpenSecondScreen: no free player handle");
+            return JNI_FALSE;
+        }
+    }
+    const char* pathStr = env->GetStringUTFChars(path, nullptr);
+    start_video_playback_handle(handle, pathStr, 0.0f);
+    env->ReleaseStringUTFChars(path, pathStr);
+    g_secondScreenHandle.store(handle);
+    g_secondScreenGeneration.fetch_add(1);
+    LOGI("nativeOpenSecondScreen: handle=%u", handle);
+    return JNI_TRUE;
+}
+
+// Frees the second player's handle, which stops it and releases its decoder in the background; the render thread
+// drops the screen's frames on the generation change.
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeCloseSecondScreen(JNIEnv*, jobject) {
+    const uint32_t handle = g_secondScreenHandle.exchange(vrplayer::kInvalidPlayerHandle);
+    if (handle == vrplayer::kInvalidPlayerHandle) {
+        return;
+    }
+    playback_handle_free(handle);
+    g_secondScreenGeneration.fetch_add(1);
+    LOGI("nativeCloseSecondScreen: handle=%u freed", handle);
+}
+
+// boundWidth <= 0 places the second screen beside the main one.
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeSetSecondScreenTransform(JNIEnv*, jobject, jfloat posX, jfloat posY, jfloat posZ,
+                                                          jfloat boundWidth) {
+    g_requestedSecondScreenPosX.store(static_cast<float>(posX));
+    g_requestedSecondScreenPosY.store(static_cast<float>(posY));
+    g_requestedSecondScreenPosZ.store(static_cast<float>(posZ));
+    g_requestedSecondScreenBoundWidth.store(static_cast<float>(boundWidth));
+    g_secondScreenTransformRequested.store(true);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1069,6 +1127,15 @@ Java_com_tucavr_VRActivity_nativeSetThermalLevel(JNIEnv*, jobject, jint level) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeSetDeviceTotalMemoryBytes(JNIEnv*, jobject, jlong bytes) {
     set_device_total_memory_bytes(static_cast<uint64_t>(bytes));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeSetVideoDecoders(JNIEnv* env, jobject, jstring list) {
+    if (list == nullptr) return;
+    const char* s = env->GetStringUTFChars(list, nullptr);
+    if (s == nullptr) return;
+    set_video_decoders(s);
+    env->ReleaseStringUTFChars(list, s);
 }
 
 extern "C" JNIEXPORT void JNICALL

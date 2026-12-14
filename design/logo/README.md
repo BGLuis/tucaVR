@@ -1,6 +1,6 @@
 # tucaVR Brand Asset Pipeline (`design/logo/`)
 
-This directory contains the source generators, parametric geometric model, font extraction pipeline, and committed exported assets for the **tucaVR Brand Identity** (Epic #102 / Milestone 1).
+This directory contains the source generators, parametric geometric model, font extraction pipeline, and committed exported assets for the **tucaVR Brand Identity**.
 
 The brand identity centers on the **tamarutaca** (peacock mantis shrimp — *Odontodactylus scyllarus*), celebrating its rapid raptorial cavitation strike (~23 m/s) and hyperspectral stereoscopic vision.
 
@@ -13,23 +13,26 @@ design/logo/
 ├── requirements.txt         # Exact Python dependency versions (cairosvg and its deps, fonttools, pillow)
 ├── OFL.txt                  # SIL Open Font License v1.1 text for Baloo 2
 ├── README.md                # Documentation and reproduction guide (this file)
-├── extract_letters.py       # Font outline extraction tool for Baloo 2 ExtraBold (weight 800)
-├── letters.json             # Committed glyph outlines for 'tucaVR' in Baloo 2 ExtraBold
-├── scene.py                 # Single parametric geometric model (SVG & Lottie emitters)
-├── logo.py                  # Primary orchestrator CLI generating SVGs, JSON, and splash PNG
+├── extract_letters.py       # Font outline extraction & optical kerning for Baloo 2 ExtraBold (weight 800)
+├── letters.json             # Committed glyph outlines & optical centers for 'tucaVR' in Baloo 2 ExtraBold
+├── scene.py                 # Single parametric geometric model (SVGs, Lottie 60fps & Android VectorDrawables)
+├── logo.py                  # Primary orchestrator CLI generating all brand assets deterministically
 ├── simbolo.svg              # 512×512 master symbol
-├── logo_final.svg           # 778×300 horizontal logo with #121212 background and rx=28
-├── intro.json               # 1400×560 Lottie animation, sea floor background on every frame
+├── logo_final.svg           # 778×300 horizontal logo card with #121212 background and rx=28
+├── logo_lockup.svg          # 680×228 frameless transparent horizontal lockup
+├── intro.json               # 1400×560 native 60fps Lottie animation (156 frames), sea floor background
 └── vr_splash.png            # 1400×560 Meta Horizon OS system splash image, opaque sea floor background
 ```
 
-Associated runtime asset targets:
+Associated runtime asset targets (all synced directly by `logo.py`):
 - `app/src/main/assets/vr_splash.png`: Synced copy of `vr_splash.png` loaded by Meta Quest Horizon OS during cold launch via `<meta-data android:name="com.oculus.ossplash" android:value="true" />` in `AndroidManifest.xml`.
 - `app/src/main/assets/intro.json`: Synced copy of `intro.json` played by `VRPresentation` once per process, after the OpenXR session gains focus.
+- `app/src/main/res/drawable/ic_launcher_foreground.xml` & `ic_launcher_monochrome.xml`: Adaptive launcher icon layers optimized for small sizes within the 72dp safe circle.
+- `app/src/main/res/drawable/brand_symbol.xml` & `brand_logo_lockup.xml`: Transparent Android `VectorDrawable` assets rendered in the VR UI via `VoidBrandLogo`.
 
-Both assets share one opaque "sea floor" background: an elliptical radial gradient from a dark teal centre (`DEEP_TEAL` at 40 %) to pure `#000000`. It reaches black before the canvas edges, so every border pixel matches the black Horizon OS draws around the splash, and the intro panel fills its letterbox bands with the same black.
+Both `vr_splash.png` and `intro.json` share one opaque "sea floor" background: an elliptical radial gradient from a dark teal centre (`DEEP_TEAL` at 40 %) to pure `#000000`. It reaches black before the canvas edges, so every border pixel matches the black Horizon OS draws around the splash, and the intro panel fills its letterbox bands with the same black.
 
-Intro timing: `intro.json` is authored as 96 frames @ 60 fps = 1.6 s. On the headset `VRPresentation` plays it at 0.35x (`IntroSequenceController.PLAYBACK_SPEED`), about 4.6 s, then holds the final frame for 2 s (`HOLD_AFTER_END_MS`) and fades to Home. With reduced motion it shows the final frame for 0.5 s and cuts to Home.
+Intro timing: `intro.json` is authored as 156 frames @ 60 fps = 2.6 s. On the headset `VRPresentation` plays it at native 1x (`IntroSequenceController.PLAYBACK_SPEED`), 2.6 s at full 60 fps, then holds the final frame for 1 s (`HOLD_AFTER_END_MS`) and fades to Home. With reduced motion it shows the final frame for 0.5 s and cuts to Home.
 
 ---
 
@@ -47,7 +50,7 @@ If dependencies from `requirements.txt` are already available in your environmen
 python3 design/logo/logo.py
 ```
 
-Running this command reproduces `simbolo.svg`, `logo_final.svg`, `intro.json`, and `vr_splash.png` with **zero git diff** against committed files. `vr_splash.png` is rasterized by the system libcairo through `cairosvg`; the committed file was rendered with cairo 1.18.6 (Arch Linux) and reproduces byte for byte with cairo 1.18.0 (Ubuntu 24.04, as in CI). Without `cairosvg`, `logo.py` falls back to `rsvg-convert`, which produces a different PNG.
+Running this command reproduces every design export, runtime asset, and Android brand drawable with **zero git diff** against committed files. `vr_splash.png` is rasterized by the system libcairo through `cairosvg`; without `cairosvg`, `logo.py` falls back to `rsvg-convert`, which produces a different PNG.
 
 `scripts/test-brand-transition.sh` (also run by `make test` and CI) checks this reproduction, among other brand asset rules.
 

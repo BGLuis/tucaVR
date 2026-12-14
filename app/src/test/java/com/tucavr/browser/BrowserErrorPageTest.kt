@@ -1,48 +1,38 @@
 package com.tucavr.browser
 
+import android.webkit.WebViewClient
 import com.tucavr.browser.engine.BrowserErrorKind
 import com.tucavr.browser.engine.BrowserErrorPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.mozilla.geckoview.WebRequestError
 
 class BrowserErrorPageTest {
     @Test
     fun `typo in the domain is reported as unknown host`() {
-        val kind =
-            BrowserErrorPage.kindOf(
-                WebRequestError.ERROR_CATEGORY_URI,
-                WebRequestError.ERROR_UNKNOWN_HOST,
-            )
-
+        val kind = BrowserErrorPage.kindOfWebViewError(WebViewClient.ERROR_HOST_LOOKUP)
         assertEquals(BrowserErrorKind.UNKNOWN_HOST, kind)
     }
 
     @Test
     fun `network failures map to their own messages`() {
-        val network = WebRequestError.ERROR_CATEGORY_NETWORK
-
-        assertEquals(BrowserErrorKind.TIMEOUT, BrowserErrorPage.kindOf(network, WebRequestError.ERROR_NET_TIMEOUT))
-        assertEquals(BrowserErrorKind.OFFLINE, BrowserErrorPage.kindOf(network, WebRequestError.ERROR_OFFLINE))
+        assertEquals(BrowserErrorKind.TIMEOUT, BrowserErrorPage.kindOfWebViewError(WebViewClient.ERROR_TIMEOUT))
         assertEquals(
             BrowserErrorKind.CONNECTION_REFUSED,
-            BrowserErrorPage.kindOf(network, WebRequestError.ERROR_CONNECTION_REFUSED),
+            BrowserErrorPage.kindOfWebViewError(WebViewClient.ERROR_CONNECT),
         )
     }
 
     @Test
     fun `any security error is shown as a blocked connection even with an unknown code`() {
-        val kind = BrowserErrorPage.kindOf(WebRequestError.ERROR_CATEGORY_SECURITY, 9999)
-
+        val kind = BrowserErrorPage.kindOfWebViewError(9999, isSslError = true)
         assertEquals(BrowserErrorKind.CERTIFICATE, kind)
     }
 
     @Test
     fun `unmapped errors fall back to the generic message`() {
-        val kind = BrowserErrorPage.kindOf(WebRequestError.ERROR_CATEGORY_UNKNOWN, 9999)
-
+        val kind = BrowserErrorPage.kindOfWebViewError(9999)
         assertEquals(BrowserErrorKind.GENERIC, kind)
     }
 

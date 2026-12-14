@@ -1,11 +1,11 @@
 import org.gradle.api.tasks.Exec
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
 import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    // T9.1: Room uses KSP instead of kapt (see the rationale in the root build.gradle.kts).
+    id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
     id("org.jlleitschuh.gradle.ktlint")
 }
@@ -37,16 +37,12 @@ val graphicsApi = project.findProperty("vrplayerGraphicsApi")?.toString() ?: "VU
 
 android {
     namespace = "com.tucavr"
-    compileSdk = 34
+    compileSdk = 37
 
     buildFeatures {
         prefab = true
         buildConfig = true
         compose = true
-    }
-
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.1"
     }
 
     defaultConfig {
@@ -81,7 +77,10 @@ android {
         ndk {
             abiFilters.add("arm64-v8a")
         }
-        resourceConfigurations += listOf("en", "pt-rBR", "es")
+    }
+
+    androidResources {
+        localeFilters += listOf("en", "pt-rBR", "es")
     }
 
     packaging {
@@ -147,9 +146,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     ndkVersion = "26.3.11579264"
 
@@ -170,12 +166,19 @@ android {
         checkReleaseBuilds = false
         warningsAsErrors = false
         baseline = file("lint-baseline.xml")
-        textReport = true
-        htmlReport = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
 ktlint {
+    // Keep the 1.0.1 ruleset used by ktlint-gradle 12.1.1 so the AGP 9 / ktlint-gradle 15
+    // migration does not reformat unrelated files; bumping the ktlint ruleset belongs in its own PR.
+    version.set("1.0.1")
     android.set(true)
     ignoreFailures.set(false)
     baseline.set(file("config/ktlint/baseline.xml"))
@@ -186,40 +189,33 @@ ktlint {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.63")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    implementation("com.google.android.material:material:1.14.0")
+    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.65")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // T6.4: EncryptedSharedPreferences for SMB server credentials —
     // NEVER store a password in plain text (doc, section 6, "Credentials" warning).
     implementation("androidx.security:security-crypto:1.1.0")
 
-    // T9.1: Room for the playback history (see app/src/main/java/com/tucavr/history/).
-    // 2.6.1 is the latest stable release of the 2.6.x line compatible with Kotlin
-    // 1.9.0 / KSP 1.9.0-1.0.13 (see the root build.gradle.kts) — we deliberately do not use the
-    // 2.8.x line (newer), so as not to risk requiring a newer AGP/
-    // Kotlin than the rest of the project already uses.
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
+    // T9.1: Room for playback history, saved servers, playlists, downloads, and bookmarks.
+    implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.room:room-ktx:2.8.5")
+    ksp("androidx.room:room-compiler:2.8.5")
 
     // T8.1 / T8.2: ExifInterface for photo metadata (EXIF orientation and XMP GPano 360)
-    implementation("androidx.exifinterface:exifinterface:1.4.0")
-
-    // GeckoView Engine (Mozilla) for Widevine DRM and off-screen rendering support
-    implementation("org.mozilla.geckoview:geckoview-omni:122.0.20240205133611")
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
 
     // Jetpack Compose and Material 3
-    implementation(platform("androidx.compose:compose-bom:2023.10.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     // Epic #102 / R4 / #106: Lottie intro animation sequence on main VR presentation panel
     implementation("com.airbnb.android:lottie:6.7.1")
 
@@ -229,15 +225,15 @@ dependencies {
     // because none of those classes touches real Android APIs in the
     // tested paths. See docs/TESTING-PLAN.md.
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // Android's org.json is a stub on the JVM unit-test classpath.
-    testImplementation("org.json:json:20250517")
+    testImplementation("org.json:json:20260814")
 
     // Pure-JVM SQLite driver (no Android dependency) to exercise the raw SQL of the
     // Room migrations (AppDatabase.MIGRATION_*_SQL) directly on the JVM, without Robolectric —
     // the same logic as the other testImplementation entries above: it runs without an
     // emulator because the migrations' SQL touches no real Android API.
-    testImplementation("org.xerial:sqlite-jdbc:3.44.1.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
 }
 
 val localProperties =

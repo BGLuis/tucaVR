@@ -91,10 +91,6 @@ static void TestEveryDisqualifierFallsBackToTheEyeBuffer() {
     assert(!ShouldUseDirectVideoLayer(in));
 
     in = EligibleInputs();
-    in.photoActive = true;
-    assert(!ShouldUseDirectVideoLayer(in));
-
-    in = EligibleInputs();
     in.chromaKeyActive = true;
     assert(!ShouldUseDirectVideoLayer(in));
 
@@ -107,6 +103,69 @@ static void TestEveryDisqualifierFallsBackToTheEyeBuffer() {
     in.swapchainsReady = false;
     assert(!ShouldUseDirectVideoLayer(in));
     printf("[PASS] TestEveryDisqualifierFallsBackToTheEyeBuffer\n");
+}
+
+static DirectVideoLayerInputs PhotoInputs(ScreenMode mode) {
+    DirectVideoLayerInputs in = EligibleInputs();
+    in.hasVideoFrame = false;
+    in.photoActive = true;
+    in.screenMode = mode;
+    in.equirectSupported = true;
+    in.contentFitsLayer = true;
+    return in;
+}
+
+static void TestPhotoUsesTheLayerInFlatAndEquirectModes() {
+    for (ScreenMode mode : {ScreenMode::Flat2D, ScreenMode::SBS, ScreenMode::SBSHalf, ScreenMode::OU,
+                            ScreenMode::OUHalf, ScreenMode::Sphere360, ScreenMode::Sphere180}) {
+        assert(vrplayer::IsVideoLayerCandidate(PhotoInputs(mode)));
+        assert(ShouldUseDirectVideoLayer(PhotoInputs(mode)));
+    }
+    // A photo shown over a paused video is still a photo: the decoded frame does not disqualify it.
+    DirectVideoLayerInputs in = PhotoInputs(ScreenMode::Flat2D);
+    in.hasVideoFrame = true;
+    assert(ShouldUseDirectVideoLayer(in));
+
+    in = PhotoInputs(ScreenMode::Sphere360);
+    in.contentFitsLayer = false;
+    assert(!ShouldUseDirectVideoLayer(in));
+    printf("[PASS] TestPhotoUsesTheLayerInFlatAndEquirectModes\n");
+}
+
+static void TestPhotoKeepsTheEyeBufferForAlphaAndOtherProjections() {
+    DirectVideoLayerInputs in = PhotoInputs(ScreenMode::SBS);
+    in.packedAlphaActive = true;
+    assert(!vrplayer::IsVideoLayerCandidate(in));
+
+    in = PhotoInputs(ScreenMode::Flat2D);
+    in.chromaKeyActive = true;
+    assert(!vrplayer::IsVideoLayerCandidate(in));
+
+    for (ScreenMode mode :
+         {ScreenMode::Fisheye190, ScreenMode::Fisheye190SBS, ScreenMode::Cubemap3x2, ScreenMode::Cubemap6x1,
+          ScreenMode::Cubemap3x2SBS, ScreenMode::EAC3x2, ScreenMode::EAC3x2SBS}) {
+        assert(!vrplayer::IsVideoLayerCandidate(PhotoInputs(mode)));
+    }
+
+    in = PhotoInputs(ScreenMode::Flat2D);
+    in.featureEnabled = false;
+    assert(!vrplayer::IsVideoLayerCandidate(in));
+    printf("[PASS] TestPhotoKeepsTheEyeBufferForAlphaAndOtherProjections\n");
+}
+
+static void TestPhotoZoomAndPanMoveTheLayer() {
+    const vrplayer::PhotoPlacement still = vrplayer::ComputePhotoPlacement(1.6f, 0.9f, 1.0f, 0.0f, 0.0f);
+    assert(still.offsetX == 0.0f && still.offsetY == 0.0f);
+    assert(still.width == 1.6f && still.height == 0.9f);
+
+    const vrplayer::PhotoPlacement zoomed = vrplayer::ComputePhotoPlacement(1.6f, 0.9f, 2.5f, -0.3f, 0.2f);
+    assert(zoomed.offsetX == -0.3f && zoomed.offsetY == 0.2f);
+    assert(zoomed.width == 1.6f * 2.5f && zoomed.height == 0.9f * 2.5f);
+
+    // An unset zoom shows the photo at the screen size instead of collapsing it.
+    const vrplayer::PhotoPlacement unset = vrplayer::ComputePhotoPlacement(1.6f, 0.9f, 0.0f, 0.0f, 0.0f);
+    assert(unset.width == 1.6f && unset.height == 0.9f);
+    printf("[PASS] TestPhotoZoomAndPanMoveTheLayer\n");
 }
 
 static void TestCurvedScreenNeedsTheCylinderExtension() {
@@ -392,6 +451,9 @@ int main() {
     TestSphereFitsOnlyWithoutDownscale();
     TestEquirectAnglesCoverTheRightPortionOfTheSphere();
     TestEveryDisqualifierFallsBackToTheEyeBuffer();
+    TestPhotoUsesTheLayerInFlatAndEquirectModes();
+    TestPhotoKeepsTheEyeBufferForAlphaAndOtherProjections();
+    TestPhotoZoomAndPanMoveTheLayer();
     TestCurvedScreenNeedsTheCylinderExtension();
     TestLayoutFollowsTheScreenMode();
     TestExtentFollowsPerEyeContent();

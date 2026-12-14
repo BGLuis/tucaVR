@@ -31,10 +31,9 @@ class IntroSequenceController(
     companion object {
         const val REDUCED_MOTION_DURATION_MS = 500L
 
-        // intro.json is authored at 1.6 s; 0.35x stretches it to ~4.6 s on the headset.
-        // The slow pacing is deliberate (commit 029e7cc).
-        const val PLAYBACK_SPEED = 0.35f
-        const val HOLD_AFTER_END_MS = 2000L
+        // intro.json is authored at 2.6 s (156 frames @ 60 fps) and played at native 1.0x speed.
+        const val PLAYBACK_SPEED = 1.0f
+        const val HOLD_AFTER_END_MS = 1000L
         const val FADE_TO_HOME_MS = 300L
 
         // Process-level execution flag ensuring one-time execution across cold launch

@@ -9,17 +9,14 @@ layout(location = 1) in vec2 inTexCoord;
 
 layout(push_constant) uniform PushConstants {
     mat4  mvp;
-    int   eyeIndex;      // 0 = esquerdo, 1 = direito
-    int   swapEyes;      // 1 = inverte olhos
-    int   stereoLayout;  // 0 = mono, 1 = SBS, 2 = OU
+    vec4  videoCrop;     // visible area of the decoded frame: UV offset (xy) and scale (zw)
+    int   layoutBits;    // eyeIndex, swapEyes, stereoLayout, cubemapLayout, projectionType (stereo_layout_bits.h)
     int   polar180;      // não usado em cubemap (sempre 360)
     float sharpness;     // 0.0 = amostragem direta, > 0.0 = SGSR1
     float hdrLuminance; // viewer brightness multiplier on the HDR exposure, 1.0 = neutral
-    int   cubemapLayout; // 0 = 3x2, 1 = 6x1, 2 = EAC 3x2, 3 = cross
-    int   projectionType;// 0 = Linear Cubemap, 1 = EAC
     int   isHdr;         // T-HDR: 1 = fonte PQ/HLG, aplicar tonemap no fragment shader
-    float texelWidth;    // 1.0 / videoWidth
-    float texelHeight;   // 1.0 / videoHeight
+    float texelWidth;    // 1.0 / buffer width (padding included)
+    float texelHeight;   // 1.0 / buffer height (padding included)
     int   chromaKeyEnabled; // alinhamento com StereoPushConstants
     uint  chromaColorRgb;
     float chromaSimilarity;
@@ -39,19 +36,21 @@ layout(location = 8) out vec3 vWorldDirection;
 layout(location = 9) flat out int vIsHdr;
 layout(location = 10) flat out vec2 vTexelSize;
 layout(location = 11) flat out float vColorTemperature;
+layout(location = 12) flat out vec4 vVideoCrop;
 
 void main() {
     gl_Position       = pc.mvp * vec4(inPosition, 1.0);
     vTexCoord         = inTexCoord;
-    vEye              = pc.eyeIndex;
-    vSwapEyes         = pc.swapEyes;
-    vStereoLayout     = pc.stereoLayout;
+    vEye              = pc.layoutBits & 0x1;
+    vSwapEyes         = (pc.layoutBits >> 1) & 0x1;
+    vStereoLayout     = (pc.layoutBits >> 2) & 0x3;
     vSharpness        = pc.sharpness;
     vHdrLuminance    = pc.hdrLuminance;
-    vCubemapLayout    = pc.cubemapLayout;
-    vProjectionType   = pc.projectionType;
+    vCubemapLayout    = (pc.layoutBits >> 4) & 0xF;
+    vProjectionType   = (pc.layoutBits >> 8) & 0xF;
     vWorldDirection   = inPosition;
     vIsHdr            = pc.isHdr;
     vTexelSize        = vec2(pc.texelWidth, pc.texelHeight);
     vColorTemperature = pc.colorTemperature;
+    vVideoCrop        = pc.videoCrop;
 }

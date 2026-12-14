@@ -14,6 +14,7 @@ layout(set = 0, binding = 0) uniform sampler2D videoTexture;
 layout(set = 1, binding = 0) uniform sampler2D prevAmbientTexture;
 
 layout(push_constant) uniform PushConstants {
+    vec4  videoCrop; // visible area of the decoded frame: UV offset (xy) and scale (zw)
     float blend; // 0 = mantem o frame anterior, 1 = usa so a media nova
 } pc;
 
@@ -38,7 +39,9 @@ void main() {
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
             vec2 offset = (vec2(x, y) + 0.5) / 4.0 * footprint;
-            sum += texture(videoTexture, base + offset).rgb;
+            // The footprint overhangs the frame edge; clamping keeps it off the decoder's padding rows.
+            vec2 uv = clamp(base + offset, 0.0, 1.0);
+            sum += texture(videoTexture, pc.videoCrop.xy + uv * pc.videoCrop.zw).rgb;
         }
     }
     vec3 newColor = sum / 16.0;

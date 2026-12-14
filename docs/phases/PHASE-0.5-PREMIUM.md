@@ -137,7 +137,7 @@ Fulfills **RF-ENV-007** (Environment lighting and color temperature adjustment).
 - [ ] ~~Anti-jitter filtering prevents false activations during saccades~~ *(Descoped to post-1.0)*
 
 ### Environments
-- [ ] Space cubemap skybox renders smoothly without motion judder (partial: equirectangular implemented; the cubemap has no tracking issue yet)
+- [ ] Space cubemap skybox renders smoothly without motion judder (partial: equirectangular implemented; the cubemap has no tracking issue yet. Frame rate measured on a Quest 3 on 2026-12-12, headless: 90 FPS idle and during 4K playback (n = 5 each, Block 7) and with simulated head motion (n = 3, Block 6), in `docs/HARDWARE-VALIDATION-CHECKLIST.md`; judder by eye not checked)
 - [ ] Ambient audio loop plays seamlessly with automatic playback ducking (partial: switch fade ramp pending, see #52)
 - [ ] Dedicated 3D platform mesh integration (a generated `model.glb` exists, see T3.1; texturing/lightmap pending)
 

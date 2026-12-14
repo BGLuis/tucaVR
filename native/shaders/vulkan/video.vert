@@ -8,11 +8,12 @@ layout(location = 1) in vec2 inTexCoord;
 
 layout(push_constant) uniform PushConstants {
     mat4  mvp;
+    vec4  videoCrop;        // visible area of the decoded frame: UV offset (xy) and scale (zw)
     float sharpness;        // 0.0 = amostragem bilinear direta, > 0.0 = forca do kernel SGSR1
     float hdrLuminance;    // viewer brightness multiplier on the HDR exposure, 1.0 = neutral
     int   isHdr;            // T-HDR: 1 = fonte PQ/HLG, aplicar tonemap no fragment shader
-    float texelWidth;       // 1.0 / videoWidth
-    float texelHeight;      // 1.0 / videoHeight
+    float texelWidth;       // 1.0 / buffer width (padding included)
+    float texelHeight;      // 1.0 / buffer height (padding included)
     int   chromaKeyEnabled; // 0 = desligado, 1 = ativo
     uint  chromaColorRgb;   // 0xRRGGBB (ex: 0x00FF00)
     float chromaSimilarity; // corte de distancia cromatica (ex: 0.35)
@@ -30,6 +31,7 @@ layout(location = 6) flat out uint vChromaColorRgb;
 layout(location = 7) flat out float vChromaSimilarity;
 layout(location = 8) flat out float vChromaSmoothness;
 layout(location = 9) flat out float vColorTemperature;
+layout(location = 10) flat out vec4 vVideoCrop;
 
 void main() {
     gl_Position = pc.mvp * vec4(inPosition, 1.0);
@@ -43,4 +45,5 @@ void main() {
     vChromaSimilarity = pc.chromaSimilarity;
     vChromaSmoothness = pc.chromaSmoothness;
     vColorTemperature = pc.colorTemperature;
+    vVideoCrop = pc.videoCrop;
 }

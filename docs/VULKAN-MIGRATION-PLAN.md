@@ -506,10 +506,16 @@ Adreno 740 tile-based GMEM:
 
 | Environment | Mode (`debug.tucavr.msaa`) | Runs (`n`) | Median `smoothed_gpu_time_ms` | Output FPS | Commit |
 |---|---|---|---|---|---|
-| `cinema` | `1` (1× baseline) | *pending Quest 3 run* | *pending* | *pending* | *pending* |
-| `cinema` | `4` (4× MSAA) | *pending Quest 3 run* | *pending* | *pending* | *pending* |
-| `space` | `1` (1× baseline) | *pending Quest 3 run* | *pending* | *pending* | *pending* |
-| `space` | `4` (4× MSAA) | *pending Quest 3 run* | *pending* | *pending* | *pending* |
+| `cinema` | `1` (1× baseline) | 5 | 2.50 ms | 90 | build A: `09d5335` + debug-only audio changes |
+| `cinema` | `4` (4× MSAA) | 5 | 3.68 ms | 90 | build A: `09d5335` + debug-only audio changes |
+| `space` | `1` (1× baseline) | 5 | 1.35 ms | 90 | build A: `09d5335` + debug-only audio changes |
+| `space` | `4` (4× MSAA) | 5 | 2.08 ms | 90 | build A: `09d5335` + debug-only audio changes |
+
+- **Decision (2026-12-12):** keep 4× MSAA as the default (T3.2). It adds 0.7 to 1.3 ms per frame
+  with the same draw calls and 90 FPS, and the worst case (4.6 ms compositor `App` time, Cinema
+  idle) stays under half of the 9.4 ms budget at 90 Hz. The runs were headless with pinned
+  clocks and the 4K soak clip; per-scene detail, edge captures and the validation-layer check
+  are in Block 7 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`, and the builds are described in its 2026-12-12 session notes.
 
 ## 5. Before Starting — Validating the Premise (historical)
 

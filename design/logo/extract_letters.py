@@ -229,6 +229,69 @@ def parse_svg_path_to_lottie(d: str) -> list:
     return subpaths
 
 
+# Optical kerning & vertical centering refinements on the 778x300 horizontal canvas.
+# Baseline Y shifts by +3.56 so the wordmark's vertical midpoint aligns to Y = 150.0
+# (exact center of the 220px symbol disk at ty=40), while kerning balances a-V and V-R.
+OPTICAL_BASELINE_DY = 3.56
+OPTICAL_KERNING_DX = {
+    "t": 0.0,
+    "u": -1.0,
+    "c": -2.5,
+    "a": -1.5,
+    "V": 3.5,
+    "R": -2.5,
+}
+
+
+def _fmt_num(val: float, decimals: int = 3) -> str:
+    s = f"{val:.{decimals}f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
+
+
+def translate_svg_path(d: str, dx: float, dy: float) -> str:
+    """Translate an absolute SVG path string by (dx, dy) with <= 3 decimal precision."""
+    if dx == 0.0 and dy == 0.0:
+        return d
+    tokens = re.findall(r"([A-Za-z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?)", d)
+    idx = 0
+    out = []
+    last_cmd = "M"
+    while idx < len(tokens):
+        cmd = tokens[idx]
+        if cmd.isalpha():
+            idx += 1
+        else:
+            cmd = last_cmd
+        if cmd in ("M", "L"):
+            x = float(tokens[idx]) + dx
+            y = float(tokens[idx + 1]) + dy
+            idx += 2
+            out.append(f"{cmd}{_fmt_num(x)} {_fmt_num(y)}")
+            last_cmd = "L"
+        elif cmd == "H":
+            x = float(tokens[idx]) + dx
+            idx += 1
+            out.append(f"H{_fmt_num(x)}")
+            last_cmd = "H"
+        elif cmd == "V":
+            y = float(tokens[idx]) + dy
+            idx += 1
+            out.append(f"V{_fmt_num(y)}")
+            last_cmd = "V"
+        elif cmd == "C":
+            coords = []
+            for pair in range(3):
+                coords.append(_fmt_num(float(tokens[idx + pair * 2]) + dx))
+                coords.append(_fmt_num(float(tokens[idx + pair * 2 + 1]) + dy))
+            idx += 6
+            out.append("C" + " ".join(coords))
+            last_cmd = "C"
+        elif cmd == "Z":
+            out.append("Z")
+            last_cmd = "Z"
+    return "".join(out)
+
+
 def extract_letters(font_path: str = None) -> dict:
     """
     Extract or construct glyph outline data for 'tucaVR'.
@@ -241,18 +304,25 @@ def extract_letters(font_path: str = None) -> dict:
         "license": "SIL Open Font License, Version 1.1",
         "unitsPerEm": 1000,
         "fontSize": 132,
-        "baseline": 188.48,
+        "baseline": round(188.48 + OPTICAL_BASELINE_DY, 3),
     }
 
     letters_data = {}
     for char, spec in WORDMARK_SPECS.items():
-        contours = parse_svg_path_to_lottie(spec["path"])
+        dx = OPTICAL_KERNING_DX[char]
+        dy = OPTICAL_BASELINE_DY
+        adjusted_path = translate_svg_path(spec["path"], dx, dy)
+        contours = parse_svg_path_to_lottie(adjusted_path)
+        xs = [pt[0] for c in contours for pt in c["v"]]
+        ys = [pt[1] for c in contours for pt in c["v"]]
         letters_data[char] = {
             "char": char,
-            "x": spec["x"],
+            "x": round(spec["x"] + dx, 3),
             "width": spec["width"],
+            "cx": round((min(xs) + max(xs)) / 2.0, 3),
+            "cy": round((min(ys) + max(ys)) / 2.0, 3),
             "color": spec["color"],
-            "svg_path": spec["path"],
+            "svg_path": adjusted_path,
             "contours": contours,
         }
 

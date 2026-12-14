@@ -20,6 +20,7 @@ import com.tucavr.UpscalingModeStore
 import com.tucavr.VRActivity
 import com.tucavr.debug.DebugStatsParser
 import com.tucavr.designsystem.SegmentOption
+import com.tucavr.designsystem.VoidBrandLogo
 import com.tucavr.designsystem.VoidButton
 import com.tucavr.designsystem.VoidButtonStyle
 import com.tucavr.designsystem.VoidPanelChrome
@@ -471,7 +472,11 @@ class SettingsScreen(
                         VoidTheme.dpToPx(context, 16f),
                     )
 
-                    addView(VoidText.title(context, context.getString(R.string.app_name), sizeSp = 28f))
+                    addView(
+                        VoidBrandLogo.lockup(context, heightDp = 46f).apply {
+                            (layoutParams as LinearLayout.LayoutParams).bottomMargin = VoidTheme.dpToPx(context, 6f)
+                        },
+                    )
                     addView(
                         VoidText.mono(context, versionBadge, sizeSp = 12f, secondary = false).apply {
                             setTextColor(VoidTheme.colorAccent)
@@ -666,16 +671,21 @@ class SettingsScreen(
 
     private fun buildAboutCategory(content: LinearLayout) {
         val versionCard = buildAboutCard()
+        versionCard.addView(
+            VoidBrandLogo.lockup(context, heightDp = 44f).apply {
+                (layoutParams as LinearLayout.LayoutParams).bottomMargin = VoidTheme.dpToPx(context, 8f)
+            },
+        )
         val versionHeader =
             context.getString(
                 R.string.settings_about_version_format,
-                context.getString(R.string.app_name),
                 BuildConfig.VERSION_NAME,
                 BuildConfig.VERSION_CODE,
             )
         versionCard.addView(
-            VoidText.body(context, versionHeader, sizeSp = 18f).apply {
-                setPadding(0, 0, 0, VoidTheme.dpToPx(context, 4f))
+            VoidText.mono(context, versionHeader, sizeSp = 14f, secondary = false).apply {
+                setTextColor(VoidTheme.colorAccent)
+                setPadding(0, 0, 0, VoidTheme.dpToPx(context, 6f))
             },
         )
         versionCard.addView(
@@ -697,7 +707,6 @@ class SettingsScreen(
         val licenseEntries =
             listOf(
                 R.string.settings_about_component_ffmpeg to R.string.settings_about_license_ffmpeg,
-                R.string.settings_about_component_geckoview to R.string.settings_about_license_geckoview,
                 R.string.settings_about_component_meta_openxr to R.string.settings_about_license_meta_openxr,
                 R.string.settings_about_component_rust_crates to R.string.settings_about_license_rust,
             )

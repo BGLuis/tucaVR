@@ -59,6 +59,9 @@ class SystemCodecInfoProvider : CodecInfoProvider {
             val result = mutableListOf<CodecDecoderInfo>()
             for (info in list.codecInfos) {
                 if (info.isEncoder) continue
+                // Aliases are also listed under their canonical name; keeping them would make the
+                // native decoder fallback retry the same component (Media3 skips them too).
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isAlias) continue
                 val isHw =
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         info.isHardwareAccelerated
@@ -179,6 +182,16 @@ object CodecCapabilityManager {
     fun isSupported(codecOrMime: String): Boolean {
         return getStatus(codecOrMime).isSupported
     }
+
+    /**
+     * The decoder list in the format the native side parses (`media_logic::codec::parse_decoder_list`):
+     * one `mime<TAB>name<TAB>hardware(0|1)` line per decoder and MIME type, in MediaCodecList order,
+     * which the native decoder fallback walks.
+     */
+    fun nativeDecoderList(): String =
+        getAvailableDecoders()
+            .filter { it.mimeType.startsWith("video/") }
+            .joinToString("\n") { "${it.mimeType}\t${it.codecName}\t${if (it.isHardwareAccelerated) 1 else 0}" }
 
     /**
      * Retorna o nome do decodificador selecionado para o codec (ex: "c2.qti.av1.decoder").

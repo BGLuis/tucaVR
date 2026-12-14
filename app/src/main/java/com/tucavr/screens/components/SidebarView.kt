@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.tucavr.R
+import com.tucavr.designsystem.VoidBrandLogo
 import com.tucavr.designsystem.VoidTheme
 import com.tucavr.navigation.AppNavigator
 import com.tucavr.navigation.Destination
@@ -112,23 +113,23 @@ class SidebarView(
                 setPadding(pad, pad, pad, pad)
             }
 
-        // Cabeçalho / Branding
+        // Branding header using the vector brand lockup; tapping returns to Home
         val header =
             LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 val hPad = VoidTheme.dpToPx(context, 8f)
-                val vPad = VoidTheme.dpToPx(context, 12f)
+                val vPad = VoidTheme.dpToPx(context, 10f)
                 setPadding(hPad, vPad, hPad, vPad)
+                isClickable = true
+                setOnClickListener {
+                    if (appNav.current !is Destination.Home) {
+                        handleItemClick(Destination.Home)
+                    }
+                }
             }
-        val appTitle =
-            TextView(context).apply {
-                text = context.getString(R.string.app_name)
-                typeface = VoidTheme.typefaceTitle
-                textSize = 22f
-                setTextColor(VoidTheme.colorAccent)
-            }
-        header.addView(appTitle)
+        val brandLogo = VoidBrandLogo.lockup(context, heightDp = 54f)
+        header.addView(brandLogo)
         mainContent.addView(header)
 
         // Divisor após cabeçalho

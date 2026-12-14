@@ -6,6 +6,20 @@
 layout(set = 0, binding = 0) uniform sampler2D videoTexture;
 layout(set = 0, binding = 1) uniform sampler3D lutTexture;
 
+// Visible area of the decoded frame in texture UV, offset in xy and scale in zw (vrplayer::ComputeVideoCropUv). Each
+// main() sets it from its push constants before sampling. Every tap is clamped to it, so neither the bilinear footprint
+// nor the SGSR1 and downscale neighbours reach the decoder's padding rows (#176).
+vec4 videoCrop = vec4(0.0, 0.0, 1.0, 1.0);
+
+// Frame UV in [0, 1] to texture UV inside the crop.
+vec2 CropVideoUv(vec2 uv) {
+    return videoCrop.xy + uv * videoCrop.zw;
+}
+
+vec3 SampleVideoTexel(vec2 uv) {
+    return texture(videoTexture, clamp(uv, videoCrop.xy, videoCrop.xy + videoCrop.zw)).rgb;
+}
+
 // RGB to YCbCr conversion (ITU-R BT.601) for illumination-invariant color distance measurement
 vec3 RgbToYcbcr(vec3 rgb) {
     float y  =  0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
@@ -138,15 +152,15 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
     vec2 dy = vec2(0.0, texelSize.y);
 
     // 9 taps: center, 4 cardinal, 4 diagonal
-    vec3 c  = texture(videoTexture, uv).rgb;
-    vec3 n  = texture(videoTexture, uv + dy).rgb;
-    vec3 s  = texture(videoTexture, uv - dy).rgb;
-    vec3 e  = texture(videoTexture, uv + dx).rgb;
-    vec3 w  = texture(videoTexture, uv - dx).rgb;
-    vec3 ne = texture(videoTexture, uv + dx + dy).rgb;
-    vec3 nw = texture(videoTexture, uv - dx + dy).rgb;
-    vec3 se = texture(videoTexture, uv + dx - dy).rgb;
-    vec3 sw = texture(videoTexture, uv - dx - dy).rgb;
+    vec3 c  = SampleVideoTexel(uv);
+    vec3 n  = SampleVideoTexel(uv + dy);
+    vec3 s  = SampleVideoTexel(uv - dy);
+    vec3 e  = SampleVideoTexel(uv + dx);
+    vec3 w  = SampleVideoTexel(uv - dx);
+    vec3 ne = SampleVideoTexel(uv + dx + dy);
+    vec3 nw = SampleVideoTexel(uv - dx + dy);
+    vec3 se = SampleVideoTexel(uv + dx - dy);
+    vec3 sw = SampleVideoTexel(uv - dx - dy);
 
     // Luma for the gradient analysis
     const vec3 luma = vec3(0.299, 0.587, 0.114);
@@ -204,11 +218,11 @@ vec3 ApplySGSR1(vec2 uv, float sharpness, vec2 texelSize) {
 vec3 SampleVideoDownscale(vec2 uv, vec2 uvDx, vec2 uvDy, vec2 texelSize) {
     vec2 fw = max(abs(uvDx) + abs(uvDy), texelSize);
     vec2 offset = fw * 0.333333;
-    vec3 center = texture(videoTexture, uv).rgb;
-    vec3 s0 = texture(videoTexture, uv + vec2(-offset.x, -offset.y)).rgb;
-    vec3 s1 = texture(videoTexture, uv + vec2( offset.x, -offset.y)).rgb;
-    vec3 s2 = texture(videoTexture, uv + vec2(-offset.x,  offset.y)).rgb;
-    vec3 s3 = texture(videoTexture, uv + vec2( offset.x,  offset.y)).rgb;
+    vec3 center = SampleVideoTexel(uv);
+    vec3 s0 = SampleVideoTexel(uv + vec2(-offset.x, -offset.y));
+    vec3 s1 = SampleVideoTexel(uv + vec2( offset.x, -offset.y));
+    vec3 s2 = SampleVideoTexel(uv + vec2(-offset.x,  offset.y));
+    vec3 s3 = SampleVideoTexel(uv + vec2( offset.x,  offset.y));
     return center * 0.36 + (s0 + s1 + s2 + s3) * 0.16;
 }
 
@@ -227,7 +241,7 @@ float TexelFootprint(vec2 uvDx, vec2 uvDy, vec2 texelSize) {
 // The UV derivatives come from the caller, which must take them in uniform control flow (before any early return).
 vec3 SampleVideoSgsrOrLinearGrad(vec2 uv, vec2 uvDx, vec2 uvDy, float sharpness, vec2 texelSize) {
     if (texelSize.x <= 0.0 || texelSize.y <= 0.0) {
-        return texture(videoTexture, uv).rgb;
+        return SampleVideoTexel(uv);
     }
     if (TexelFootprint(uvDx, uvDy, texelSize) > 1.05) {
         return SampleVideoDownscale(uv, uvDx, uvDy, texelSize);
@@ -235,7 +249,7 @@ vec3 SampleVideoSgsrOrLinearGrad(vec2 uv, vec2 uvDx, vec2 uvDy, float sharpness,
     if (sharpness > 0.01) {
         return ApplySGSR1(uv, sharpness, texelSize);
     }
-    return texture(videoTexture, uv).rgb;
+    return SampleVideoTexel(uv);
 }
 
 vec3 SampleVideoSgsrOrLinear(vec2 uv, float sharpness, vec2 texelSize) {

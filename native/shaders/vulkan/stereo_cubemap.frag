@@ -20,6 +20,7 @@ layout(location = 8) in vec3 vWorldDirection;
 layout(location = 9) flat in int vIsHdr;
 layout(location = 10) flat in vec2 vTexelSize;
 layout(location = 11) flat in float vColorTemperature;
+layout(location = 12) flat in vec4 vVideoCrop;
 
 layout(location = 0) out vec4 outColor;
 
@@ -39,12 +40,14 @@ void CubemapDirection(vec3 dir, out int face, out vec2 localUV) {
             localUV = vec2(-dir.z, -dir.y) / absDir.x;
         }
     } else if (absDir.y >= absDir.x && absDir.y >= absDir.z) {
+        // ffmpeg v360 face orientation (c3x2, c6x1, eac): the edge shared with the front face is the bottom of the
+        // top face and the top of the bottom face.
         if (dir.y > 0.0) {
             face = 2; // Top (+Y)
-            localUV = vec2(dir.x, dir.z) / absDir.y;
+            localUV = vec2(dir.x, -dir.z) / absDir.y;
         } else {
             face = 3; // Bottom (-Y)
-            localUV = vec2(dir.x, -dir.z) / absDir.y;
+            localUV = vec2(dir.x, dir.z) / absDir.y;
         }
     } else {
         if (dir.z < 0.0) {
@@ -137,6 +140,7 @@ vec4 GetFaceRectAndRotation(int face, int cbLayout, out int rotation) {
 }
 
 void main() {
+    videoCrop = vVideoCrop;
     int eye = vEye;
     if (vSwapEyes != 0) {
         eye = 1 - eye;
@@ -174,9 +178,10 @@ void main() {
         // OU: olho esquerdo = metade superior (0.0..0.5), olho direito = metade inferior (0.5..1.0)
         texUV.y = texUV.y * 0.5 + float(eye) * 0.5;
     }
+    texUV = CropVideoUv(texUV);
 
     vec3 color = (vSharpness <= 0.01 || vTexelSize.x <= 0.0 || vTexelSize.y <= 0.0)
-        ? texture(videoTexture, texUV).rgb
+        ? SampleVideoTexel(texUV)
         : ApplySGSR1(texUV, vSharpness, vTexelSize);
     if (vIsHdr != 0) {
         color = TonemapHdrToSdr(color, vIsHdr, vHdrLuminance);

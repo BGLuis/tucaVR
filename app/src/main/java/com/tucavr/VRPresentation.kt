@@ -1002,6 +1002,8 @@ class VRPresentation(
         source: PlaybackSource,
         resumeAtMs: Long? = null,
     ) {
+        // Before the resume prompt: the second screen always starts from the beginning.
+        if (activity.consumeSecondScreenPick(source)) return
         if (resumeAtMs != null) {
             when (source) {
                 is PlaybackSource.LocalFile -> activity.playFile(source.path, source.sizeBytes, resumeAtMs)

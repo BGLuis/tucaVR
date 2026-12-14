@@ -104,6 +104,9 @@ pub struct Demuxer {
     // F4: pacotes corrompidos/invalidos
     // descartados silenciosamente por read_packet() abaixo — antes disto, invisivel.
     pub corrupt_packets: Arc<AtomicU64>,
+    /// Renditions an HLS/DASH stream may switch to mid-stream (empty for plain files), read from
+    /// the playlist before the source disappears into the opaque `StreamIo`.
+    pub variants: Vec<media_logic::codec::StreamVariant>,
     /// Atomic interrupt handle to cancel blocking libavformat I/O reads on stop or seek (#173).
     interrupt: InterruptHandle,
 }
@@ -163,6 +166,7 @@ impl Demuxer {
 
         let interrupt = interrupt.unwrap_or_default();
         let mut network_stats = None;
+        let mut variants = Vec::new();
 
         let ictx = if let Some(target) = protocols::smb::SmbTarget::from_internal(path) {
             let shared = Self::smb_source(path, &target, cache, profile)?;
@@ -237,6 +241,15 @@ impl Demuxer {
             .map_err(|e| e.to_string())?
         } else if path.contains(".m3u8") || path.starts_with("hls://") {
             let source = protocols::hls::HlsStreamSource::open(path)?;
+            variants = source
+                .variants()
+                .iter()
+                .map(|v| media_logic::codec::StreamVariant {
+                    resolution: v.resolution,
+                    frame_rate: v.frame_rate,
+                    codecs: v.codecs.clone(),
+                })
+                .collect();
             let stream_io = StreamIo::from_read_seek(source).map_err(|e| e.to_string())?;
             let i = interrupt.clone();
             ffmpeg::format::input_from_stream_with_interrupt(
@@ -248,6 +261,15 @@ impl Demuxer {
             .map_err(|e| e.to_string())?
         } else if path.contains(".mpd") || path.starts_with("dash://") {
             let source = protocols::dash::DashStreamSource::open(path)?;
+            variants = source
+                .representations()
+                .iter()
+                .map(|r| media_logic::codec::StreamVariant {
+                    resolution: r.width.zip(r.height),
+                    frame_rate: r.frame_rate,
+                    codecs: r.codecs.clone(),
+                })
+                .collect();
             let stream_io = StreamIo::from_read_seek(source).map_err(|e| e.to_string())?;
             let i = interrupt.clone();
             ffmpeg::format::input_from_stream_with_interrupt(
@@ -327,6 +349,7 @@ impl Demuxer {
             subtitle_streams,
             network_stats,
             corrupt_packets: Arc::new(AtomicU64::new(0)),
+            variants,
             interrupt,
         })
     }

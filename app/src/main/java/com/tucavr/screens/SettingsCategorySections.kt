@@ -269,6 +269,38 @@ internal object SettingsCategorySections {
             },
         )
 
+        content.addView(
+            VoidText.title(context, context.getString(R.string.settings_network_search_engine_label), sizeSp = 16f).apply {
+                setPadding(0, 0, 0, VoidTheme.dpToPx(context, 4f))
+            },
+        )
+        content.addView(
+            VoidText.body(context, context.getString(R.string.settings_network_search_engine_desc), sizeSp = 13f, secondary = true).apply {
+                setPadding(0, 0, 0, VoidTheme.dpToPx(context, 8f))
+            },
+        )
+
+        val currentSearchEngine = activity.browserSearchEngineStore.getSearchEngine()
+        content.addView(
+            VoidSegmentedSelector(
+                context = context,
+                options =
+                    com.tucavr.browser.domain.BrowserSearchEngine.entries.map { engine ->
+                        SegmentOption(engine, engine.displayName)
+                    },
+                initialSelectedValue = currentSearchEngine,
+                onOptionSelected = { engine ->
+                    activity.browserSearchEngineStore.setSearchEngine(engine)
+                },
+            ).apply {
+                layoutParams =
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = VoidTheme.dpToPx(context, 16f) }
+            },
+        )
+
         val trustedCard = buildCard(context)
         trustedCard.addView(
             VoidText.title(context, context.getString(R.string.settings_network_trusted_sftp_title), sizeSp = 16f).apply {
