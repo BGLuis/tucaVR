@@ -234,6 +234,8 @@ O tucaVR não tem analytics nem rastreamento e não envia nada ao desenvolvedor.
 
 Contribuições são bem-vindas — comece pelo [`CONTRIBUTING.md`](CONTRIBUTING.md) e pelo [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
+> **Vai fazer fork para contribuir?** Crie sua branch a partir de `develop` e abra o pull request mirando `develop` — **não** `main` (`main` é a branch de release).
+
 <a href="https://github.com/BGLuis/tucaVR/graphs/contributors">
   <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/contributors/BGLuis/tucaVR.svg?title=false&preset=transparent&border=false&mode=dark" /><img alt="Contribuidores" src="https://shieldcn.dev/contributors/BGLuis/tucaVR.svg?title=false&preset=transparent&border=false&mode=light" /></picture>
 </a>

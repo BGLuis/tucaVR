@@ -1,3 +1,5 @@
+<!-- ⚠️ Target branch check: base your branch on `develop` and open this PR against `develop`, NOT `main` (`main` is the release branch and requires bumping `version.properties`). -->
+
 ## Description
 
 <!-- Describe clearly and concisely what this Pull Request changes or adds. -->
@@ -35,11 +37,12 @@
 
 ## Checklist:
 
-- [ ] My code follows the project's style guidelines (ktlint, rustfmt, `clippy -D warnings`).
+- [ ] My branch is based on `develop` and this PR targets `develop` (not `main`, which is reserved for releases/hotfixes).
+- [ ] My code follows the project's style guidelines (`ktlint`, `rustfmt`, `clippy -D warnings`, `clang-format`, and shader validation).
 - [ ] I have performed a self-review of my own code.
 - [ ] I have commented my code, particularly in hard-to-understand areas.
 - [ ] I have added new tests that prove my fix is effective or that my feature works.
-- [ ] The CI checks (Security & Workflows, Rust, C++, Android and Markdown Lint, gated by CI Gate) are passing for this PR.
+- [ ] The CI checks (Security & Workflows, Rust, C++, Android, Markdown Lint and Brand Assets, gated by CI Gate) are passing for this PR.
 
 ### If applicable
 

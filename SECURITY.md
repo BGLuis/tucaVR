@@ -23,4 +23,4 @@ Areas where a report is especially valuable:
 - credential storage (`EncryptedSharedPreferences` in `app/src/main/java/com/tucavr/network/`) and credentials leaking into logs or URIs;
 - the network protocol clients in `rust/protocols` (SMB, NFS, FTP, SFTP, WebDAV, DLNA, HTTP(S), HLS, DASH) handling malicious servers or manifests;
 - demuxer and subtitle parsers handling malformed media files;
-- the in-app web browser panel (GeckoView).
+- the in-app web browser panel (Android System WebView).

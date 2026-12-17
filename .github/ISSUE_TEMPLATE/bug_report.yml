@@ -14,7 +14,7 @@ body:
       options:
         - label: I searched the existing issues and this has not been reported yet.
           required: true
-        - label: This is a bug report, not a setup/support question (open an issue with the `question` label for those).
+        - label: This is a bug report, not a setup/support question (use the "Question / Setup Help" template for those).
           required: true
   - type: input
     id: version

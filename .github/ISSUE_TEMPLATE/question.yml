@@ -1,0 +1,37 @@
+name: ❓ Question / Setup Help
+description: Ask a question about building, configuring, or using tucaVR
+title: "[QUESTION] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have a question about building, configuring, or contributing to tucaVR? Check `README.md`, `CONTRIBUTING.md`, and `docs/DEBUGGING.md` first, then ask below.
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic
+      options:
+        - Build / Environment setup
+        - Network streaming (SMB, NFS, FTP, SFTP, WebDAV, DLNA, HTTP)
+        - VR playback / 3D formats / Subtitles
+        - Contributing / Architecture
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Describe what you are trying to do and where you got stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment (if applicable)
+      description: OS, Quest model, branch/commit, or build mode (Docker vs Host).
+      placeholder: |
+        OS: Ubuntu 24.04
+        Branch: develop
+        Build mode: Docker

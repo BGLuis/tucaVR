@@ -21,6 +21,11 @@ For the full architectural and technical context of the localization system, see
    - Translate each string while strictly preserving key names, declaration order, and placeholder formatting.
    - UI symbols and icons (e.g., `📁`, `🌐`, `⚠`) at the start of strings are visual markers; preserve them intact.
 
+4. **Make the language selectable in Settings (optional, recommended)**:
+   - Adding `values-<qualifier>/strings.xml` alone is enough for `AUTO` mode (following the headset's system locale).
+   - To expose the language in the in-app Settings language selector, also update `app/src/main/java/com/tucavr/LanguagePreferenceStore.kt` (add the entry to `AppLanguage`, `resolveLocale()`, and `localeFor()`), add its `SegmentOption` in `SettingsCategorySections.kt`, and add the `settings_language_<name>` key to all `strings.xml` files. See [docs/i18n.md](i18n.md) (Section 5, item 7) for details.
+   - Note: `PresentationLocaleGuardsTest` verifies that every `Presentation` derives its localized context via `LanguagePreferenceStore.createPresentationUiContext(...)` (relevant if you add or touch VR UI panels).
+
 ---
 
 ## Translation Rules & Requirements
@@ -56,7 +61,7 @@ All translations are checked automatically on every pull request by `com.tucavr.
 Before opening a pull request, run the automated translation parity tests on your machine (no headset required):
 
 ```bash
-./gradlew testDebugUnitTest --tests "com.tucavr.I18nParityTest"
+./gradlew testDebugUnitTest --tests "com.tucavr.I18nParityTest" --tests "com.tucavr.PresentationLocaleGuardsTest"
 ```
 
 To run the full suite of Kotlin and resource lint checks:

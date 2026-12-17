@@ -2,6 +2,13 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Git branching rule (read first)
+
+- **`develop` is the integration branch; `main` is the release branch.**
+- Because `main` is GitHub's default branch, a newly cloned fork starts on `main`. **Never commit directly to `main` or branch feature/fix work off `main`.**
+- Before making edits, verify the active branch (`git branch --show-current`). If you are on `main`, switch to `develop` (or `upstream/develop`) and create a topic branch from it (`git checkout -b feat/... develop` or `fix/...`).
+- Pull requests must target **`develop`**, unless the user explicitly asks for a release or hotfix targeting `main` (which CI requires to bump `version.properties` via `scripts/check-version.sh`).
+
 ## Project overview
 
 tucaVR for Meta Quest 3 (Qualcomm XR2 Gen 2): a 2D/3D video player built as a fully immersive OpenXR app (`com.oculus.vr.mode = vr_only`, `NativeActivity`, no classic 2D Android UI). Architecture documentation lives in `docs/ARCHITECTURE.md`; requirements/spec lives in `docs/REQUIREMENTS.md`; phase breakdown with task IDs (`T1.1`, `T6.3`, etc.) is in `docs/phases/PHASE-0.*.md`. Documentation (`docs/`, READMEs), scripts, PRs, and commit messages are written in English; the codebase is migrating its source comments to English too, so write new and edited comments in English even though older Kotlin/C++/Rust files still contain Portuguese comments and log strings. The exceptions are `README.pt-BR.md` (a translation of `README.md`) and the localized UI strings in `app/src/main/res/values-*/`.

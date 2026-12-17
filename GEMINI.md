@@ -2,6 +2,9 @@
 
 This file provides architectural context, build workflows, testing guidelines, and coding conventions for **Gemini CLI / Antigravity** and other AI assistants working in the **tucaVR** repository.
 
+> [!IMPORTANT]
+> **Branching rule (`develop`, not `main`):** `main` is the release branch (and the default branch on GitHub, so freshly cloned forks start on `main`). **Never edit `main` directly or base feature/fix branches on `main`.** Before making any code or documentation changes, check the current branch (`git branch --show-current`), switch to `develop` (or `upstream/develop`), create a topic branch off `develop`, and target `develop` when opening pull requests. Only explicit release/hotfix PRs target `main`, and those must bump `version.properties` (`scripts/check-version.sh`).
+
 ---
 
 ## 1. Project Overview
