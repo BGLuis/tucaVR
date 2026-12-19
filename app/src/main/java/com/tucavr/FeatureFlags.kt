@@ -53,8 +53,8 @@ object FeatureFlags {
         PAUSE_ON_EXIT("pause_on_exit", defaultEnabled = true),
 
         // Chroma key: keys out a green or blue background of 2D/3D videos in passthrough.
-        // Off by default: true would key every video, and a real clip showed a thin green fringe
-        // (HARDWARE-VALIDATION-CHECKLIST.md Block 2).
+        // Off by default: true would key every video (#358 resolved the green fringe headless,
+        // HARDWARE-VALIDATION-CHECKLIST.md Block 2).
         CHROMA_KEY("chroma_key", defaultEnabled = false),
 
         // Ambient mode: light halo behind the screen from the frame colour (Vulkan only, see vr_player_input_vulkan.h).

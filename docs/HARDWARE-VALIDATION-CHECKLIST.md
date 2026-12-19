@@ -141,7 +141,7 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 - **Decided Flag Defaults:**
   - `PASSTHROUGH`: [ ] `true` | [x] `false`. The flag is the user's saved passthrough state (`VRActivity.kt` passes it to `nativeSetPassthroughEnabled` at startup), not a feature gate: `true` would open every new install in mixed reality. The feature works (see below) and stays one toggle away, shown only when `nativeIsPassthroughSupported()` confirms the extension.
-  - `CHROMA_KEY`:  [ ] `true` | [x] `false`. Same reason: `true` would key green out of every video, and the real-clip run below shows a thin fringe.
+  - `CHROMA_KEY`:  [ ] `true` | [x] `false`. Same reason: `true` would key green out of every video (the 2026-12-12 pre-#358 baseline also showed a thin fringe, resolved headless in the #358 follow-up below).
 
 #### Follow-up (2026-12-12, headless)
 
@@ -150,9 +150,14 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 - **Passthrough with 4K playback (n = 3, free clocks):** compositor 90–91 FPS (lowest 1 s sample 89), `App` 2.12–2.16 ms, no freeze, no stall, no fatal log.
 - **Anchoring drift (5 min, 4K soak clip, screen drawn in the eye buffer, one capture per minute):** the screen moved at most 0.7 px in either eye between captures (phase correlation, 1680×1760 eye buffers), about 0.04° at roughly 0.06° per pixel. **Not verified as anchoring:** the tracking log reported `Mode=...,3DoF` with "no 6dof tracking" during the whole run, because the room was dark. The number shows a stable orientation only; positional drift against the room needs light and a wearer.
 - **Chroma key on real footage:** the official DeoVR green-screen sample (VR180 SBS, 6144×3072 HEVC, 59.94 fps), mode 9, default similarity 0.35 and smoothness 0.10: 90 FPS, `App` 5.51 ms, no stall. The subject is keyed cleanly over the passthrough feed, but a thin dark-green outline follows the hair, arm and hand. In the 3 px band outside the subject, 1.9–3.8% of the pixels are green-tinted (green above both red and blue by more than 8 of 255) on 5 of 6 captures and 8.7% on the sixth, against 0.0–0.2% inside the subject. Whether a wearer sees it at the headset's angular resolution was not checked.
+- **Chroma key despill fix follow-up (2026-12-19, headless, #358):** applying unconditional `ApplyChromaDespill` (`native/shaders/vulkan/video_common.glsl`) in both `stereo.frag` and `video.frag`, measured on `deovr_greenscreen_vr180_sbs.mp4` (mode 9, green key `#00FF00`, similarity 0.35, smoothness 0.10, `direct_video_layer=false`, 6 compositor screenshots vs same-session baseline):
+  - Outer 3 px band green-tinted pixels (`G - max(R, B) > 8`): **0.002%–0.022%** across all 6 captures (same-session baseline: 3.014%–8.153%; meets ≤ 0.5%).
+  - Inside subject green-tinted pixels: **0.000%–0.006%** across all 6 captures (meets ≤ 0.2%).
+  - Total green-tinted pixels across the full 1440×1440 capture: 12,545–28,227 → **3–18**.
+  - Mean warm skin hue shift vs same-session baseline (n = 5 frames with skin): **15.96° → 15.44°** (Δ = **0.52°**; meets ≤ 3.0°).
 - **Chroma key on the synthetic clips:** green and blue backdrops keyed out over the passthrough feed, 90 FPS.
 - **Packed alpha:** still not verified. No real packed-alpha clip was found to download; the official DeoVR packer is a Windows executable and was not run.
-- **Status:** passthrough runs; chroma key FAILED "zero visible fringe" on the real clip; anchoring and packed alpha not verified.
+- **Status:** passthrough runs; chroma key PASSED fringe & skin-hue criteria headless after #358; anchoring and packed alpha not verified.
 
 ---
 

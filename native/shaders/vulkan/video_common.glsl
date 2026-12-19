@@ -28,6 +28,19 @@ vec3 RgbToYcbcr(vec3 rgb) {
     return vec3(y, cb, cr);
 }
 
+// Unconditional chroma key despill: clamps the dominant key channel regardless of alpha so
+// opaque edge pixels carrying blended key color from 4:2:0 subsampling or filtering lose the fringe.
+vec3 ApplyChromaDespill(vec3 color, vec3 keyColor) {
+    if (keyColor.g > keyColor.r && keyColor.g > keyColor.b) {
+        color.g = min(color.g, max(color.r, color.b));
+    } else if (keyColor.b > keyColor.r && keyColor.b > keyColor.g) {
+        color.b = min(color.b, max(color.r, color.g));
+    } else if (keyColor.r > keyColor.g && keyColor.r > keyColor.b) {
+        color.r = min(color.r, max(color.g, color.b));
+    }
+    return color;
+}
+
 // ST 2084 (PQ EOTF): converts PQ signal [0.0, 1.0] to relative linear luminance [0.0, 1.0],
 // where 1.0 corresponds to the theoretical peak of 10,000 nits.
 vec3 PqEotf(vec3 pq) {
