@@ -9135,13 +9135,13 @@ static void RecordAmbientDownsample(AppState& state, VkCommandBuffer cmd) {
     const int readIdx = state.ambientDisplayIndex;
 
     const auto now = std::chrono::steady_clock::now();
-    float elapsedSec = vrplayer::kAmbientColorSmoothSeconds; // 1a atualizacao: blend total (evita ler lixo)
+    float elapsedSec = vrplayer::kAmbientColorBlendSeconds; // 1st update: full blend (avoids reading garbage)
     if (state.ambientLastUpdateValid) {
         elapsedSec = std::chrono::duration<float>(now - state.ambientLastUpdateTs).count();
     }
     state.ambientLastUpdateTs = now;
     state.ambientLastUpdateValid = true;
-    const float blend = std::min(1.0f, elapsedSec / vrplayer::kAmbientColorSmoothSeconds);
+    const float blend = vrplayer::ComputeAmbientColorBlend(elapsedSec);
 
     VkRenderPassBeginInfo rpBegin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpBegin.renderPass = state.ambientRenderPass;

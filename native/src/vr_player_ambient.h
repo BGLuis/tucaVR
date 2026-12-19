@@ -8,6 +8,8 @@
 // pra nao divergirem se o GLES um dia ganhar a feature — mesmo motivo de
 // vr_player_feedback_overlay.h.
 
+#include "ambient_smoothing.h"
+
 #include <cstdint>
 
 namespace vrplayer {
@@ -36,13 +38,6 @@ constexpr float kAmbientEdgeWidth = 0.22f;
 constexpr float kAmbientMaxIntensity = 0.85f;
 constexpr float kAmbientIntensitySubtle = 0.45f;
 constexpr float kAmbientIntensityStrong = 0.85f;
-
-// Suavizacao temporal (2.3 do relatorio, "obrigatoria, nao polimento") —
-// tempo para o halo convergir pra uma nova cor apos uma mudanca abrupta
-// (corte de cena) ou pra um novo estado de intensidade (gate ligou/desligou).
-// Deliberadamente mais lento que kUiFadeDuration (0.35s, vr_player_input_vulkan.h)
-// pra nao piscar na periferia.
-constexpr float kAmbientColorSmoothSeconds = 0.6f;
 
 // O passe de reducao (F2) so roda 1 a cada N frames — a cor de ambiente
 // nao precisa de 90Hz pra parecer estavel, e cada execucao custa fill rate
