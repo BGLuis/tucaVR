@@ -86,13 +86,24 @@ impl AmbisonicsDecoder {
         }
 
         let block_len = out_left.len().min(out_right.len());
+        if block_len == 0 {
+            return;
+        }
         out_left[..block_len].fill(0.0);
         out_right[..block_len].fill(0.0);
 
-        // Suavização da orientação da cabeça
-        let smoothed_orientation = self.last_orientation.slerp(head_orientation, 0.5);
-        self.last_orientation = smoothed_orientation;
-        let inv_orientation = smoothed_orientation.conjugate();
+        // Interpolate head orientation across the block so fast turns do not introduce gain steps.
+        let start_orientation = self.last_orientation;
+        let target_orientation = self.last_orientation.slerp(head_orientation, 0.5);
+        self.last_orientation = target_orientation;
+        let start_inv = start_orientation.conjugate();
+        let end_inv = target_orientation.conjugate();
+        let orient_dot = (start_inv.x * end_inv.x
+            + start_inv.y * end_inv.y
+            + start_inv.z * end_inv.z
+            + start_inv.w * end_inv.w)
+            .abs();
+        let needs_slerp = orient_dot < 0.999_999;
 
         // 1. Extração dos canais brutos com normalização para ACN / SN3D
         let (ch_w, ch_y, ch_z, ch_x) = match self.ordering {
@@ -126,6 +137,12 @@ impl AmbisonicsDecoder {
             // X_ambi = Front (-Z in OpenXR), Y_ambi = Left (-X in OpenXR), Z_ambi = Up (+Y in OpenXR).
             // AmbiX puts a positive Y on the left: its azimuth grows counter-clockwise.
             let raw_dir = Vec3::new(-y_raw, z_raw, -x_raw);
+            let inv_orientation = if needs_slerp {
+                let t = (i + 1) as f32 / block_len as f32;
+                start_inv.slerp(end_inv, t)
+            } else {
+                end_inv
+            };
             let rot_dir = inv_orientation.rotate_vec3(raw_dir);
 
             let rot_y = -rot_dir.x;
@@ -270,6 +287,79 @@ mod tests {
             "Esperava som na esquerda ao virar para a direita: L={}, R={}",
             rot_r_energy_l,
             rot_r_energy_r
+        );
+    }
+
+    #[test]
+    fn fast_head_turn_has_no_block_edge_step() {
+        let sample_rate = 48_000.0_f32;
+        let freq = 500.0_f32;
+        let block_len = 256usize;
+        let warmup_blocks = 4usize;
+        let measure_blocks = 2usize;
+        let total_blocks = warmup_blocks + measure_blocks;
+        let az_rad = 45.0_f32.to_radians();
+        // AmbiX FOA (ACN/SN3D): X = cos(az), Y = sin(az) for left (+Y).
+        let x_gain = az_rad.cos();
+        let y_gain = az_rad.sin();
+        let jump_orientation = Quat::from_axis_angle_y(120.0_f32.to_radians());
+
+        let measure = |jump: bool| -> (f32, f32) {
+            let mut decoder = AmbisonicsDecoder::new_foa(ChannelOrdering::Acn, Normalization::Sn3d);
+            let mut prev_l = 0.0_f32;
+            let mut prev_r = 0.0_f32;
+            let mut diff_energy = 0.0_f32;
+            let mut max_step = 0.0_f32;
+
+            for b in 0..total_blocks {
+                let mut ch_w = vec![0.0_f32; block_len];
+                let mut ch_y = vec![0.0_f32; block_len];
+                let ch_z = vec![0.0_f32; block_len];
+                let mut ch_x = vec![0.0_f32; block_len];
+
+                for i in 0..block_len {
+                    let n = (b * block_len + i) as f32;
+                    let s = (2.0 * std::f32::consts::PI * freq * n / sample_rate).sin();
+                    ch_w[i] = s * 0.707_106_77;
+                    ch_y[i] = s * y_gain;
+                    ch_x[i] = s * x_gain;
+                }
+
+                let orient = if jump && b >= warmup_blocks {
+                    jump_orientation
+                } else {
+                    Quat::IDENTITY
+                };
+
+                let channels = [&ch_w[..], &ch_y[..], &ch_z[..], &ch_x[..]];
+                let mut out_l = vec![0.0_f32; block_len];
+                let mut out_r = vec![0.0_f32; block_len];
+                decoder.process_block(&channels, orient, &mut out_l, &mut out_r);
+
+                for i in 0..block_len {
+                    if b >= warmup_blocks {
+                        let dl = out_l[i] - prev_l;
+                        let dr = out_r[i] - prev_r;
+                        diff_energy += dl * dl + dr * dr;
+                        max_step = max_step.max(dl.abs().max(dr.abs()));
+                    }
+                    prev_l = out_l[i];
+                    prev_r = out_r[i];
+                }
+            }
+            (diff_energy, max_step)
+        };
+
+        let (base_energy, base_max_step) = measure(false);
+        let (jump_energy, jump_max_step) = measure(true);
+        let delta_db = 10.0 * (jump_energy / base_energy).log10();
+        assert!(
+            delta_db <= 6.0,
+            "120-degree head jump added {delta_db:.2} dB of first-difference energy (limit 6.0 dB)"
+        );
+        assert!(
+            jump_max_step <= base_max_step * 1.5,
+            "120-degree head jump caused a block-edge step: max diff {jump_max_step:.4} vs baseline {base_max_step:.4}"
         );
     }
 }

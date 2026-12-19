@@ -107,27 +107,34 @@ impl SurroundVirtualizer {
         out_right: &mut [f32],
     ) {
         let block_len = out_left.len().min(out_right.len());
+        if block_len == 0 {
+            return;
+        }
         out_left[..block_len].fill(0.0);
         out_right[..block_len].fill(0.0);
 
-        let orientation = if self.head_tracking_enabled {
-            // Suaviza a rotação (slerp 0.5) em relação ao bloco anterior para evitar descontinuidades
-            let smoothed = self.last_orientation.slerp(head_orientation, 0.5);
+        let (start_orientation, end_orientation) = if self.head_tracking_enabled {
+            // Smooth rotation across the block so fast head turns do not create HRIR steps at block edges.
+            let prev = self.last_orientation;
+            let smoothed = prev.slerp(head_orientation, 0.5);
             self.last_orientation = smoothed;
 
-            // Screen-locked: transforma a orientação para ser relativa à tela virtual.
-            // Fórmula: screen_inv * head — os speakers seguem o painel ao invés do espaço absoluto.
+            // Screen-locked: transform orientation relative to the virtual screen.
             if crate::spatial_audio::get_global_audio_screen_locked() {
                 let screen = crate::spatial_audio::get_global_screen_orientation();
-                crate::spatial_audio::compute_screen_locked_orientation(smoothed, screen)
+                (
+                    crate::spatial_audio::compute_screen_locked_orientation(prev, screen),
+                    crate::spatial_audio::compute_screen_locked_orientation(smoothed, screen),
+                )
             } else {
-                smoothed
+                (prev, smoothed)
             }
         } else {
-            Quat::IDENTITY
+            (Quat::IDENTITY, Quat::IDENTITY)
         };
 
-        let inv_orientation = orientation.conjugate();
+        let start_inv = start_orientation.conjugate();
+        let end_inv = end_orientation.conjugate();
         let num_ch = self.layout.channel_count().min(channels.len());
 
         for ch in 0..num_ch {
@@ -142,14 +149,26 @@ impl SurroundVirtualizer {
                     out_right[i] += lfe_sample;
                 }
             } else {
-                // Caixa acústica direcional: rotacionar pelo inverso da pose da cabeça
+                // Directional speaker: crossfade from previous block's HRIR to current block's HRIR.
                 let original_dir = self.speaker_directions[ch];
-                let rotated_dir = inv_orientation.rotate_vec3(original_dir);
+                let start_dir = start_inv.rotate_vec3(original_dir);
+                let end_dir = end_inv.rotate_vec3(original_dir);
 
-                let hrir = HrtfDataset::get_hrir_for_direction(rotated_dir);
+                let hrir_start = HrtfDataset::get_hrir_for_direction(start_dir);
+                let hrir_end = HrtfDataset::get_hrir_for_direction(end_dir);
 
-                self.convolvers_left[ch].convolve_accumulate(input, &hrir.left, out_left);
-                self.convolvers_right[ch].convolve_accumulate(input, &hrir.right, out_right);
+                self.convolvers_left[ch].convolve_accumulate_crossfade(
+                    input,
+                    &hrir_start.left,
+                    &hrir_end.left,
+                    out_left,
+                );
+                self.convolvers_right[ch].convolve_accumulate_crossfade(
+                    input,
+                    &hrir_start.right,
+                    &hrir_end.right,
+                    out_right,
+                );
             }
         }
     }
@@ -260,11 +279,23 @@ mod tests {
             energy_r
         );
 
-        // 2. Virando 90° para a esquerda (+yaw): o canal Central fica à direita relativa do ouvinte
+        // 2. Virando 90° para a esquerda (+yaw): o canal Central fica à direita relativa do ouvinte.
+        // Prime orientation across silent blocks so the impulse hits the turned head after interpolation settles.
         virt.reset();
         let q_left_90 = Quat::from_axis_angle_y(std::f32::consts::FRAC_PI_2);
+        let silent = [
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+        ];
         let mut out_l_rotated = vec![0.0f32; block_len];
         let mut out_r_rotated = vec![0.0f32; block_len];
+        for _ in 0..8 {
+            virt.process_block(&silent, q_left_90, &mut out_l_rotated, &mut out_r_rotated);
+        }
 
         virt.process_block(&channels, q_left_90, &mut out_l_rotated, &mut out_r_rotated);
         let rot_energy_l = out_l_rotated.iter().map(|&x| x * x).sum::<f32>();
@@ -281,6 +312,9 @@ mod tests {
         // 3. Virando 90° para a direita (-yaw): o canal Central fica à esquerda relativa do ouvinte
         virt.reset();
         let q_right_90 = Quat::from_axis_angle_y(-std::f32::consts::FRAC_PI_2);
+        for _ in 0..8 {
+            virt.process_block(&silent, q_right_90, &mut out_l_rotated, &mut out_r_rotated);
+        }
         virt.process_block(
             &channels,
             q_right_90,
@@ -337,9 +371,23 @@ mod tests {
             er
         );
 
-        // Virando para a esquerda: centro vai para a direita
+        // Virando para a esquerda: centro vai para a direita.
+        // Prime orientation across silent blocks so the impulse hits the turned head after interpolation settles.
         virt.reset();
         let q_left_90 = Quat::from_axis_angle_y(std::f32::consts::FRAC_PI_2);
+        let silent = [
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+            &empty[..],
+        ];
+        for _ in 0..8 {
+            virt.process_block(&silent, q_left_90, &mut out_l, &mut out_r);
+        }
         virt.process_block(&channels, q_left_90, &mut out_l, &mut out_r);
         let el_rot = out_l.iter().map(|&x| x * x).sum::<f32>();
         let er_rot = out_r.iter().map(|&x| x * x).sum::<f32>();
@@ -353,6 +401,9 @@ mod tests {
         // Virando para a direita: centro vai para a esquerda
         virt.reset();
         let q_right_90 = Quat::from_axis_angle_y(-std::f32::consts::FRAC_PI_2);
+        for _ in 0..8 {
+            virt.process_block(&silent, q_right_90, &mut out_l, &mut out_r);
+        }
         virt.process_block(&channels, q_right_90, &mut out_l, &mut out_r);
         let el_rot = out_l.iter().map(|&x| x * x).sum::<f32>();
         let er_rot = out_r.iter().map(|&x| x * x).sum::<f32>();
@@ -450,5 +501,84 @@ mod tests {
         // O sinal deve estar normalizado entre 0 e 1 sem clipping
         assert!(out_l[0] > 0.0 && out_l[0] <= 1.0);
         assert!(out_r[0] > 0.0 && out_r[0] <= 1.0);
+    }
+
+    #[test]
+    fn fast_head_turn_has_no_block_edge_step() {
+        let sample_rate = 48_000.0_f32;
+        let freq = 500.0_f32;
+        let block_len = 256usize;
+        let measure_blocks = 2usize;
+        let jump_orientation = Quat::from_axis_angle_y(120.0_f32.to_radians());
+
+        // Check multiple warmup block counts so the HRIR-delayed block edge covers
+        // non-zero waveform phases (256 % 96 = 64 samples, so 4..7 cycles all 3 phases).
+        for warmup_blocks in 4..7 {
+            let total_blocks = warmup_blocks + measure_blocks;
+            let measure = |jump: bool| -> (f32, f32, f32) {
+                let mut virt = SurroundVirtualizer::new_5_1(sample_rate);
+                let mut prev_l = 0.0_f32;
+                let mut prev_r = 0.0_f32;
+                let mut diff_energy = 0.0_f32;
+                let mut max_edge_step = 0.0_f32;
+                let mut max_interior_step = 0.0_f32;
+                let empty = vec![0.0_f32; block_len];
+
+                for b in 0..total_blocks {
+                    let mut ch_c = vec![0.0_f32; block_len];
+                    for (i, sample) in ch_c.iter_mut().enumerate() {
+                        let n = (b * block_len + i) as f32;
+                        *sample = (2.0 * std::f32::consts::PI * freq * n / sample_rate).sin();
+                    }
+
+                    let orient = if jump && b >= warmup_blocks {
+                        jump_orientation
+                    } else {
+                        Quat::IDENTITY
+                    };
+
+                    let channels = [
+                        &empty[..],
+                        &empty[..],
+                        &ch_c[..],
+                        &empty[..],
+                        &empty[..],
+                        &empty[..],
+                    ];
+                    let mut out_l = vec![0.0_f32; block_len];
+                    let mut out_r = vec![0.0_f32; block_len];
+                    virt.process_block(&channels, orient, &mut out_l, &mut out_r);
+
+                    for i in 0..block_len {
+                        if b >= warmup_blocks {
+                            let dl = out_l[i] - prev_l;
+                            let dr = out_r[i] - prev_r;
+                            diff_energy += dl * dl + dr * dr;
+                            let step = dl.abs().max(dr.abs());
+                            if i == 0 {
+                                max_edge_step = max_edge_step.max(step);
+                            } else {
+                                max_interior_step = max_interior_step.max(step);
+                            }
+                        }
+                        prev_l = out_l[i];
+                        prev_r = out_r[i];
+                    }
+                }
+                (diff_energy, max_edge_step, max_interior_step)
+            };
+
+            let (base_energy, _base_edge, _base_interior) = measure(false);
+            let (jump_energy, jump_edge, jump_interior) = measure(true);
+            let delta_db = 10.0 * (jump_energy / base_energy).log10();
+            assert!(
+                delta_db <= 6.0,
+                "warmup={warmup_blocks}: 120-degree head jump added {delta_db:.2} dB of first-difference energy (limit 6.0 dB)"
+            );
+            assert!(
+                jump_edge <= jump_interior * 1.5,
+                "warmup={warmup_blocks}: 120-degree head jump caused a block-edge step: edge {jump_edge:.4} vs interior {jump_interior:.4}"
+            );
+        }
     }
 }

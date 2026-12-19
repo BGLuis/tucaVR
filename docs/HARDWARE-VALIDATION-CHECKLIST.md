@@ -200,7 +200,10 @@ Validates spatial soundfield stability and binaural rendering over extended sess
 - **Long-term drift (35 min 20 s, one session):** the ILD at yaw 0 read −5.29 dB at 0, 10, 20, 30 and 34 min (pre-fix build), with no change at two decimals. A 10° turn moves it 0.5 to 0.8 dB, so the drift stayed under about 0.2°. The headset sat still in 3DoF tracking, so this covers the audio pipeline, not head-tracker drift.
 - **Underruns and sync:** `audio_underrun_count` stayed at 768, all of them in the first seconds, for the whole 35 min; A/V drift at most 1.6 ms; 90–120 FPS; thermal level 0. After the file ends the counter climbs by one per missing sample (`rust/audio/src/output.rs:42-47`), so readings past the end of the clip are not underruns.
 - **Rapid turns:** 60 jumps of 120° every 0.1 s, far harsher than a head because each jump is instantaneous. The energy above 4 kHz rose from −73 dB to at most −37 dB relative to the tone. The decoder smooths orientation once per block (`ambisonics.rs:93-95`), so a jump becomes a gain step at a block edge. Whether that is audible as a click or zipper was not checked by a listener.
-- **Status:** detection, direction (after the fix), drift and underruns PASSED headless; rapid-turn artifacts and comfort not verified by a wearer.
+- **Rapid-turn fix follow-up (2026-12-19, headless, #359, base `cf6024b` + #359 branch):** with per-sample quaternion slerp in `AmbisonicsDecoder::process_block` and per-sample HRIR crossfade in `SurroundVirtualizer::process_block`, the same 60 × 120° jump protocol on `ambix_sine45L_35min.mkv` in Void (compositor recording, 48 kHz AAC stereo, `smoothed_fps` 90.0, `audio_underrun_count` unchanged at 1152 -> 1152) measured > 4 kHz energy relative to 500 Hz:
+  - Stationary (0.50–3.50 s): **−72.72 dB**
+  - Jumps (3.75–11.20 s): **−72.35 dB** (+0.37 dB vs stationary; max −68.80 dB in 50 ms windows, −66.49 dB in 25 ms windows, −60.69 dB in 10 ms windows — all well below the −50 dB target).
+- **Status:** detection, direction (after the fix), drift, underruns and rapid-turn spectral proxy (#359) PASSED headless; rapid-turn artifact audibility and comfort not verified by a wearer.
 
 ---
 
