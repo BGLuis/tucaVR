@@ -1017,8 +1017,8 @@ mod tests {
         assert_eq!(controller.current_level(), QualityLevel::Low);
     }
 
-    // The renderer only chains AUTO_LAYER_FILTER and runs SGSR1 while upscaling is on; with it off, nothing may turn
-    // the shader sharpening on, whatever the thermal state, level or content.
+    // The renderer only runs SGSR1 and chains QUALITY_SHARPENING on projection layers while upscaling is on;
+    // with it off, nothing may turn the shader sharpening on, whatever the thermal state, level or content.
     #[test]
     fn test_upscaling_off_disables_sgsr_and_mqsr() {
         for level in [

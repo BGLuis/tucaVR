@@ -10,25 +10,19 @@ namespace vrplayer {
 // XrCompositionLayerSettingsFlagBitsFB values. The host tests build against the distro OpenXR headers, which can
 // predate these extensions (Ubuntu 24.04 ships 1.0.20), so they are restated here; vr_player_app_vulkan.cpp checks
 // them against the SDK headers with static_asserts.
-constexpr uint64_t kLayerSettingsQualitySuperSampling = 0x00000002u;
 constexpr uint64_t kLayerSettingsQualitySharpening = 0x00000008u;
-constexpr uint64_t kLayerSettingsAutoLayerFilter = 0x00000020u;
 
 // Flags for the eye-buffer projection layer. 0 means the layer chains no XrCompositionLayerSettingsFB, whose
 // layerFlags must not be 0.
-inline uint64_t ResolveProjectionLayerSettingsFlags(bool compositionLayerSettingsEnabled, bool autoLayerFilterEnabled,
-                                                    bool upscalingEnabled) {
-    if (!compositionLayerSettingsEnabled) {
+inline uint64_t ResolveProjectionLayerSettingsFlags(bool compositionLayerSettingsEnabled, bool upscalingEnabled) {
+    if (!compositionLayerSettingsEnabled || !upscalingEnabled) {
         return 0;
     }
-    uint64_t flags = kLayerSettingsQualitySharpening;
-    // AUTO_LAYER_FILTER_BIT_META exists only with XR_META_automatic_layer_filter enabled, and the other bits are the
-    // candidates the runtime picks from. Supersampling is a candidate only: the eye buffer is never rendered above
-    // 1.0x, so forcing it would cost GPU every frame, while auto filtering applies it only when it helps.
-    if (autoLayerFilterEnabled && upscalingEnabled) {
-        flags |= kLayerSettingsQualitySuperSampling | kLayerSettingsAutoLayerFilter;
-    }
-    return flags;
+    // Keep QUALITY_SHARPENING alone when upscaling is on. Quest 3 hardware testing (#354) showed that
+    // AUTO_LAYER_FILTER_BIT_META softens the projection layer by ~51% in QUAL (6407 -> 3137 with
+    // supersampling, 6452 -> 3170 without) and ~57-59% in PERF (4716 -> 1946..2021), while 0x08 vs
+    // unfiltered 0 raises text-crop Laplacian variance from 3271 to 6905 (+111%) in QUAL and 5059 (+55%) in PERF.
+    return kLayerSettingsQualitySharpening;
 }
 
 } // namespace vrplayer
