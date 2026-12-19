@@ -60,8 +60,8 @@ vec3 FresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * (f2 * f2 * f);
 }
 
-// Evaluates rectangular video screen diffuse + glossy specular bounce light using a representative-point
-// approximation over the 32x18 temporally-smoothed video texture.
+// Evaluates rectangular video screen diffuse + glossy specular bounce light using a single
+// representative-point fetch over the 32x18 temporally-smoothed video texture.
 vec3 ComputeRectangularScreenBounce(vec3 pos, vec3 N, vec3 V, vec3 diffuseColor, vec3 F0, float roughness) {
     float glowIntensity = ubo.screenCenterLocal.w;
     if (glowIntensity <= 0.001) {
@@ -84,78 +84,47 @@ vec3 ComputeRectangularScreenBounce(vec3 pos, vec3 N, vec3 V, vec3 diffuseColor,
         return vec3(0.0);
     }
 
-    // 1. Diffuse bounce from the closest point on the screen rectangle + soft center fill.
+    // 1. Diffuse bounce from the closest point on the screen rectangle.
     float projU = clamp(dot(rel, halfR) / rLenSq, -1.0, 1.0);
     float projV = clamp(dot(rel, halfU) / uLenSq, -1.0, 1.0);
     vec3 closestPt = screenCenter + halfR * projU + halfU * projV;
 
     vec3 toClosest = closestPt - pos;
     float distClosest = length(toClosest);
-    vec3 L = toClosest / max(distClosest, 1e-4);
-
-    float NdotL = max(dot(N, L), 0.0);
-    // Screen area factor scales reach naturally between a 2.6m living room TV and a 7.6m IMAX screen.
     float screenDiag = sqrt(rLenSq + uLenSq);
     float normDist = distClosest / max(screenDiag * 0.75, 0.5);
     float diffuseAtten = 1.0 / (1.0 + 0.55 * normDist + 0.45 * normDist * normDist);
+    float effGlow = glowIntensity * frontMask;
+    // Threshold in linear space (~1/255 in sRGB is ~0.0003 linear) to avoid a hard cutoff near the bezel.
+    if (diffuseAtten * effGlow < 0.0004) {
+        return vec3(0.0);
+    }
 
-    // Map local screen coords to video UV (V is flipped: +up -> UV.y = 0).
+    vec3 L = toClosest / max(distClosest, 1e-4);
+    float NdotL = max(dot(N, L), 0.0);
+
+    // Map local screen coords to video UV (V is flipped: +up -> UV.y = 0) and blend toward center
+    // in UV space so one fetch + one SrgbEotf replaces the previous three fetches + three EOTFs.
     vec2 uvClosest = clamp(vec2(projU * 0.5 + 0.5, 0.5 - projV * 0.5), vec2(0.06), vec2(0.94));
-    vec3 localScreenColor = SrgbEotf(texture(screenAmbientTexture, uvClosest).rgb);
-    vec3 avgScreenColor = SrgbEotf(texture(screenAmbientTexture, vec2(0.5, 0.5)).rgb);
-    vec3 irrColor = mix(avgScreenColor, localScreenColor, 0.65);
+    vec3 irrColor = SrgbEotf(texture(screenAmbientTexture, mix(vec2(0.5, 0.5), uvClosest, 0.70)).rgb);
 
     // Direct diffuse + subtle omnidirectional room bounce fill (so ceilings/seats pick up soft movie tint).
     vec3 diffuseBounce = diffuseColor * irrColor * (NdotL * 1.35 + 0.18) * diffuseAtten;
 
-    // 2. Specular representative-point reflection on leather, wood, and metal surfaces.
+    // 2. Lightweight specular bounce limited to smooth surfaces (roughness < 0.45), fading to zero at 0.45
+    // so roughness-mapped surfaces have no discontinuity, reusing the single irrColor sample.
     vec3 specularBounce = vec3(0.0);
-    if (roughness < 0.85) {
-        vec3 R = reflect(-V, N);
-        float denom = dot(R, screenN);
-        // Intersect reflection ray with screen plane; if nearly parallel, fall back to closest point.
-        vec3 reflPt = closestPt;
-        if (denom < -1e-4) {
-            float t = dot(screenCenter - pos, screenN) / denom;
-            if (t > 0.0) {
-                vec3 hit = pos + R * t;
-                vec3 hitRel = hit - screenCenter;
-                float hitU = clamp(dot(hitRel, halfR) / rLenSq, -1.0, 1.0);
-                float hitV = clamp(dot(hitRel, halfU) / uLenSq, -1.0, 1.0);
-                reflPt = screenCenter + halfR * hitU + halfU * hitV;
-            }
-        }
-        vec3 toRefl = reflPt - pos;
-        float reflDist = length(toRefl);
-        vec3 Lspec = toRefl / max(reflDist, 1e-4);
-        float NdotLs = max(dot(N, Lspec), 0.0);
-        if (NdotLs > 0.0) {
-            vec3 reflRel = reflPt - screenCenter;
-            vec2 uvRefl = clamp(
-                vec2((dot(reflRel, halfR) / rLenSq) * 0.5 + 0.5, 0.5 - (dot(reflRel, halfU) / uLenSq) * 0.5),
-                vec2(0.04), vec2(0.96));
-            vec3 reflColor = SrgbEotf(texture(screenAmbientTexture, uvRefl).rgb);
-
-            // Solid-angle roughness widening keeps highlights smooth on large screens.
-            float effRough = clamp(roughness + 0.12 * clamp(screenDiag / max(reflDist, 0.5), 0.0, 1.0), 0.12, 1.0);
-            float alpha = effRough * effRough;
-            vec3 H = normalize(V + Lspec);
-            float NdotH = max(dot(N, H), 0.0);
-            float NdotV = max(dot(N, V), 0.001);
-            float HdotV = max(dot(H, V), 0.0);
-
-            float D = DistributionGGX(NdotH, alpha);
-            float G = GeometrySmithMobile(NdotV, NdotLs, effRough);
-            vec3 F = FresnelSchlick(HdotV, F0);
-            float specAtten = 1.0 / (1.0 + 0.35 * normDist * normDist);
-
-            // Normalize energy to stay pleasant on high-contrast OLED/LCD panels.
-            vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotLs, 0.05);
-            specularBounce = min(spec, vec3(2.2)) * reflColor * NdotLs * specAtten * 0.65;
-        }
+    if (roughness < 0.45 && NdotL > 0.0) {
+        vec3 H = normalize(V + L);
+        float NdotH = max(dot(N, H), 0.0);
+        float specFade = 1.0 - roughness / 0.45;
+        float shininess = mix(48.0, 8.0, roughness / 0.45);
+        float spec = pow(NdotH, shininess) * specFade;
+        float specAtten = 1.0 / (1.0 + 0.35 * normDist * normDist);
+        specularBounce = F0 * irrColor * spec * NdotL * specAtten * 2.0;
     }
 
-    return (diffuseBounce + specularBounce) * (glowIntensity * frontMask);
+    return (diffuseBounce + specularBounce) * effGlow;
 }
 
 // Soft highlight roll-off above 0.9 so bright specular + screen glow never clip harshly.

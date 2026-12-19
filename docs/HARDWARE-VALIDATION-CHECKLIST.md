@@ -248,7 +248,7 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
 - **Color tracking:** 12 captures show the halo following each scene color. The capture interval (about 1.75 s) is too coarse to measure the 0.6 s convergence. Flicker needs a wearer.
 - **Scope note:** the code also draws the halo in `cinema` and `living_room` (`vr_player_input_vulkan.h:785-790`), not only Void. Those were not measured.
 - **Status:** cost criteria PASSED in Void. The #233 follow-up below measured the rooms (over budget) and the colour latency; flicker is still not verified by a wearer.
-- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false`: #357 resolved the colour latency gap below, so the room cost over the 0.8 ms criterion alone still keeps `AMBIENT_MODE` off
+- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false`: #357 resolved colour latency (0.467 s to 90%) and #356 brought room cost below 0.8 ms (+0.220 ms cinema, +0.367 ms living_room); wearer flicker remains open on #233
 - **Fallback Glow Mode (`getScreenGlowIntensityMode`):** [ ] Strong (2) | [x] Off (0), unchanged while the flag is off
 
 #### Follow-up for #233 (2026-12-12, headless)
@@ -265,7 +265,13 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
   - `cinema`: `smoothed_gpu_time_ms` 3.66 → 5.36 ms (+1.70; compositor `App` 4.03 → 5.10), draw calls 26 → 26–27, 90 FPS.
   - `living_room`: 3.53 → 5.86 ms (+2.33; `App` 3.92 → 5.58), draw calls 32 → 32–33, 90 FPS.
   - The on and off ranges do not overlap. Both deltas exceed the 0.8 ms criterion. Draw calls barely change, which points to per-pixel work: with the glow on, `ComputeRectangularScreenBounce` (`native/shaders/vulkan/environment.frag:65-158`) runs a diffuse and a specular screen bounce on every room fragment, and returns early only when the glow is off. That attribution was not profiled.
-- **Status:** colour latency PASSED after #357 (90% in 0.467 s median, settled dL ≤ 0.11/255); room cost FAILED the 0.8 ms criterion, flicker not verified by a wearer. #233 stays open.
+- **Screen-glow attribution & optimization follow-up (2026-12-19, headless, #356, base `cf6024b`):** `ambient_steps.mp4`, pinned clocks (`gpuLevel=4`, `cpuLevel=4`), n = 3 per state in rotated order (`0, 2, 2, 0, 0, 2`). Compare paired within-session deltas rather than raw `glow 0` totals, as absolute `glow 0` dropped between `09d5335` (2026-12-12) and `cf6024b` (2026-12-19) due to intervening changes and session conditions:
+  - **Attribution build** (`ComputeRectangularScreenBounce` returning `vec3(0.0)` unconditionally, `cinema`): glow 0 `1.690 ms` (`1.686 / 1.691 / 1.691`), glow 2 `1.680 ms` (`1.676 / 1.679 / 1.686`), delta **−0.010 ms** (`90.0 FPS`, 26 draw calls), confirming the bounce function accounts for ~100% of the baseline +1.70 ms cost.
+  - **Optimized shader** (single `screenAmbientTexture` fetch blended in UV space + exact `SrgbEotf`, `diffuseAtten * effGlow < 0.0004` early-out, lightweight Blinn-Phong specular with `F0` fading to zero at `roughness = 0.45`):
+    - `cinema`: glow 0 `1.749 ms` (`1.743 / 1.756 / 1.749`), glow 2 `1.970 ms` (`1.966 / 1.973 / 1.970`), delta **+0.220 ms** (baseline +1.70 ms; meets < 0.8 ms), 90.0 FPS, 26 draw calls.
+    - `living_room`: glow 0 `1.784 ms` (`1.794 / 1.780 / 1.777`), glow 2 `2.151 ms` (`2.154 / 2.154 / 2.144`), delta **+0.367 ms** (baseline +2.33 ms; meets < 0.8 ms), 90.0 FPS, 32 draw calls.
+  - **Visual check (`cinema`, red frame, glow 0 vs glow 2 compositor screenshots):** left acoustic wall in front of the screen plane (`yaw 45°`, `y=150:650, x=0:440`, 220,000 px) shifted RGB `[30.89, 27.38, 28.51] → [49.22, 27.13, 28.06]` (`R - max(G, B)`: `2.38 → 21.15`, **+18.78**, max pixel diff **122/255**).
+- **Status:** colour latency PASSED after #357 (90% in 0.467 s median, settled dL ≤ 0.11/255) and room cost PASSED after #356 (cinema +0.220 ms, living_room +0.367 ms, both 90.0 FPS); flicker not verified by a wearer. #233 stays open.
 
 ---
 

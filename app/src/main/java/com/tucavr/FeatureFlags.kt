@@ -58,8 +58,9 @@ object FeatureFlags {
         CHROMA_KEY("chroma_key", defaultEnabled = false),
 
         // Ambient mode: light halo behind the screen from the frame colour (Vulkan only, see vr_player_input_vulkan.h).
-        // Off: #357 brought 90% colour latency to 0.467 s (<= 0.633 s), but room cost in cinema/living_room
-        // (1.7-2.3 ms, over the 0.8 ms criterion) and wearer flicker remain open on #233 (HARDWARE-VALIDATION-CHECKLIST.md Block 4).
+        // Off: #357 brought 90% colour latency to 0.467 s (<= 0.633 s) and #356 brought room cost below 0.8 ms
+        // (+0.220 ms cinema, +0.367 ms living_room); wearer flicker remains open on #233
+        // (HARDWARE-VALIDATION-CHECKLIST.md Block 4).
         AMBIENT_MODE("ambient_mode", defaultEnabled = false),
 
         // RF-ENV-007: Modo Noturno (aquecimento ~3000K para redução de luz azul)
