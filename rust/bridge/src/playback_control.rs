@@ -248,11 +248,14 @@ pub extern "C" fn reset_process_state() {
         }
     }
     // The primary's bump makes every start still queued from the previous session stale; done
-    // with the reset in one step for the same reason as in begin_player_command.
+    // with the reset in one step for the same reason as in begin_player_command. The loading
+    // count changes session here too, before the slow stop below: a start that arrives during
+    // that stop is newer than the bump, so it plays and must keep its indicator.
     let mut seq = 0;
     update_network_readers(|readers| {
         readers.reset();
         seq = next_player_command(PRIMARY_INDEX);
+        reset_loading_count();
     });
     if let Ok(mut qc) = QUALITY_CONTROLLER.lock() {
         qc.set_content_fps(0.0);
@@ -276,7 +279,6 @@ pub extern "C" fn reset_process_state() {
     for handle in (PRIMARY_HANDLE + 1)..MAX_PLAYERS as u32 {
         stop_video_playback_handle(handle);
     }
-    reset_loading_count();
     FEEDBACK_EVENT.store(0, std::sync::atomic::Ordering::SeqCst);
     SCREEN_MODE.store(0, std::sync::atomic::Ordering::SeqCst);
     INITIAL_ORIENTATION_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);

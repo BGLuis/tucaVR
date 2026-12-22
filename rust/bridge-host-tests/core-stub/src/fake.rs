@@ -39,7 +39,8 @@ pub fn clear() {
 }
 
 /// While closed, loading a path that contains `gate` blocks inside `load_at`, so the bridge's
-/// controller lock stays taken as it does during a slow network open.
+/// controller lock stays taken as it does during a slow network open. Stopping a source whose
+/// path contains `held` blocks the same way.
 pub fn close_gate() {
     *GATE.0.lock().unwrap() = Gate {
         closed: true,
@@ -47,7 +48,7 @@ pub fn close_gate() {
     };
 }
 
-/// Lets a single load through the closed gate.
+/// Lets a single load or stop through the closed gate.
 pub fn pass_gate() {
     GATE.0.lock().unwrap().passes += 1;
     GATE.1.notify_all();

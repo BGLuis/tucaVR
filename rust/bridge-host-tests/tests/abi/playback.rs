@@ -492,6 +492,24 @@ fn a_load_from_before_a_process_reset_does_not_touch_the_next_session() {
 }
 
 #[test]
+fn a_load_started_while_a_process_reset_stops_the_player_shows_its_indicator() {
+    let _bridge = bridge();
+    play("/held.mkv");
+    fake::clear();
+    fake::close_gate();
+    let reset = std::thread::spawn(|| unsafe { reset_process_state() });
+    wait_for_call("primary.stop()");
+    unsafe { start_video_playback(c("/gate-next.mkv").as_ptr(), 0.0) };
+    fake::pass_gate();
+    reset.join().unwrap();
+    wait_for_call("primary.load_at(/gate-next.mkv,0)");
+    assert_eq!(unsafe { get_playback_is_loading() }, 1);
+    fake::open_gate();
+    wait_idle();
+    assert!(!unsafe { get_current_video_frame() }.is_null());
+}
+
+#[test]
 fn a_process_reset_during_a_load_stops_the_second_player_afterwards() {
     let _bridge = bridge();
     fake::close_gate();

@@ -90,9 +90,9 @@ impl PlaybackController {
         self.path.as_deref().is_some_and(|p| p.contains(marker))
     }
 
-    /// Path markers: `gate` blocks while the gate is closed, `fail` fails, `fatal` loads but
-    /// leaves the session needing a reload. `sbs`, `pose`, `24fps`, `hdr`, `pgs` and `ass` set
-    /// what the loaded source reports.
+    /// Path markers: `gate` blocks while the gate is closed (`held` does so in `stop`), `fail`
+    /// fails, `fatal` loads but leaves the session needing a reload, which `stuck` makes fail.
+    /// `sbs`, `pose`, `24fps`, `hdr`, `pgs` and `ass` set what the loaded source reports.
     pub fn load_at(
         &mut self,
         path: &str,
@@ -113,6 +113,9 @@ impl PlaybackController {
 
     pub fn stop(&mut self) {
         self.record("stop()");
+        if self.source_has("held") {
+            wait_gate();
+        }
         self.path = None;
         self.is_playing = false;
         self.needs_reload = false;
