@@ -13,14 +13,14 @@ static LAST_VIDEO_SAR: AtomicU64 = AtomicU64::new((1 << 32) | 1);
 
 /// Debug (docs/DEBUGGING.md): total de frames REALMENTE decodificados pela
 /// thread de decode, independente de quantas vezes o C++ chama
-/// get_current_video_frame() acima pra observar isso. O C++ amostra este
+/// get_current_video_frame() (playback_control.rs) pra observar isso. O C++ amostra este
 /// contador ao longo do tempo e calcula um delta (frames/segundo real do
 /// decode) pra comparar contra o vidFps que ele mesmo calcula por polling —
 /// se os dois nao baterem, o gargalo esta no lado do consumo (import/cache
 /// Vulkan, taxa de polling do render loop), nao no decode em si. try_lock
-/// pelo mesmo motivo de get_current_video_frame() acima (chamada automatica
+/// pelo mesmo motivo de get_current_video_frame() (chamada automatica
 /// e periodica, nunca deve bloquear o render loop); em contencao devolve o
-/// ultimo valor conhecido (ver LAST_FRAMES_DECODED acima), nao 0.
+/// ultimo valor conhecido (ver LAST_FRAMES_DECODED em lib.rs), nao 0.
 #[no_mangle]
 pub extern "C" fn get_video_frames_decoded_count() -> u64 {
     media_logic::session::try_sample_cached(&CONTROLLER, &LAST_FRAMES_DECODED, |controller| {

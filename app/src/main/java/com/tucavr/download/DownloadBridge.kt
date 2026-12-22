@@ -16,7 +16,7 @@ interface NativeDownloadBridge {
     fun nativeGetStats(id: String): LongArray?
 
     /**
-     * No Kotlin call site yet: `rust/bridge/src/lib.rs` already pauses downloads while any player
+     * No Kotlin call site yet: `rust/bridge` already pauses downloads while any player
      * reads from the network, from its own start/stop entry points. This is a separate, manual
      * hold (for example from a settings screen): `true` keeps downloads paused whatever the
      * players do, until `false` or a process state reset releases it.

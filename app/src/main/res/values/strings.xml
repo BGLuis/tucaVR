@@ -515,7 +515,7 @@
 
     <!-- T1.4/T2: 3D display mode (VRControlsPresentation/ScreenFormatCatalog) —
          order/indices MUST match ScreenMode in native/include/screen_mode.h
-         and the numeric encoding in rust/bridge/src/lib.rs (cycle_3d_mode). -->
+         and the numeric encoding in rust/bridge/src/lib.rs (SCREEN_MODE). -->
     <string name="player_mode_2d">2D</string>
     <string name="player_mode_sbs">SBS</string>
     <string name="player_mode_sbs_half">SBS (half)</string>

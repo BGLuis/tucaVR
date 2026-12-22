@@ -262,7 +262,7 @@ pub extern "C" fn get_playback_feedback_event() -> u64 {
 // reproducao (rust/core/src/playback.rs), pra C++ registrar como thread critica ao runtime XR
 // via xrSetAndroidApplicationThreadKHR — so C++ tem o XrSession, entao o registro em si
 // acontece la; aqui so expomos os tids publicados pelas proprias threads (mesmo idioma de
-// polling de estatica atomica usado por get_playback_feedback_event/get_video_progress acima).
+// polling de estatica atomica usado por get_playback_feedback_event, acima).
 // 0 = a thread ainda nao subiu nesta sessao de reproducao.
 #[no_mangle]
 pub extern "C" fn get_demux_thread_tid() -> i32 {

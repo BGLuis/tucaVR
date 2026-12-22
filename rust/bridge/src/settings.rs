@@ -494,8 +494,8 @@ pub(super) fn apply_screen_mode_after_load(controller: &core::playback::Playback
 
 /// T9 (historico): ao carregar um arquivo novo, o modo 3D da reproducao
 /// anterior nao deve vazar pro proximo video — chamado pelo `load()` da
-/// sessao de playback (ver nota em `start_video_playback`/`start_smb_playback`
-/// abaixo). Sempre volta pra 2D; auto-deteccao (quando estiver ligada ao
+/// sessao de playback (ver nota em `start_video_playback`, em playback_control.rs, e
+/// `start_smb_playback`, em network.rs). Sempre volta pra 2D; auto-deteccao (quando estiver ligada ao
 /// bridge, ver docs/phases/PHASE-0.2-3D-NETWORK.md T3.4 "cache de deteccao")
 /// fica para uma sessao futura.
 ///

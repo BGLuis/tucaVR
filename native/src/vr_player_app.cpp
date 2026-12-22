@@ -92,11 +92,11 @@ extern "C" {
     // sequencia nos 32 bits altos, FeedbackKind nos 32 baixos.
     extern uint64_t get_playback_feedback_event();
 
-    // T6/T7: SMB e HTTP(S) — ver rust/bridge/src/lib.rs. Playback de URL
+    // T6/T7: SMB e HTTP(S) — ver rust/bridge/src/network.rs. Playback de URL
     // HTTP(S) reusa start_video_playback (o Demuxer despacha por esquema);
     // so SMB precisa de uma entrada dedicada, porque as credenciais vem
     // como parametros separados em vez de uma URI unica (nunca cruza o JNI
-    // uma string "smb://user:pass@host/..." — ver nota em bridge/src/lib.rs).
+    // uma string "smb://user:pass@host/..." — ver nota em bridge/src/network.rs).
     extern void start_smb_playback(const char* host, int32_t port, const char* share,
                                     const char* path, const char* username,
                                     const char* password, const char* domain, float startTimeSec);
@@ -112,7 +112,7 @@ extern "C" {
 
     // T6.4: FTP — mesmo padrao de start_smb_playback/smb_list_directory
     // (credenciais como parametros separados, nunca uma URI unica cruzando
-    // o JNI). Ver rust/bridge/src/lib.rs.
+    // o JNI). Ver rust/bridge/src/network.rs.
     extern void start_ftp_playback(const char* host, int32_t port, const char* path,
                                     const char* username, const char* password, float startTimeSec);
     extern char* ftp_list_directory(const char* host, int32_t port, const char* username,
@@ -170,7 +170,7 @@ extern "C" {
     extern void download_set_playback_active(uint32_t active);
 
     // Network thumbnails: one remote open per video (session handle, 0 on failure), then metadata
-    // and decode from the same session -- see rust/bridge/src/lib.rs.
+    // and decode from the same session -- see rust/bridge/src/thumbnails.rs.
     extern uint64_t smb_thumbnail_open(const char* host, int32_t port, const char* username,
                                        const char* password, const char* domain, const char* share,
                                        const char* path, uint64_t cancel_token);
@@ -195,7 +195,7 @@ extern "C" {
 
     // Preview de arrasto no seekbar (T-seek-ux): trilha de thumbnails (N
     // frames concatenados de max_width*max_height*4 bytes cada) em vez de
-    // um so — ver core::thumbnail::generate_strip em rust/bridge/src/lib.rs.
+    // um so — ver core::thumbnail::generate_strip em rust/bridge/src/thumbnails.rs.
     // So SMB e SFTP (os dois protocolos com geracao de thumbnail hoje E
     // conexao reaproveitavel entre seeks, ver ConnectionCache em
     // rust/core/src/demuxer.rs); FTP/HTTPS nao tem thumbnail (nem strip)
@@ -214,7 +214,7 @@ extern "C" {
                                                    size_t* out_count, size_t* out_len);
     extern void free_rust_thumbnail_strip(uint8_t* ptr, size_t len);
     // Interrompe uma geracao de tira em andamento — ver comentario em
-    // rust/bridge/src/lib.rs::cancel_thumbnail_strip_generation.
+    // rust/bridge/src/thumbnails.rs::cancel_thumbnail_strip_generation.
     extern void cancel_thumbnail_strip_generation();
 
     // T1.4/T1.5/T2: modo de exibicao 3D (2D/SBS/OU/360/180) e swap-eyes —
@@ -289,7 +289,7 @@ extern "C" {
                                        const char* password, int32_t use_https,
                                        int32_t accept_invalid_certs);
     // T13.2: seleciona a trilha de audio pro PROXIMO load_at() — chamar
-    // sempre antes de tocar (inclusive ordinal 0), ver rust/bridge/src/lib.rs.
+    // sempre antes de tocar (inclusive ordinal 0), ver rust/bridge/src/playback_control.rs.
     extern void set_desired_audio_track(uint32_t ordinal);
 
     // Rastreamento de cabeça e configuração de áudio espacial
@@ -921,7 +921,7 @@ Java_com_tucavr_VRActivity_nativeFtpListDirectory(JNIEnv* env, jobject thiz, jst
 // T6.4: playback SFTP. `privateKey` pode ser uma jstring vazia (nao null,
 // para evitar checagem de null extra do lado Kotlin) quando a autenticacao
 // e por senha — `start_sftp_playback` (Rust) ja trata string vazia como
-// "sem chave" (ver cstr_to_string + filter(!empty) em rust/bridge/src/lib.rs).
+// "sem chave" (ver cstr_to_string + filter(!empty) em rust/bridge/src/network.rs).
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativePlaySftp(JNIEnv* env, jobject thiz, jstring host, jint port,
                                              jstring path, jstring username, jstring password,

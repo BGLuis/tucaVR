@@ -19,7 +19,8 @@ static LAST_SECONDARY_HDR: [AtomicU32; MAX_PLAYERS] = [const { AtomicU32::new(0)
 
 // ============================================================================
 // Player handles (#48): a second, video-only player for the second screen.
-// Handle 0 is routed to the handle-less functions above, so its behaviour is unchanged.
+// Handle 0 is routed to the handle-less functions of the other modules, so its behaviour is
+// unchanged.
 // The secondary player stays muted and keeps none of the primary's global state (3D mode,
 // quality controller, playback preferences, loading indicator, telemetry caches). Two things
 // are shared on purpose: starting it cancels the primary's scrub-strip generation, and its

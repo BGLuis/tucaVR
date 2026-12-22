@@ -506,7 +506,7 @@
 
     <!-- T1.4/T2: modo de exibicao 3D (VRControlsPresentation/ScreenFormatCatalog) —
          ordem/indices DEVEM casar com ScreenMode em native/src/vr_player_app.cpp
-         e a codificacao numerica em rust/bridge/src/lib.rs (cycle_3d_mode). -->
+         e a codificacao numerica em rust/bridge/src/lib.rs (SCREEN_MODE). -->
     <string name="player_mode_2d">2D</string>
     <string name="player_mode_sbs">SBS</string>
     <string name="player_mode_sbs_half">SBS (mitad)</string>
