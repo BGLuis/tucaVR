@@ -34,6 +34,7 @@ Kotlin (app/) <-JNI-> C++ (native/) <-C ABI-> Rust (rust/bridge -> core/protocol
 - `media-logic` — **zero Android/hardware dependencies, deliberately.** Pure logic extracted out of `core` (`SyncManager`, audio-resample math, playback speed/volume clamps, playback "generation" contract) specifically so it can run under plain `cargo test` on a laptop/CI. When touching sync, resample, or playback-param logic in `core`, check whether the actual logic lives here instead (`core` re-exports/delegates to it) — see `docs/TESTING-PLAN.md` section 2 for the full reasoning.
 - `protocols` — pure-Rust streaming clients and format parsers (SMB 2/3, HTTP(S), FTP, SFTP, NFS, WebDAV, DLNA/UPnP, HLS, DASH, chunking, discovery, download, folder_scan, prefetch; zero native C TLS/SSH dependencies). Host-testable.
 - `bridge` — the `cdylib`/`staticlib` consumed by C++; the only crate C++ links against.
+- `bridge-host-tests` (with `core-stub`) — tests of the bridge's C ABI: compiles the real `bridge` sources for the host over a fake `core`. When the bridge uses a new or changed `core` API, update `core-stub` too. Not in `default-members`, so the Android build skips it.
 
 Screen/stereo mode encoding (2D/SBS/OU/360/180/Cubemap/EAC/Fisheye variants) is a numeric enum that **must stay in sync across four places**: `SCREEN_MODE` comments and `SCREEN_MODE_COUNT` in `rust/bridge/src/lib.rs`, `enum class ScreenMode` in `native/include/screen_mode.h`, the catalog in `ScreenFormatCatalog.kt`, and `Format3D::to_screen_mode_index` in `rust/media-logic/src/format3d.rs`. The host test `format3d::tests::screen_mode_encoding_matches_cpp_kotlin_and_bridge` fails when the indices or the count diverge; it can't check what each index means, so keep the names aligned by hand.
 
@@ -71,11 +72,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Testing
 
-**Hard constraint**: `rust/core`, `rust/audio`, and `rust/bridge` do not compile on a normal host (`ndk-sys`/`oboe-sys` require the Android NDK toolchain). Only `protocols` and `media-logic` run with plain `cargo test`. This is why pure logic gets extracted into `media-logic` rather than tested in place inside `core` — see `docs/TESTING-PLAN.md` for the full rationale and inventory of what is/isn't automatable without a headset.
+**Hard constraint**: `rust/core`, `rust/audio`, and `rust/bridge` do not compile on a normal host (`ndk-sys`/`oboe-sys` require the Android NDK toolchain). Only `protocols` and `media-logic` run with plain `cargo test`; `bridge-host-tests` runs the bridge sources over a fake `core` (`docs/TESTING-PLAN.md` section 3.5). This is why pure logic gets extracted into `media-logic` rather than tested in place inside `core` — see `docs/TESTING-PLAN.md` for the full rationale and inventory of what is/isn't automatable without a headset.
 
 ```bash
-# Rust unit tests (host-testable crates only)
-cd rust && cargo test -p protocols -p media-logic
+# Rust unit tests (host-testable crates, plus the bridge's C ABI over a fake `core`)
+cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 
 # Rust lint (same scope as CI; workspace-wide clippy fails on the host for the NDK crates)
 cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
@@ -128,7 +129,7 @@ Android Lint's `HardcodedText` only checks XML, so `UiSourceGuardsTest` (in `tes
 
 The CI workflow (`tucaVR CI`) runs these parallel jobs. On pull requests a `changes` job path-filters them (Rust, C++, Android, APK, docs, brand); pushes and manual runs run everything:
 1. `security-and-workflows`: `actionlint` (workflow lint), `cargo-deny` (`check licenses bans sources`), `gitleaks` (secret scan, non-blocking: `continue-on-error`).
-2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic`.
+2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
 3. `cpp-checks`: `clang-format --dry-run -Werror`, `./scripts/check-shaders.sh`, `ENABLE_ASAN=1 ./scripts/test-native-host.sh`.
 4. `android-checks`: `./gradlew ktlintCheck`, `./gradlew :app:lintDebug`, `./gradlew testDebugUnitTest`.
 5. `markdown-checks`: `markdownlint-cli2` (config in `.markdownlint-cli2.jsonc`).

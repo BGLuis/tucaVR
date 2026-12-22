@@ -85,6 +85,7 @@ Kotlin (app/) <-JNI-> C++ (native/) <-C ABI-> Rust (rust/bridge -> core/protocol
 | `bridge` | The `cdylib`/`staticlib` that C++ links against | ❌ needs the NDK toolchain |
 | `protocols` | SMB2/3, NFS, FTP, SFTP, WebDAV, DLNA/UPnP, HTTP(S), HLS, DASH, discovery, download, chunking, prefetch — all pure Rust | ✅ |
 | `media-logic` | Pure logic, zero Android dependencies, by design | ✅ |
+| `bridge-host-tests` (with `core-stub`) | Tests of the `bridge` C ABI, compiled for the host over a fake `core` | ✅ |
 
 `media-logic` exists specifically so that sync, resample and playback-parameter logic can run under plain `cargo test`. **Before adding logic of that kind to `core`, check whether it belongs in `media-logic` instead** — `core` usually delegates rather than reimplementing. See `docs/TESTING-PLAN.md` section 2.
 
@@ -114,8 +115,8 @@ Changing one without the others will not cause a compile error — the host test
 ## Testing your changes
 
 ```sh
-# Rust — host-testable crates only
-cd rust && cargo test -p protocols -p media-logic
+# Rust — host-testable crates, plus the bridge's C ABI over a fake `core`
+cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
 
 # A single Rust test
@@ -185,7 +186,7 @@ There are also longer-running scripts for stability and memory work: `scripts/so
 4. For anything visual, attach a screenshot or a short clip captured from the Quest. Describing a rendering change in prose rarely survives review.
 5. CI (`.github/workflows/main.yml`) runs parallel jobs, and on pull requests a path filter (`changes`) skips the ones your diff cannot affect:
    - `security-and-workflows`: `scripts/check-version.sh`, `actionlint`, `cargo-deny` (`advisories licenses bans sources`), and `gitleaks` (both `cargo-deny` and `gitleaks` block the build; test-fixture secrets are allowlisted in `.gitleaks.toml`).
-   - `rust-checks`: `cargo fmt --check`, `cargo clippy --locked ... -D warnings`, and `cargo llvm-cov` on `protocols` and `media-logic` (enforcing a **78%** minimum line coverage threshold).
+   - `rust-checks`: `cargo fmt --check`, `cargo clippy --locked ... -D warnings`, and `cargo llvm-cov` on `protocols` and `media-logic` (enforcing a **78%** minimum line coverage threshold), then `cargo test --locked -p bridge-host-tests`.
    - `cpp-checks`: `clang-format --dry-run -Werror`, `./scripts/check-shaders.sh`, `./scripts/check-native-android.sh` (NDK `-fsyntax-only`), and `ENABLE_ASAN=1 ./scripts/test-native-host.sh`.
    - `android-checks`: `ktlintCheck`, `:app:lintDebug`, and `testDebugUnitTest` (includes `UiSourceGuardsTest`, `ThemeContrastTest`, `I18nParityTest`, `ManifestGuardTest`, and `PresentationLocaleGuardsTest`).
    - `markdown-checks`: `markdownlint-cli2`.

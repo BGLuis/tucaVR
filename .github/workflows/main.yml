@@ -64,6 +64,9 @@ jobs:
             rust:
               - '.github/workflows/main.yml'
               - 'rust/**'
+              # bridge-host-tests checks the C++ declarations of the bridge in these files.
+              - 'native/src/vr_player_app_vulkan.cpp'
+              - 'native/src/vr_player_jni_vulkan.cpp'
             cpp:
               - '.github/workflows/main.yml'
               - 'native/**'
@@ -225,6 +228,9 @@ jobs:
           fi
           rm -f "$cov_json"
           exit "$status"
+
+      - name: Run the bridge C ABI tests (host, core replaced by a fake)
+        run: cd rust && cargo test --locked -p bridge-host-tests
 
   cpp-checks:
     name: C++ Native & Shaders

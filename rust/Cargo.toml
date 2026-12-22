@@ -4,6 +4,16 @@ members = [
     "protocols",
     "bridge",
     "audio",
+    "media-logic",
+    "bridge-host-tests",
+    "bridge-host-tests/core-stub"
+]
+# The Android build (`cargo ndk ... build`) takes these; the host-only test crates stay out of it.
+default-members = [
+    "core",
+    "protocols",
+    "bridge",
+    "audio",
     "media-logic"
 ]
 resolver = "2"

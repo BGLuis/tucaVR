@@ -30,7 +30,7 @@ Instructions for AI coding assistants (Codex, Cursor, GitHub Copilot, OpenCode, 
 ```sh
 cd rust && cargo fmt --check
 cd rust && cargo clippy --locked -p protocols -p media-logic --all-targets --all-features -- -D warnings
-cd rust && cargo test -p protocols -p media-logic
+cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 ./scripts/test-native-host.sh
 ./scripts/check-shaders.sh
 ./gradlew ktlintCheck :app:lintDebug testDebugUnitTest
