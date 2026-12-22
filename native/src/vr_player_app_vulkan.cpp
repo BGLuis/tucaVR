@@ -81,11 +81,7 @@
 static_assert(VK_SAMPLE_COUNT_1_BIT == vrplayer::kMsaaSampleCount1 &&
                   VK_SAMPLE_COUNT_4_BIT == vrplayer::kMsaaSampleCount4,
               "VkSampleCountFlagBits must match vulkan_msaa constants");
-static_assert(XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB ==
-                      vrplayer::kLayerSettingsQualitySuperSampling &&
-                  XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB ==
-                      vrplayer::kLayerSettingsQualitySharpening &&
-                  XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META == vrplayer::kLayerSettingsAutoLayerFilter,
+static_assert(XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB == vrplayer::kLayerSettingsQualitySharpening,
               "XrCompositionLayerSettingsFlagBitsFB must match layer_settings constants");
 #include "quad.vert.h"
 #include "quad.frag.h"
@@ -1073,7 +1069,6 @@ struct AppState {
     float upscalingSharpness = 0.0f;
     bool upscalingEnabled = false;
     bool supportsMqsr = false;
-    bool supportsAutoLayerFilter = false;
     bool supportsColorScaleBias = false;
     bool supportsCylinder = false;
     bool supportsEquirect2 = false;
@@ -1880,14 +1875,6 @@ void CreateXrInstance(AppState& state) {
     } else {
         LOGI("OpenXR: Extensão MQSR nao encontrada neste runtime");
     }
-
-    // Adds a flag to XR_FB_composition_layer_settings, so it is only usable together with it.
-    state.supportsAutoLayerFilter =
-        state.supportsMqsr && isExtensionSupported(XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME);
-    if (state.supportsAutoLayerFilter) {
-        extensions.push_back(XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME);
-    }
-    LOGI("OpenXR: XR_META_automatic_layer_filter %s", state.supportsAutoLayerFilter ? "enabled" : "not available");
 
     // Lets the UI panel layers actually fade (see vrplayer::ResolvePanelLayerFade).
     state.supportsColorScaleBias = isExtensionSupported(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME);
@@ -9148,13 +9135,13 @@ static void RecordAmbientDownsample(AppState& state, VkCommandBuffer cmd) {
     const int readIdx = state.ambientDisplayIndex;
 
     const auto now = std::chrono::steady_clock::now();
-    float elapsedSec = vrplayer::kAmbientColorSmoothSeconds; // 1a atualizacao: blend total (evita ler lixo)
+    float elapsedSec = vrplayer::kAmbientColorBlendSeconds; // 1st update: full blend (avoids reading garbage)
     if (state.ambientLastUpdateValid) {
         elapsedSec = std::chrono::duration<float>(now - state.ambientLastUpdateTs).count();
     }
     state.ambientLastUpdateTs = now;
     state.ambientLastUpdateValid = true;
-    const float blend = std::min(1.0f, elapsedSec / vrplayer::kAmbientColorSmoothSeconds);
+    const float blend = vrplayer::ComputeAmbientColorBlend(elapsedSec);
 
     VkRenderPassBeginInfo rpBegin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpBegin.renderPass = state.ambientRenderPass;
@@ -11483,8 +11470,8 @@ void RenderFrame(AppState& state) {
 
         // F2: Meta Quest Super Resolution (XR_FB_composition_layer_settings)
         XrCompositionLayerSettingsFB mqsrSettings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
-        mqsrSettings.layerFlags = vrplayer::ResolveProjectionLayerSettingsFlags(
-            state.supportsMqsr, state.supportsAutoLayerFilter, state.upscalingEnabled);
+        mqsrSettings.layerFlags =
+            vrplayer::ResolveProjectionLayerSettingsFlags(state.supportsMqsr, state.upscalingEnabled);
         if (mqsrSettings.layerFlags != 0) {
             projectionLayer.next = &mqsrSettings;
         } else {

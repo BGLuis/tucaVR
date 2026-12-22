@@ -53,13 +53,14 @@ object FeatureFlags {
         PAUSE_ON_EXIT("pause_on_exit", defaultEnabled = true),
 
         // Chroma key: keys out a green or blue background of 2D/3D videos in passthrough.
-        // Off by default: true would key every video, and a real clip showed a thin green fringe
-        // (HARDWARE-VALIDATION-CHECKLIST.md Block 2).
+        // Off by default: true would key every video (#358 resolved the green fringe headless,
+        // HARDWARE-VALIDATION-CHECKLIST.md Block 2).
         CHROMA_KEY("chroma_key", defaultEnabled = false),
 
         // Ambient mode: light halo behind the screen from the frame colour (Vulkan only, see vr_player_input_vulkan.h).
-        // Off: in cinema and living_room the halo costs 1.7-2.3 ms (over the 0.8 ms criterion) and its colour takes
-        // about 1.1 s to reach 90%; flicker is unchecked (#233, HARDWARE-VALIDATION-CHECKLIST.md Block 4).
+        // Off: #357 brought 90% colour latency to 0.467 s (<= 0.633 s) and #356 brought room cost below 0.8 ms
+        // (+0.220 ms cinema, +0.367 ms living_room); wearer flicker remains open on #233
+        // (HARDWARE-VALIDATION-CHECKLIST.md Block 4).
         AMBIENT_MODE("ambient_mode", defaultEnabled = false),
 
         // RF-ENV-007: Modo Noturno (aquecimento ~3000K para redução de luz azul)

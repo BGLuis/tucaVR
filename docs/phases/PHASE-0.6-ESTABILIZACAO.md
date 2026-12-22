@@ -105,7 +105,7 @@ Validation Campaign Flow:
 
 - [ ] **T2.3** — Upon successful validation of each feature, update `FeatureFlags.kt`: set `defaultEnabled = true` and remove the comment "never validated" (or replace with reference to validation session, e.g. "validated on physical Quest 3, see `docs/HARDWARE-VALIDATION-CHECKLIST.md`").
 
-- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one. Headless result (2026-12-12): a 35-minute AmbiX session showed no drift and no underruns after startup, and the turns exposed a left/right mirror that this phase fixed; comfort and rapid-turn artifacts still need a wearer (`docs/HARDWARE-VALIDATION-CHECKLIST.md` Block 3).
+- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one. Headless result (2026-12-12 / 2026-12-19): a 35-minute AmbiX session showed no drift and no underruns after startup, the turns exposed a left/right mirror that this phase fixed, and `#359` suppressed rapid-turn > 4 kHz energy from −37 dB peak to −72.35 dB full-segment (max −60.69 dB in 10 ms windows, zero new underruns); wearer comfort, listening check, and roll (±30°) remain open on `#43` (`docs/HARDWARE-VALIDATION-CHECKLIST.md` Block 3).
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -215,7 +215,7 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 - [ ] `docs/HARDWARE-VALIDATION-CHECKLIST.md` exists and every item has a recorded outcome (passed / issue with repro)
 - [x] `FOVEATED_RENDERING`, `PASSTHROUGH`, `AMBIENT_MODE`: each has `defaultEnabled` decided based on real session (headless Quest 3 sessions; all three stay `false`, for the reasons in Blocks 1, 2 and 4 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`)
 - [ ] Hand tracking validated over session ≥ 10 min without cursor lockup (a 10-minute headless session with both trackers ran clean; cursor behaviour needs real hands, Block 5)
-- [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener, Block 3; not yet with a wearer)
+- [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener and rapid-turn step fix `#359`, Block 3; wearer comfort, listening check, and roll ±30° still open on `#43`)
 
 ### Rendering
 - [x] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible): 4× kept, +0.7 to +1.3 ms, Block 7 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`

@@ -95,6 +95,46 @@ impl FirConvolver {
             output[i] += self.process_sample(input[i], filter);
         }
     }
+
+    /// Convolves a block while linearly crossfading from `start_filter` to `end_filter`
+    /// over the block so filter updates do not create discontinuities at block edges.
+    pub fn convolve_accumulate_crossfade(
+        &mut self,
+        input: &[f32],
+        start_filter: &[f32; HRIR_TAPS],
+        end_filter: &[f32; HRIR_TAPS],
+        output: &mut [f32],
+    ) {
+        if start_filter == end_filter {
+            self.convolve_accumulate(input, end_filter, output);
+            return;
+        }
+        let len = input.len().min(output.len());
+        if len == 0 {
+            return;
+        }
+        for i in 0..len {
+            self.history[self.history_idx] = input[i];
+            let mut sum_start = 0.0f32;
+            let mut sum_end = 0.0f32;
+
+            let mut h_idx = self.history_idx;
+            for tap_idx in 0..HRIR_TAPS {
+                let sample = self.history[h_idx];
+                sum_start += sample * start_filter[tap_idx];
+                sum_end += sample * end_filter[tap_idx];
+                if h_idx == 0 {
+                    h_idx = HRIR_TAPS - 1;
+                } else {
+                    h_idx -= 1;
+                }
+            }
+
+            self.history_idx = (self.history_idx + 1) % HRIR_TAPS;
+            let t = (i + 1) as f32 / len as f32;
+            output[i] += sum_start * (1.0 - t) + sum_end * t;
+        }
+    }
 }
 
 /// Dataset de HRTF sintético/calibrado baseado no modelo acústico KEMAR/Woodworth
@@ -249,5 +289,40 @@ mod tests {
         assert!((output[1] - 1.0).abs() < 1e-4);
         assert!((output[2] - (-0.5)).abs() < 1e-4);
         assert!((output[3] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_convolver_crossfade_matches_per_sample_lerp() {
+        let mut conv = FirConvolver::new();
+        let mut start = [0.0; HRIR_TAPS];
+        let mut end = [0.0; HRIR_TAPS];
+        start[0] = 1.0;
+        start[1] = -0.25;
+        end[0] = 0.2;
+        end[1] = 0.75;
+
+        let input = [1.0, -0.5, 0.25, 0.8];
+        let mut out_crossfade = [0.0; 4];
+        conv.convolve_accumulate_crossfade(&input, &start, &end, &mut out_crossfade);
+
+        let mut conv_ref = FirConvolver::new();
+        let mut out_ref = [0.0; 4];
+        for i in 0..input.len() {
+            let t = (i + 1) as f32 / input.len() as f32;
+            let mut f = [0.0; HRIR_TAPS];
+            for tap in 0..HRIR_TAPS {
+                f[tap] = start[tap] * (1.0 - t) + end[tap] * t;
+            }
+            out_ref[i] = conv_ref.process_sample(input[i], &f);
+        }
+
+        for i in 0..input.len() {
+            assert!(
+                (out_crossfade[i] - out_ref[i]).abs() < 1e-6,
+                "sample {i}: crossfade={} vs ref={}",
+                out_crossfade[i],
+                out_ref[i]
+            );
+        }
     }
 }

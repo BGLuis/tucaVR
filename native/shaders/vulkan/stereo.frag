@@ -163,17 +163,7 @@ void main() {
         float diff = length(deltaYcbcr);
         float chromaAlpha = smoothstep(vChromaSimilarity, vChromaSimilarity + vChromaSmoothness, diff);
 
-        // Despill adaptativo para evitar bordas esverdeadas, azuladas ou avermelhadas
-        if (keyColor.g > keyColor.r && keyColor.g > keyColor.b) {
-            float spill = max(0.0, color.g - max(color.r, color.b));
-            color.g -= spill * (1.0 - chromaAlpha);
-        } else if (keyColor.b > keyColor.r && keyColor.b > keyColor.g) {
-            float spill = max(0.0, color.b - max(color.r, color.g));
-            color.b -= spill * (1.0 - chromaAlpha);
-        } else if (keyColor.r > keyColor.g && keyColor.r > keyColor.b) {
-            float spill = max(0.0, color.r - max(color.g, color.b));
-            color.r -= spill * (1.0 - chromaAlpha);
-        }
+        color = ApplyChromaDespill(color, keyColor);
         finalAlpha *= chromaAlpha;
     } else if (vChromaKeyEnabled == 2 && vStereoLayout == 1) {
         // Modo 2: DeoVR / HereSphere 6-Segment Packed Alpha

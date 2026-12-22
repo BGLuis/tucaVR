@@ -141,7 +141,7 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 - **Status:** [ ] PASSED | [ ] FAILED (Issue: #_____)
 - **Decided Flag Defaults:**
   - `PASSTHROUGH`: [ ] `true` | [x] `false`. The flag is the user's saved passthrough state (`VRActivity.kt` passes it to `nativeSetPassthroughEnabled` at startup), not a feature gate: `true` would open every new install in mixed reality. The feature works (see below) and stays one toggle away, shown only when `nativeIsPassthroughSupported()` confirms the extension.
-  - `CHROMA_KEY`:  [ ] `true` | [x] `false`. Same reason: `true` would key green out of every video, and the real-clip run below shows a thin fringe.
+  - `CHROMA_KEY`:  [ ] `true` | [x] `false`. Same reason: `true` would key green out of every video (the 2026-12-12 pre-#358 baseline also showed a thin fringe, resolved headless in the #358 follow-up below).
 
 #### Follow-up (2026-12-12, headless)
 
@@ -150,9 +150,14 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 - **Passthrough with 4K playback (n = 3, free clocks):** compositor 90–91 FPS (lowest 1 s sample 89), `App` 2.12–2.16 ms, no freeze, no stall, no fatal log.
 - **Anchoring drift (5 min, 4K soak clip, screen drawn in the eye buffer, one capture per minute):** the screen moved at most 0.7 px in either eye between captures (phase correlation, 1680×1760 eye buffers), about 0.04° at roughly 0.06° per pixel. **Not verified as anchoring:** the tracking log reported `Mode=...,3DoF` with "no 6dof tracking" during the whole run, because the room was dark. The number shows a stable orientation only; positional drift against the room needs light and a wearer.
 - **Chroma key on real footage:** the official DeoVR green-screen sample (VR180 SBS, 6144×3072 HEVC, 59.94 fps), mode 9, default similarity 0.35 and smoothness 0.10: 90 FPS, `App` 5.51 ms, no stall. The subject is keyed cleanly over the passthrough feed, but a thin dark-green outline follows the hair, arm and hand. In the 3 px band outside the subject, 1.9–3.8% of the pixels are green-tinted (green above both red and blue by more than 8 of 255) on 5 of 6 captures and 8.7% on the sixth, against 0.0–0.2% inside the subject. Whether a wearer sees it at the headset's angular resolution was not checked.
+- **Chroma key despill fix follow-up (2026-12-19, headless, #358):** applying unconditional `ApplyChromaDespill` (`native/shaders/vulkan/video_common.glsl`) in both `stereo.frag` and `video.frag`, measured on `deovr_greenscreen_vr180_sbs.mp4` (mode 9, green key `#00FF00`, similarity 0.35, smoothness 0.10, `direct_video_layer=false`, 6 compositor screenshots vs same-session baseline):
+  - Outer 3 px band green-tinted pixels (`G - max(R, B) > 8`): **0.002%–0.022%** across all 6 captures (same-session baseline: 3.014%–8.153%; meets ≤ 0.5%).
+  - Inside subject green-tinted pixels: **0.000%–0.006%** across all 6 captures (meets ≤ 0.2%).
+  - Total green-tinted pixels across the full 1440×1440 capture: 12,545–28,227 → **3–18**.
+  - Mean warm skin hue shift vs same-session baseline (n = 5 frames with skin): **15.96° → 15.44°** (Δ = **0.52°**; meets ≤ 3.0°).
 - **Chroma key on the synthetic clips:** green and blue backdrops keyed out over the passthrough feed, 90 FPS.
 - **Packed alpha:** still not verified. No real packed-alpha clip was found to download; the official DeoVR packer is a Windows executable and was not run.
-- **Status:** passthrough runs; chroma key FAILED "zero visible fringe" on the real clip; anchoring and packed alpha not verified.
+- **Status:** passthrough runs; chroma key PASSED fringe & skin-hue criteria headless after #358; anchoring and packed alpha not verified.
 
 ---
 
@@ -200,7 +205,10 @@ Validates spatial soundfield stability and binaural rendering over extended sess
 - **Long-term drift (35 min 20 s, one session):** the ILD at yaw 0 read −5.29 dB at 0, 10, 20, 30 and 34 min (pre-fix build), with no change at two decimals. A 10° turn moves it 0.5 to 0.8 dB, so the drift stayed under about 0.2°. The headset sat still in 3DoF tracking, so this covers the audio pipeline, not head-tracker drift.
 - **Underruns and sync:** `audio_underrun_count` stayed at 768, all of them in the first seconds, for the whole 35 min; A/V drift at most 1.6 ms; 90–120 FPS; thermal level 0. After the file ends the counter climbs by one per missing sample (`rust/audio/src/output.rs:42-47`), so readings past the end of the clip are not underruns.
 - **Rapid turns:** 60 jumps of 120° every 0.1 s, far harsher than a head because each jump is instantaneous. The energy above 4 kHz rose from −73 dB to at most −37 dB relative to the tone. The decoder smooths orientation once per block (`ambisonics.rs:93-95`), so a jump becomes a gain step at a block edge. Whether that is audible as a click or zipper was not checked by a listener.
-- **Status:** detection, direction (after the fix), drift and underruns PASSED headless; rapid-turn artifacts and comfort not verified by a wearer.
+- **Rapid-turn fix follow-up (2026-12-19, headless, #359, base `cf6024b` + #359 branch):** with per-sample quaternion slerp in `AmbisonicsDecoder::process_block` and per-sample HRIR crossfade in `SurroundVirtualizer::process_block`, the same 60 × 120° jump protocol on `ambix_sine45L_35min.mkv` in Void (compositor recording, 48 kHz AAC stereo, `smoothed_fps` 90.0, `audio_underrun_count` unchanged at 1152 -> 1152) measured > 4 kHz energy relative to 500 Hz:
+  - Stationary (0.50–3.50 s): **−72.72 dB**
+  - Jumps (3.75–11.20 s): **−72.35 dB** (+0.37 dB vs stationary; max −68.80 dB in 50 ms windows, −66.49 dB in 25 ms windows, −60.69 dB in 10 ms windows — all well below the −50 dB target).
+- **Status:** detection, direction (after the fix), drift, underruns and rapid-turn spectral proxy (#359) PASSED headless; rapid-turn artifact audibility and comfort not verified by a wearer.
 
 ---
 
@@ -225,7 +233,7 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
 
 ### Objective Pass Criteria
 1. **Dynamic Color Latency:**
-   - The halo color converges to the new scene color within the implemented smoothing time (`kAmbientColorSmoothSeconds` = 0.6 s, sampled every `kAmbientDecimationFrames` = 3rd frame, `vr_player_ambient.h`) following scene color changes, without noticeable flicker.
+   - The halo color reaches 90% of a new scene color within 0.6 s plus one sampling interval (`kAmbientColorBlendSeconds` = 0.26 s in `native/include/ambient_smoothing.h`, sampled every `kAmbientDecimationFrames` = 3rd frame in `vr_player_ambient.h`) following scene color changes, without noticeable flicker.
 2. **Draw Call & GPU Overhead:**
    - Draw call count increase is $\le 2$ draw calls per eye with halo enabled.
    - `smoothed_gpu_time_ms` delta between halo ON and halo OFF is $< 0.8\text{ ms}$.
@@ -240,7 +248,7 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
 - **Color tracking:** 12 captures show the halo following each scene color. The capture interval (about 1.75 s) is too coarse to measure the 0.6 s convergence. Flicker needs a wearer.
 - **Scope note:** the code also draws the halo in `cinema` and `living_room` (`vr_player_input_vulkan.h:785-790`), not only Void. Those were not measured.
 - **Status:** cost criteria PASSED in Void. The #233 follow-up below measured the rooms (over budget) and the colour latency; flicker is still not verified by a wearer.
-- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false`: the #233 follow-up found the room cost over the 0.8 ms criterion and the colour reaching 90% of a change in about 1.1 s
+- **Decided Flag Default (`AMBIENT_MODE`):** [ ] `true` | [x] `false`: #357 resolved colour latency (0.467 s to 90%) and #356 brought room cost below 0.8 ms (+0.220 ms cinema, +0.367 ms living_room); wearer flicker remains open on #233
 - **Fallback Glow Mode (`getScreenGlowIntensityMode`):** [ ] Strong (2) | [x] Off (0), unchanged while the flag is off
 
 #### Follow-up for #233 (2026-12-12, headless)
@@ -248,12 +256,22 @@ Validates the bias lighting halo in the Void environment (the halo gating in `vr
 *Build A of the 2026-12-12 session notes, `screen_glow_intensity` = 2. The compositor recording (`com.oculus.metacam` `START_INTERNAL_CAPTURE_TO_DISK`, 1920×1080 at 29.9 fps) does capture the immersive view, so convergence was timed frame by frame on it.*
 
 - **Colour convergence (Void, `ambient_steps.mp4`, 10 colour steps in one 20 s recording):** the halo reaches 63% of each step in 0.569 s (median) and 90% in 1.138 s (median, range 0.84–1.20 s). The colour is an exponential blend, `blend = elapsed / kAmbientColorSmoothSeconds` once per sampled frame (`RecordAmbientDownsample` in `native/src/vr_player_app_vulkan.cpp`), so 0.6 s is its time constant: the 63% point meets "0.6 s plus one sampling interval", the 90% point does not. Read as "converges", this is a gap of about 0.5 s.
-- **Flicker:** not verified by a wearer. On the recording the settled halo changes by at most 1.5/255 of luminance between frames, and each transition is monotonic.
+- **Colour-blend fix follow-up (2026-12-19, headless, #357):** separating `kAmbientColorBlendSeconds` = 0.26 s (`0.6 / ln 10`, `native/include/ambient_smoothing.h`) while keeping `kAmbientColorSmoothSeconds` = 0.6 s for intensity fades (`native/src/vr_player_input_vulkan.h:1050-1058`), measured on `ambient_steps.mp4` in Void (compositor recording, 549 passthrough VFR frames at ~30 fps, exact PTS timestamps, 9 complete 2 s colour steps captured in 18.27 s):
+  - 63% convergence: **0.233 s** median (range 0.200–0.233 s, baseline 0.569 s).
+  - 90% convergence: **0.467 s** median (range 0.367–0.533 s, baseline 1.138 s — meets the ≤ 0.633 s target).
+  - Settled halo stability (last 0.4 s of each step): max consecutive-frame luminance change **0.11/255** (median 0.04/255 — meets the ≤ 1.5/255 target).
+- **Flicker:** not verified by a wearer. On the recording the settled halo changes by at most 1.5/255 of luminance between frames (0.11/255 after #357), and each transition is monotonic.
 - **Cost in the rooms (pinned clocks, `ambient_steps.mp4`, n = 3 per state, rotated order):**
   - `cinema`: `smoothed_gpu_time_ms` 3.66 → 5.36 ms (+1.70; compositor `App` 4.03 → 5.10), draw calls 26 → 26–27, 90 FPS.
   - `living_room`: 3.53 → 5.86 ms (+2.33; `App` 3.92 → 5.58), draw calls 32 → 32–33, 90 FPS.
   - The on and off ranges do not overlap. Both deltas exceed the 0.8 ms criterion. Draw calls barely change, which points to per-pixel work: with the glow on, `ComputeRectangularScreenBounce` (`native/shaders/vulkan/environment.frag:65-158`) runs a diffuse and a specular screen bounce on every room fragment, and returns early only when the glow is off. That attribution was not profiled.
-- **Status:** colour latency recorded (gap above), room cost FAILED the 0.8 ms criterion, flicker not verified. The gaps still need a fix; #233 stays open.
+- **Screen-glow attribution & optimization follow-up (2026-12-19, headless, #356, base `cf6024b`):** `ambient_steps.mp4`, pinned clocks (`gpuLevel=4`, `cpuLevel=4`), n = 3 per state in rotated order (`0, 2, 2, 0, 0, 2`). Compare paired within-session deltas rather than raw `glow 0` totals, as absolute `glow 0` dropped between `09d5335` (2026-12-12) and `cf6024b` (2026-12-19) due to intervening changes and session conditions:
+  - **Attribution build** (`ComputeRectangularScreenBounce` returning `vec3(0.0)` unconditionally, `cinema`): glow 0 `1.690 ms` (`1.686 / 1.691 / 1.691`), glow 2 `1.680 ms` (`1.676 / 1.679 / 1.686`), delta **−0.010 ms** (`90.0 FPS`, 26 draw calls), confirming the bounce function accounts for ~100% of the baseline +1.70 ms cost.
+  - **Optimized shader** (single `screenAmbientTexture` fetch blended in UV space + exact `SrgbEotf`, `diffuseAtten * effGlow < 0.0004` early-out, lightweight Blinn-Phong specular with `F0` fading to zero at `roughness = 0.45`):
+    - `cinema`: glow 0 `1.749 ms` (`1.743 / 1.756 / 1.749`), glow 2 `1.970 ms` (`1.966 / 1.973 / 1.970`), delta **+0.220 ms** (baseline +1.70 ms; meets < 0.8 ms), 90.0 FPS, 26 draw calls.
+    - `living_room`: glow 0 `1.784 ms` (`1.794 / 1.780 / 1.777`), glow 2 `2.151 ms` (`2.154 / 2.154 / 2.144`), delta **+0.367 ms** (baseline +2.33 ms; meets < 0.8 ms), 90.0 FPS, 32 draw calls.
+  - **Visual check (`cinema`, red frame, glow 0 vs glow 2 compositor screenshots):** left acoustic wall in front of the screen plane (`yaw 45°`, `y=150:650, x=0:440`, 220,000 px) shifted RGB `[30.89, 27.38, 28.51] → [49.22, 27.13, 28.06]` (`R - max(G, B)`: `2.38 → 21.15`, **+18.78**, max pixel diff **122/255**).
+- **Status:** colour latency PASSED after #357 (90% in 0.467 s median, settled dL ≤ 0.11/255) and room cost PASSED after #356 (cinema +0.220 ms, living_room +0.367 ms, both 90.0 FPS); flicker not verified by a wearer. #233 stays open.
 
 ---
 
@@ -354,8 +372,18 @@ Validates stereoscopic spherical projections, HDR tonemapping, Meta Quest Super 
 - **MQSR / upscaling:** every mode holds 90 FPS (`PERF` renders at 0.8 scale and saves about 0.25 ms). No mode sharpens:
   - With the default direct video layer, a 4K still with text measures the same in modes 0–3 (Sobel mean 121.9–122.0, n = 3 each, with no mode pattern in the Laplacian variance), and even `PERF` at 0.8 scale looks identical. The flat video bypasses the eye buffer, which is what the upscaling setting acts on.
   - With the direct layer off (n = 2 each), upscaling softens the video: Laplacian variance 4328 in mode 0, 1800 in `QUAL` and 1088 in `PERF`; Sobel mean 131.8, 107.2 and 97.9. With upscaling on, the projection layer adds `QUALITY_SUPER_SAMPLING` and `AUTO_LAYER_FILTER` to `QUALITY_SHARPENING` (`native/include/layer_settings.h:24-30`), and the softer picture suggests the runtime picks supersampling. Whether that is the cause was not confirmed.
+- **MQSR projection-layer flag A/B follow-up (2026-12-19, headless, #354, base `cf6024b`):** `direct_video_layer=false`, Void, `real_still_4k.mp4`, pinned clocks, n = 2 compositor screenshots per mode, exact text crop (`y=690:780, x=560:900` on 1440×1440). Both `XR_FB_composition_layer_settings` and `XR_META_automatic_layer_filter` were enabled on the first three builds (all with `OFF=0x08`); the fourth probe omits `XrCompositionLayerSettingsFB` when `OFF` (`OFF=0`) before removing `XR_META_automatic_layer_filter`:
+
+  | Candidate flags | `OFF` text lap | `QUAL` text lap | `QUAL` sobel | `QUAL` GPU / FPS | `PERF` text lap | `PERF` GPU / FPS |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | `SHARPENING \| SUPER_SAMPLING \| AUTO` (`0x2A`, previous, `OFF=0x08`) | 6372.5 / 6441.8 (6407.2) | 3123.8 / 3149.7 (3136.8) | 145.83 | 1.24 ms / 90.0 | 2007.2 / 2033.8 (2020.5) | 0.95 ms / 90.0 |
+  | `SHARPENING \| AUTO` (`0x28`, `OFF=0x08`) | 6487.1 / 6417.5 (6452.3) | 3165.0 / 3174.4 (3169.7) | 145.87 | 1.25 ms / 90.0 | 1953.6 / 1938.5 (1946.0) | 0.94 ms / 90.0 |
+  | `SHARPENING` alone (`0x08`, `OFF=0x08`) | 6514.4 / 6533.0 (6523.7) | 6472.7 / 6357.6 (6415.2) | 168.14 | 1.25 ms / 90.0 | 4648.7 / 4783.8 (4716.2) | 0.95 ms / 90.0 |
+  | `OFF=0` vs `QUAL/PERF=0x08` (chosen, `AUTO` bit omitted; extension removed after probe) | 3291.2 / 3250.5 (3270.9) | 6854.1 / 6955.6 (6904.8) | 176.05 | 1.27 ms / 90.0 | 5044.5 / 5073.6 (5059.1) | 0.95 ms / 90.0 |
+
+  The softening tracks `AUTO_LAYER_FILTER_BIT_META`, not `QUALITY_SUPER_SAMPLING_BIT_FB`: removing supersampling alone still halved `QUAL` sharpness (3169.7), while keeping `QUALITY_SHARPENING` alone when upscaling is on (and omitting `XrCompositionLayerSettingsFB` when off) raises `QUAL` text-crop Laplacian variance from 3270.9 to **6904.8 (+111%)** (Sobel `154.06 → 176.05`, **+14.3%**) and `PERF` to **5059.1 (+55%**, Sobel `168.30`) at 0.80 render scale and 90.0 FPS. It also makes `stats.mqsrEnabled` (`supportsMqsr && upscalingEnabled`) match what is actually submitted, and removes the now-unused `XR_META_automatic_layer_filter` enablement. Note that SGSR1 is skipped on this downscaled 4K still (`TexelFootprint > 1.05` in `video_common.glsl`).
 - **Space environment:** with simulated head motion (yaw ±60°, pitch ±20°, free clocks, n = 3): compositor 90–91 FPS, lowest 1 s sample 90, `App` 3.34–3.37 ms, `smoothed_gpu_time_ms` 2.79–3.25. Idle and 4K playback at 4× MSAA: 90 FPS, n = 5 each (Block 7).
-- **Status:** projection geometry PASSED after the fix (cube layouts; EAC with small edge kinks), Space PASSED, HDR runs but top highlights stay compressed, MQSR FAILED the edge-gain criterion.
+- **Status:** projection geometry PASSED after the fix (cube layouts; EAC with small edge kinks), Space PASSED, HDR runs but top highlights stay compressed, MQSR projection-layer sharpening PASSED after #354 (`OFF=0` `3270.9 → QUAL=0x08` `6904.8` (+111%), `PERF=0x08` `5059.1` (+55%), both 90.0 FPS; direct video layer and real-footage eye check remain outside this run).
 
 ---
 
