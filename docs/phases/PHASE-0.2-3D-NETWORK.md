@@ -124,7 +124,7 @@ Update the orientation of 360° spheres based on real-time OpenXR head tracking.
 ### Tasks
 
 - [x] **T4.1** — Query head pose per frame via OpenXR:
-  > Implemented: `vr_player_app_vulkan.cpp` passes the head orientation quaternion to `set_head_pose_orientation` in `rust/bridge/src/lib.rs`.
+  > Implemented: `vr_player_app_vulkan.cpp` passes the head orientation quaternion to `set_head_pose_orientation` in `rust/bridge/src/playback_control.rs`.
 - [x] **T4.2** — Apply rotation to view camera inside 360° sphere:
   > Implemented in Vulkan rendering pipeline using OpenXR view matrices.
 - [x] **T4.3** — Implement recenter action:

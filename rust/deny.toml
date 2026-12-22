@@ -40,7 +40,17 @@ expression = "MIT"
 license-files = []
 
 [[licenses.clarify]]
+name = "bridge-host-tests"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
 name = "core"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+name = "core-stub"
 expression = "MIT"
 license-files = []
 

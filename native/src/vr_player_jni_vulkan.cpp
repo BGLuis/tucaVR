@@ -150,7 +150,7 @@ extern "C" {
                                      const char* password, const char* domain,
                                      const char* share, const char* path);
     // Poda de pastas vazias (rede) — ver comentario em
-    // rust/bridge/src/lib.rs::smb_scan_folder_has_media.
+    // rust/bridge/src/network.rs::smb_scan_folder_has_media.
     extern char* smb_scan_folder_has_media(const char* host, int32_t port, const char* username,
                                             const char* password, const char* domain,
                                             const char* share, const char* path,
@@ -213,7 +213,7 @@ extern "C" {
     // DASH
     extern char* dash_probe_representations(const char* url);
     // Network thumbnails: one remote open per video (session handle, 0 on failure), then metadata
-    // and decode from the same session -- see rust/bridge/src/lib.rs.
+    // and decode from the same session -- see rust/bridge/src/thumbnails.rs.
     extern uint64_t smb_thumbnail_open(const char* host, int32_t port, const char* username,
                                        const char* password, const char* domain, const char* share,
                                        const char* path, uint64_t cancel_token);
@@ -238,7 +238,7 @@ extern "C" {
     extern void free_rust_thumbnail_buffer(uint8_t* ptr, size_t len);
     // Preview de arrasto no seekbar (T-seek-ux) — mesmo contrato de
     // vr_player_app.cpp: trilha de thumbnails em vez de 1 so, ver
-    // core::thumbnail::generate_strip em rust/bridge/src/lib.rs.
+    // core::thumbnail::generate_strip em rust/bridge/src/thumbnails.rs.
     extern uint8_t* smb_generate_thumbnail_strip(const char* host, int32_t port, const char* username,
                                                   const char* password, const char* domain, const char* share,
                                                   const char* path, float interval_secs,
@@ -253,7 +253,7 @@ extern "C" {
                                                    size_t* out_count, size_t* out_len);
     extern void free_rust_thumbnail_strip(uint8_t* ptr, size_t len);
     // Interrompe uma geracao de tira em andamento — ver comentario em
-    // rust/bridge/src/lib.rs::cancel_thumbnail_strip_generation.
+    // rust/bridge/src/thumbnails.rs::cancel_thumbnail_strip_generation.
     extern void cancel_thumbnail_strip_generation();
     // T13.1/T13.2: metadados de midia + selecao de trilha de audio — mesmo
     // contrato de vr_player_app.cpp (ver rust/media_logic/src/metadata_wire.rs).
@@ -1205,7 +1205,7 @@ Java_com_tucavr_VRActivity_nativeSmbListDirectory(JNIEnv* env, jobject,
 }
 
 // Poda de pastas vazias (rede) — ver comentario em
-// rust/bridge/src/lib.rs::smb_scan_folder_has_media. Chamada BLOQUEANTE
+// rust/bridge/src/network.rs::smb_scan_folder_has_media. Chamada BLOQUEANTE
 // (pode levar ate o deadline de seguranca inteiro), Kotlin SEMPRE de
 // Dispatchers.IO.
 extern "C" JNIEXPORT jstring JNICALL

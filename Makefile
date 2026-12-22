@@ -31,7 +31,7 @@ deploy: build install launch
 # leaves out, hence --skip-gradle.
 test:
 	@echo "=== [1/4] Running the Rust unit tests (host) ==="
-	cd rust && cargo test -p protocols -p media-logic
+	cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 	@echo "=== [2/4] Running the native C++ unit tests (host) ==="
 	./scripts/test-native-host.sh
 	@echo "=== [3/4] Running the Kotlin JVM unit tests ==="

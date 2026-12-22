@@ -81,6 +81,7 @@ The Rust codebase is organized into modular crates to isolate Android NDK depend
 | `media-logic` | Pure logic extracted from `core`: A/V synchronization (`SyncManager`), audio resampling math, volume/speed clamps, seek generation tracking. | **Host Testable:** Zero Android/hardware dependencies. Executes directly under `cargo test` on development host and CI. |
 | `protocols` | Pure-Rust streaming clients and format parsers (SMB 2/3, HTTP(S), FTP, SFTP, NFS, WebDAV, DLNA/UPnP, HLS, DASH, chunking, discovery, download, folder_scan, prefetch; zero native C TLS/SSH dependencies). | **Host Testable:** Executes under `cargo test` and automated Docker integration tests. |
 | `bridge` | C-ABI `extern "C"` (`cdylib` / `staticlib`) consumed by C++ (`vr_player_jni_vulkan.cpp` by default, `vr_player_app.cpp` in the GLES fallback). | **NDK Only:** Links into the native shared library for Android. |
+| `bridge-host-tests` (with `core-stub`) | Tests of the `bridge` C ABI, which compile the real bridge sources over a fake `core`. | **Host Testable:** Executes under `cargo test`. |
 
 ### Synchronization of the `ScreenMode` Enum
 Stereoscopic/projection mode representation (2D, Side-by-Side, Over-Under, 180°, 360°, Cubemap, EAC, etc.) is a numeric enum that **must remain strictly synchronized across 4 locations**:
@@ -161,14 +162,14 @@ Vulkan is the default backend. To build with the legacy OpenGL ES backend:
 ## 5. Testing Strategy
 
 ### 1. Fast Host Unit Tests (No Headset Required)
-Because `rust/core`, `rust/audio`, and `rust/bridge` require the NDK, only `protocols` and `media-logic` run with standard `cargo test`. Pure Kotlin logic runs on the JVM via Gradle:
+Because `rust/core`, `rust/audio`, and `rust/bridge` require the NDK, only `protocols` and `media-logic` run with standard `cargo test`; `bridge-host-tests` runs the bridge sources over a fake `core`. Pure Kotlin logic runs on the JVM via Gradle:
 
 ```bash
-# Rust unit tests (host-testable crates only)
-cd rust && cargo test -p protocols -p media-logic
+# Rust unit tests (host-testable crates, plus the bridge's C ABI over a fake `core`)
+cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 
 # Rust linter (enforced in CI with -D warnings)
-cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
+cd rust && cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 
 # Run a specific Rust test
 cd rust && cargo test -p media-logic sync::tests::test_name
@@ -231,7 +232,7 @@ Features requiring true OpenXR swapchains, 6DoF controller tracking, haptics, an
 
 The GitHub Actions workflow (`.github/workflows/main.yml`) runs parallel quality jobs on PRs and pushes. On pull requests a `changes` job path-filters them; pushes and manual runs run everything:
 1. `security-and-workflows`: `actionlint` (workflow syntax), `cargo-deny` (`check licenses bans sources`), `gitleaks` (secret scan, non-blocking).
-2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic`.
+2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
 3. `cpp-checks`: `clang-format --dry-run -Werror`, `./scripts/check-shaders.sh`, `ENABLE_ASAN=1 ./scripts/test-native-host.sh`.
 4. `android-checks`: `./gradlew ktlintCheck`, `./gradlew :app:lintDebug`, `./gradlew testDebugUnitTest` (includes `UiSourceGuardsTest`, `ThemeContrastTest` and `I18nParityTest`).
 5. `markdown-checks`: `markdownlint-cli2`.

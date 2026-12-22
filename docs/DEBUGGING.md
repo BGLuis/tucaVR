@@ -70,7 +70,7 @@ The `mode` index must match `enum class ScreenMode` in
 `screen_mode.h`, `ScreenFormatCatalog.kt` and
 `Format3D::to_screen_mode_index` in `rust/media-logic/src/format3d.rs`) change
 together. `CYCLE_SCREEN_MODE` advances to `(current + 1) % SCREEN_MODE_COUNT`
-(`cycle_3d_mode` in `rust/bridge/src/lib.rs`).
+(`cycle_3d_mode` in `rust/bridge/src/settings.rs`).
 
 | mode | Name | | mode | Name |
 |---|---|---|---|---|

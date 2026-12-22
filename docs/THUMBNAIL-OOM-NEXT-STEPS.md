@@ -163,7 +163,7 @@ that: it opens the demuxer (probe ≤ 1 MB, `demuxer.rs`), **decodes no frame**,
 and returns `TrackInfo.width/height`
 (`media-logic/src/metadata_wire.rs`). It is already exposed per protocol:
 `smb_read_metadata`, `ftp_read_metadata`, `sftp_read_metadata`
-(`bridge/src/lib.rs`).
+(`bridge/src/thumbnails.rs`).
 
 ### Design
 

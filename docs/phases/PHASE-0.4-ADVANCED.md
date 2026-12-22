@@ -71,7 +71,7 @@ DASH (Dynamic Adaptive Streaming over HTTP, ISO/IEC 23009-1) provides standardiz
   - Demuxer detects `.mpd` and `dash://` schemes (`rust/core/src/demuxer.rs:197`)
 - [x] **T2.5** — Seek support in DASH:
   - Timestamp to segment calculation and byte-offset seeking
-- [x] **T2.6** — UI integration and format probing (`rust/bridge/src/lib.rs:2087`, `FieldValidators.kt`)
+- [x] **T2.6** — UI integration and format probing (`dash_probe_representations` in `rust/bridge/src/network.rs`, `FieldValidators.kt`)
 
 ---
 
@@ -121,7 +121,7 @@ Fixed Foveated Rendering (FFR) reduces fragment resolution towards visual periph
 
 - [x] **T5.1** — Enable Fixed Foveated Rendering via Meta OpenXR SDK:
   - Configured with `XR_FB_foveation` on Vulkan swapchains (`vr_player_app_vulkan.cpp`)
-- [x] **T5.2** — Configure dynamic foveation levels (Off, Low, Medium, High, Auto — modes 0-4 in `rust/bridge/src/lib.rs`)
+- [x] **T5.2** — Configure dynamic foveation levels (Off, Low, Medium, High, Auto — modes 0-4 in `rust/bridge/src/settings.rs`)
 - [x] **T5.3** — Integrate foveation levels with Adaptive Quality Manager
 - [x] **T5.4** — ~~Foveated video decode~~ *(Pruned: the NDK has no motion-constrained tile support. The decision is recorded only here; there is no numbered ADR for it.)*
 - [x] **T5.5** — Settings menu granular foveation selector (`SettingsScreen.kt`, `FeatureFlags.kt`)

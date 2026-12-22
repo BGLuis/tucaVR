@@ -208,8 +208,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 make test
 
 # Or run individual checks:
-cd rust && cargo test -p protocols -p media-logic
-cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
+cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
+cd rust && cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 ./scripts/test-native-host.sh
 ./scripts/test-brand-transition.sh --skip-gradle
 ./gradlew testDebugUnitTest ktlintCheck :app:lintDebug

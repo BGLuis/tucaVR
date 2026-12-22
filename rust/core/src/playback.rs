@@ -2065,7 +2065,7 @@ impl PlaybackController {
         let was_playing = self.is_playing();
         // Erro descartado de proposito: cycle_audio_track() nao tem
         // caminho de reporte pro usuario (diferente de seek_video_playback,
-        // ver bridge/lib.rs) — trocar de trilha e uma acao secundaria, uma
+        // ver bridge/src/playback_control.rs) — trocar de trilha e uma acao secundaria, uma
         // falha aqui nao deveria virar um erro de playback "principal".
         let _ = self.reload_same_file(&path, current_position);
         if !was_playing {

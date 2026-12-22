@@ -261,6 +261,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge-host-tests"
+version = "0.1.0"
+dependencies = [
+ "core-stub",
+ "log",
+ "media-logic",
+ "once_cell",
+ "protocols",
+]
+
+[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -482,6 +493,13 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+
+[[package]]
+name = "core-stub"
+version = "0.1.0"
+dependencies = [
+ "media-logic",
+]
 
 [[package]]
 name = "core_detect"

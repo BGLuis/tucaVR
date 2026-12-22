@@ -1,0 +1,24 @@
+[package]
+name = "bridge-host-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Compiles the real bridge sources for the host, with `core` replaced by a recording fake:
+# the real one needs the NDK (MediaCodec, Oboe, FFmpeg).
+[lib]
+name = "bridge_host"
+path = "../bridge/src/lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "abi"
+path = "tests/abi/main.rs"
+
+[dependencies]
+core = { package = "core-stub", path = "core-stub" }
+protocols = { path = "../protocols" }
+media-logic = { path = "../media-logic" }
+once_cell = "1.19"
+log = "0.4"

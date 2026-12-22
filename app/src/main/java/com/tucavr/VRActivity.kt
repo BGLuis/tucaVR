@@ -1987,7 +1987,7 @@ class VRActivity : NativeActivity() {
 
     // T6.4: playback SMB tem entry point JNI dedicado porque as credenciais
     // vao como parametros separados, nunca uma URI unica com senha embutida
-    // cruzando a fronteira JNI (ver nota em rust/bridge/src/lib.rs).
+    // cruzando a fronteira JNI (ver nota em rust/bridge/src/network.rs).
     fun playSmb(
         server: com.tucavr.network.SmbServer,
         path: String,
@@ -2805,7 +2805,7 @@ class VRActivity : NativeActivity() {
 
     // T6.1/T6.4: listagem SMB (bloqueante — SEMPRE chamar de uma coroutine em
     // Dispatchers.IO, nunca da UI thread). Retorno: linhas separadas por \n,
-    // ou "ERROR:<mensagem>" (ver rust/bridge/src/lib.rs).
+    // ou "ERROR:<mensagem>" (ver rust/bridge/src/network.rs).
     external fun nativeSmbListShares(
         host: String,
         port: Int,
@@ -3314,7 +3314,7 @@ class VRActivity : NativeActivity() {
     ): String
 
     // T13.2: seleciona a trilha de audio pro PROXIMO load — so tem efeito
-    // combinada com um play logo em seguida (ver nota em rust/bridge/src/lib.rs
+    // combinada com um play logo em seguida (ver nota em rust/bridge/src/playback_control.rs
     // sobre select_audio_track). Chamada barata (so grava um campo), segura
     // direto da UI thread.
     external fun nativeSetAudioTrack(ordinal: Int)
