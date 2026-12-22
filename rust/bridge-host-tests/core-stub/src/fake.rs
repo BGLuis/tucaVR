@@ -4,7 +4,18 @@ use std::sync::{Condvar, Mutex};
 
 static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LOGS: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
-static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+static GATE: (Mutex<Gate>, Condvar) = (
+    Mutex::new(Gate {
+        closed: false,
+        passes: 0,
+    }),
+    Condvar::new(),
+);
+
+struct Gate {
+    closed: bool,
+    passes: u32,
+}
 
 pub(crate) fn record(call: String) {
     CALLS.lock().unwrap().push(call);
@@ -30,15 +41,28 @@ pub fn clear() {
 /// While closed, loading a path that contains `gate` blocks inside `load_at`, so the bridge's
 /// controller lock stays taken as it does during a slow network open.
 pub fn close_gate() {
-    *GATE.0.lock().unwrap() = true;
+    *GATE.0.lock().unwrap() = Gate {
+        closed: true,
+        passes: 0,
+    };
+}
+
+/// Lets a single load through the closed gate.
+pub fn pass_gate() {
+    GATE.0.lock().unwrap().passes += 1;
+    GATE.1.notify_all();
 }
 
 pub fn open_gate() {
-    *GATE.0.lock().unwrap() = false;
+    GATE.0.lock().unwrap().closed = false;
     GATE.1.notify_all();
 }
 
 pub(crate) fn wait_gate() {
-    let closed = GATE.0.lock().unwrap();
-    drop(GATE.1.wait_while(closed, |closed| *closed).unwrap());
+    let gate = GATE.0.lock().unwrap();
+    let mut gate = GATE
+        .1
+        .wait_while(gate, |gate| gate.closed && gate.passes == 0)
+        .unwrap();
+    gate.passes = gate.passes.saturating_sub(1);
 }

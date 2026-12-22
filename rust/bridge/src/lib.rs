@@ -165,13 +165,19 @@ static ERROR_RING: Lazy<media_logic::error_ring::ErrorRingBuffer> = Lazy::new(||
 static DOWNLOAD_MANAGER: Lazy<Arc<protocols::download::DownloadManager>> =
     Lazy::new(|| Arc::new(protocols::download::DownloadManager::new(2)));
 
-// Contador (nao bool) porque duas chamadas de carregamento podem se
-// sobrepor (ex.: usuario solta o seek e arrasta de novo antes da primeira
-// terminar) — com um bool simples, a primeira terminando derrubaria a flag
-// enquanto a segunda ainda esta em andamento. So incrementado/decrementado
-// por `spawn_loading`, nunca lido dentro do lock de CONTROLLER (para nao
-// arriscar contencao/deadlock com ele).
-static LOADING_COUNT: AtomicU32 = AtomicU32::new(0);
+// Loads and seeks in progress. A count, not a bool, because two of them can overlap (e.g. the
+// user releases the seekbar and drags it again before the first seek ends) and the first one to
+// end must not clear the indicator of the other. The high 32 bits number the session, changed by
+// reset_process_state: a load that outlives its session no longer counts, so it must not
+// decrement the count of the next one. Never read under the CONTROLLER lock.
+static LOADING_COUNT: AtomicU64 = AtomicU64::new(0);
+const LOADING_SESSION_SHIFT: u32 = 32;
+
+fn reset_loading_count() {
+    let _ = LOADING_COUNT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        Some((count >> LOADING_SESSION_SHIFT).wrapping_add(1) << LOADING_SESSION_SHIFT)
+    });
+}
 
 /// Roda `f` numa thread separada com o contador de loading incrementado
 /// durante a execucao — usado em todo ponto que faz stop()+load()/seek()
@@ -180,10 +186,12 @@ static LOADING_COUNT: AtomicU32 = AtomicU32::new(0);
 /// (polling, mesmo padrao de get_video_progress) para mostrar um indicador
 /// de carregamento em vez de a tela simplesmente parar de responder.
 fn spawn_loading<F: FnOnce() + Send + 'static>(f: F) {
-    LOADING_COUNT.fetch_add(1, Ordering::Relaxed);
+    let session = LOADING_COUNT.fetch_add(1, Ordering::Relaxed) >> LOADING_SESSION_SHIFT;
     std::thread::spawn(move || {
         f();
-        LOADING_COUNT.fetch_sub(1, Ordering::Relaxed);
+        let _ = LOADING_COUNT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            (count >> LOADING_SESSION_SHIFT == session).then(|| count - 1)
+        });
     });
 }
 
@@ -193,7 +201,7 @@ fn spawn_loading<F: FnOnce() + Send + 'static>(f: F) {
 /// inclusive enquanto load()/seek() o segura, sem risco de bloquear.
 #[no_mangle]
 pub extern "C" fn get_playback_is_loading() -> u32 {
-    (LOADING_COUNT.load(Ordering::Relaxed) > 0) as u32
+    (LOADING_COUNT.load(Ordering::Relaxed) as u32 > 0) as u32
 }
 
 /// UI (feedback de play/pause): estado real da sessao, nao um espelho

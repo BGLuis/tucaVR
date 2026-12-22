@@ -451,12 +451,51 @@ fn a_process_reset_clears_what_a_new_session_would_inherit() {
 }
 
 #[test]
-fn a_process_reset_during_a_load_stops_the_player_afterwards() {
+fn a_process_reset_during_a_load_stops_the_primary_and_clears_the_loading_indicator() {
+    let _bridge = bridge();
+    play_blocked();
+    unsafe {
+        assert_eq!(get_playback_is_loading(), 1);
+        fake::clear();
+        reset_process_state();
+        assert_eq!(get_playback_is_loading(), 0);
+        assert!(!fake::calls().contains(&"primary.stop()".to_string()));
+        fake::open_gate();
+        wait_for_call("primary.stop()");
+        // Gives the old load the time to finish.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(get_playback_is_loading(), 0);
+        assert!(get_current_video_frame().is_null());
+    }
+}
+
+#[test]
+fn a_load_from_before_a_process_reset_does_not_touch_the_next_session() {
+    let _bridge = bridge();
+    play_blocked();
+    unsafe {
+        reset_process_state();
+        start_video_playback(c("/gate-next.mkv").as_ptr(), 0.0);
+        fake::pass_gate();
+        wait_for_call("primary.load_at(/gate-next.mkv,0)");
+        // Gives the old load and the stop of the reset the time to finish.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(get_playback_is_loading(), 1, "the next load still runs");
+        fake::open_gate();
+        wait_idle();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!get_current_video_frame().is_null());
+    }
+    let calls = fake::calls();
+    let stops = calls.iter().filter(|c| *c == "primary.stop()").count();
+    assert_eq!(stops, 2, "one per load; calls: {calls:?}");
+}
+
+#[test]
+fn a_process_reset_during_a_load_stops_the_second_player_afterwards() {
     let _bridge = bridge();
     fake::close_gate();
     unsafe {
-        // On the second player, whose loads do not count as loading: the reset zeroes the loading
-        // counter, which a primary load still running would then decrement below zero.
         assert_eq!(playback_handle_allocate(), 1);
         start_video_playback_handle(1, c("/gate.mkv").as_ptr(), 0.0);
         wait_for_call("secondary.load_at(/gate.mkv,0)");
