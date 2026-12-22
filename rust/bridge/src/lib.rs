@@ -174,7 +174,7 @@ static LOADING_COUNT: AtomicU64 = AtomicU64::new(0);
 const LOADING_SESSION_SHIFT: u32 = 32;
 
 fn reset_loading_count() {
-    let _ = LOADING_COUNT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+    let _ = LOADING_COUNT.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
         Some((count >> LOADING_SESSION_SHIFT).wrapping_add(1) << LOADING_SESSION_SHIFT)
     });
 }
@@ -189,7 +189,7 @@ fn spawn_loading<F: FnOnce() + Send + 'static>(f: F) {
     let session = LOADING_COUNT.fetch_add(1, Ordering::Relaxed) >> LOADING_SESSION_SHIFT;
     std::thread::spawn(move || {
         f();
-        let _ = LOADING_COUNT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        let _ = LOADING_COUNT.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             (count >> LOADING_SESSION_SHIFT == session).then(|| count - 1)
         });
     });
@@ -245,7 +245,7 @@ const FEEDBACK_SEEK_FORWARD: u32 = 3;
 const FEEDBACK_SEEK_BACKWARD: u32 = 4;
 
 fn emit_playback_feedback(kind: u32) {
-    let _ = FEEDBACK_EVENT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |prev| {
+    let _ = FEEDBACK_EVENT.try_update(Ordering::Relaxed, Ordering::Relaxed, |prev| {
         Some((((prev >> 32) + 1) << 32) | u64::from(kind))
     });
 }

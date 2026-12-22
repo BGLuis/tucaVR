@@ -319,8 +319,7 @@ pub extern "C" fn get_active_ass_info(
                 if !out_spans.is_null() && max_spans > 0 {
                     let count = event.spans.len().min(max_spans);
                     let mut current_offset: u32 = 0;
-                    for i in 0..count {
-                        let span = &event.spans[i];
+                    for (i, span) in event.spans.iter().enumerate().take(count) {
                         let span_len = span.text.len() as u32;
                         let ffi_span = AssSpanFfi {
                             char_offset: current_offset,
