@@ -331,7 +331,7 @@ Those three threads exist once per player handle. The bridge keeps a fixed table
 
 ### 6.1 The Golden `try_lock()` Rule in the Render Loop
 
-In the C-ABI bridge (`rust/bridge/src/lib.rs`):
+In the C-ABI bridge (`rust/bridge/src/playback_control.rs`):
 
 ```rust
 #[no_mangle]

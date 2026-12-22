@@ -95,7 +95,7 @@ Decode spherical audio soundfields (Ambisonics B-format) and binauralize them dy
 - [x] **T3.1** — Detect Ambisonics audio streams in demuxer (FOA channel tags, ACN/SN3D, FuMa)
 - [x] **T3.2** — Implement Ambisonics → binaural decoder in Rust (`rust/media-logic/src/spatial_audio/ambisonics.rs`)
 - [x] **T3.3** — Integrate HRTF datasets and convolution (`rust/media-logic/src/spatial_audio/hrtf.rs`)
-- [x] **T3.4** — Synchronize soundfield rotation with real-time head tracking (`rust/bridge/src/lib.rs:2319`)
+- [x] **T3.4** — Synchronize soundfield rotation with real-time head tracking (`set_head_pose_orientation` in `rust/bridge/src/playback_control.rs`)
 - [x] **T3.5** — Clean fallback to stereo when Ambisonics streams are absent
 
 ---
