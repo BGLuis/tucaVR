@@ -414,14 +414,15 @@ fn error_to_c_char(detail: impl std::fmt::Display) -> *mut std::os::raw::c_char 
 /// `ftp_read_metadata`/`sftp_read_metadata`. Toda `*mut c_char` que este
 /// bridge retorna (exceto via parametros `out`) precisa passar por aqui —
 /// sem isso, vaza memoria do lado Rust a cada chamada.
+///
+/// # Safety
+/// `ptr` must be null or a string this bridge returned, not freed yet.
 #[no_mangle]
-pub extern "C" fn free_rust_string(ptr: *mut std::os::raw::c_char) {
+pub unsafe extern "C" fn free_rust_string(ptr: *mut std::os::raw::c_char) {
     if ptr.is_null() {
         return;
     }
-    unsafe {
-        drop(std::ffi::CString::from_raw(ptr));
-    }
+    drop(std::ffi::CString::from_raw(ptr));
 }
 
 fn set_last_playback_error(msg: String) {

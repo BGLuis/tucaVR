@@ -189,7 +189,7 @@ jobs:
         run: cd rust && cargo fmt --check
 
       - name: Lint Rust (clippy --all-targets --all-features)
-        run: cd rust && cargo clippy --locked -p protocols -p media-logic --all-targets --all-features -- -D warnings
+        run: cd rust && cargo clippy --locked -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 
       - name: Run Rust unit tests & coverage (host-testable crates)
         run: |

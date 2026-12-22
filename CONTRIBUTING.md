@@ -91,7 +91,7 @@ Kotlin (app/) <-JNI-> C++ (native/) <-C ABI-> Rust (rust/bridge -> core/protocol
 
 ## Coding style
 
-- **Rust** — `cargo fmt`, and `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings` must pass. CI enforces the clippy gate.
+- **Rust** — `cargo fmt`, and `cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings` must pass. CI enforces the clippy gate.
 - **Kotlin** — `./gradlew ktlintCheck` must pass; CI blocks on it. Pre-existing violations are frozen in `app/config/ktlint/baseline.xml`.
 - **C++** — C++20, matching the surrounding file. In the frozen GLES fallback, respect the OVRFW shader conventions (the framework injects `FragmentHeader`/`VertexHeader`); in the default Vulkan backend, shaders are written in standard GLSL and compiled to SPIR-V via `glslc`.
 - **Language is English.** Documentation (`docs/`), issues, PRs, commit messages and scripts are written in English, and so are new and edited source code comments (older Kotlin/C++/Rust files still contain Portuguese comments and log strings while the migration to English continues). The only exceptions are `README.pt-BR.md` (a translation of `README.md`, which is canonical) and the user-facing strings externalized in `app/src/main/res/values-*/` for the multilingual UI.
@@ -117,7 +117,7 @@ Changing one without the others will not cause a compile error — the host test
 ```sh
 # Rust — host-testable crates, plus the bridge's C ABI over a fake `core`
 cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
-cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
+cd rust && cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 
 # A single Rust test
 cd rust && cargo test -p media-logic sync::tests::some_test_name

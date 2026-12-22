@@ -79,7 +79,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 
 # Rust lint (same scope as CI; workspace-wide clippy fails on the host for the NDK crates)
-cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
+cd rust && cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 
 # Single Rust test
 cd rust && cargo test -p media-logic sync::tests::some_test_name
@@ -129,7 +129,7 @@ Android Lint's `HardcodedText` only checks XML, so `UiSourceGuardsTest` (in `tes
 
 The CI workflow (`tucaVR CI`) runs these parallel jobs. On pull requests a `changes` job path-filters them (Rust, C++, Android, APK, docs, brand); pushes and manual runs run everything:
 1. `security-and-workflows`: `actionlint` (workflow lint), `cargo-deny` (`check licenses bans sources`), `gitleaks` (secret scan, non-blocking: `continue-on-error`).
-2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
+2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
 3. `cpp-checks`: `clang-format --dry-run -Werror`, `./scripts/check-shaders.sh`, `ENABLE_ASAN=1 ./scripts/test-native-host.sh`.
 4. `android-checks`: `./gradlew ktlintCheck`, `./gradlew :app:lintDebug`, `./gradlew testDebugUnitTest`.
 5. `markdown-checks`: `markdownlint-cli2` (config in `.markdownlint-cli2.jsonc`).

@@ -214,8 +214,8 @@ See `docs/HARDWARE-VALIDATION-CHECKLIST.md` for the headset validation campaign.
 # Rust — host-testable crates (protocols + media-logic) and the bridge's C ABI (section 3.5)
 cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 
-# Rust — lint scoped to the host-testable crates
-cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
+# Rust — lint scoped to the crates that compile on the host
+cd rust && cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 
 # C++ — native host unit tests (needs g++ and libopenxr-dev)
 ./scripts/test-native-host.sh
@@ -244,7 +244,7 @@ validation. On pull requests a `changes` job path-filters them, so a job is
 skipped when the diff cannot affect it; pushes and manual runs run everything.
 
 1. `security-and-workflows`: `actionlint` (workflow syntax validation), `cargo-deny` (`check licenses bans sources` for Rust dependencies), `gitleaks` (secret scan, non-blocking).
-2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
+2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
 3. `cpp-checks`: `clang-format --dry-run -Werror`, `./scripts/check-shaders.sh` (GLSL validation and SPIR-V compilation), `ENABLE_ASAN=1 ./scripts/test-native-host.sh` (compiles and runs the 8 host C++ binaries with AddressSanitizer).
 4. `android-checks`: `./gradlew ktlintCheck` (formatter with an XML baseline), `./gradlew :app:lintDebug` (Android static analysis), `./gradlew testDebugUnitTest` (Kotlin JVM unit tests, including `I18nParityTest`, `UiSourceGuardsTest` and `ThemeContrastTest`), run with `RUST_BUILD_MODE=skip`.
 5. `markdown-checks`: `markdownlint-cli2` over every `*.md`.

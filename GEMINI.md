@@ -169,7 +169,7 @@ Because `rust/core`, `rust/audio`, and `rust/bridge` require the NDK, only `prot
 cd rust && cargo test -p protocols -p media-logic -p bridge-host-tests
 
 # Rust linter (enforced in CI with -D warnings)
-cd rust && cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings
+cd rust && cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings
 
 # Run a specific Rust test
 cd rust && cargo test -p media-logic sync::tests::test_name
@@ -232,7 +232,7 @@ Features requiring true OpenXR swapchains, 6DoF controller tracking, haptics, an
 
 The GitHub Actions workflow (`.github/workflows/main.yml`) runs parallel quality jobs on PRs and pushes. On pull requests a `changes` job path-filters them; pushes and manual runs run everything:
 1. `security-and-workflows`: `actionlint` (workflow syntax), `cargo-deny` (`check licenses bans sources`), `gitleaks` (secret scan, non-blocking).
-2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
+2. `rust-checks`: `cargo fmt --check`, `cargo clippy -p protocols -p media-logic -p bridge-host-tests --all-targets --all-features -- -D warnings`, `cargo test -p protocols -p media-logic -p bridge-host-tests`.
 3. `cpp-checks`: `clang-format --dry-run -Werror`, `./scripts/check-shaders.sh`, `ENABLE_ASAN=1 ./scripts/test-native-host.sh`.
 4. `android-checks`: `./gradlew ktlintCheck`, `./gradlew :app:lintDebug`, `./gradlew testDebugUnitTest` (includes `UiSourceGuardsTest`, `ThemeContrastTest` and `I18nParityTest`).
 5. `markdown-checks`: `markdownlint-cli2`.
