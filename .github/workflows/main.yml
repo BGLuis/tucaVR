@@ -67,6 +67,9 @@ jobs:
               # bridge-host-tests checks the C++ declarations of the bridge in these files.
               - 'native/src/vr_player_app_vulkan.cpp'
               - 'native/src/vr_player_jni_vulkan.cpp'
+              # format3d.rs checks that these agree with the Rust screen mode encoding.
+              - 'native/include/screen_mode.h'
+              - 'app/src/main/java/com/tucavr/screens/ScreenFormatCatalog.kt'
             cpp:
               - '.github/workflows/main.yml'
               - 'native/**'
