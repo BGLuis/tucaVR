@@ -133,7 +133,15 @@ class UiSourceGuardsTest {
 
     @Test
     fun `foveated rendering does not call nativeSetFoveationEnabled to prevent mode override`() {
-        listOf("VRActivity.kt", "screens/SettingsScreen.kt").forEach { fileName ->
+        listOf(
+            "VRActivity.kt",
+            "DebugCommandReceiver.kt",
+            "ModalCoordinator.kt",
+            "BrowserSessionCoordinator.kt",
+            "SecondScreenCoordinator.kt",
+            "PlaybackLauncher.kt",
+            "screens/SettingsScreen.kt",
+        ).forEach { fileName ->
             val target = File(TestPaths.mainSources, "com/tucavr/$fileName")
             assertTrue("File must exist: ${target.path}", target.exists())
             val content = target.readText()

@@ -961,12 +961,12 @@
     <issue
         id="Recycle"
         message="This `ParcelFileDescriptor` should be freed up after use with `#close()`"
-        errorLine1="            val pfd = contentResolver.openFileDescriptor(uri, &quot;r&quot;)"
-        errorLine2="                                      ~~~~~~~~~~~~~~~~~~">
+        errorLine1="            val pfd = activity.contentResolver.openFileDescriptor(uri, &quot;r&quot;)"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~">
         <location
-            file="src/main/java/com/tucavr/VRActivity.kt"
-            line="1262"
-            column="39"/>
+            file="src/main/java/com/tucavr/PlaybackLauncher.kt"
+            line="360"
+            column="48"/>
     </issue>
 
     <issue

@@ -52,7 +52,12 @@ class SecondScreenCoordinator(private val activity: VRActivity) {
      * screen. Playlist advances and in-app browser media always belong to the main screen.
      */
     fun consumeSecondScreenPick(source: PlaybackSource): Boolean {
-        if (!secondScreenPickPending || activity.queueDrivenStart || activity.browserSession.browserDrivenStart) return false
+        if (!secondScreenPickPending ||
+            activity.playbackLauncher.queueDrivenStart ||
+            activity.browserSession.browserDrivenStart
+        ) {
+            return false
+        }
         secondScreenPickPending = false
         val path =
             when (source) {

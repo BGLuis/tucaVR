@@ -78,7 +78,7 @@ flowchart TB
 
 | Layer | Language | Main Modules | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **Shell & UI** | Kotlin | `VRActivity.kt`, `VRPresentation.kt`, `VRControlsPresentation.kt`, `controls/`, `screens/`, `browser/`, `history/` | Android OS orchestration, UI drawing via `VirtualDisplay`, Room persistence, encrypted credentials (`EncryptedSharedPreferences`). |
+| **Shell & UI** | Kotlin | `VRActivity.kt` and the classes it delegates to (`PlaybackLauncher.kt`, `SecondScreenCoordinator.kt`, `ModalCoordinator.kt`, `BrowserSessionCoordinator.kt`, `DebugCommandReceiver.kt`), `VRPresentation.kt`, `VRControlsPresentation.kt`, `controls/`, `screens/`, `browser/`, `history/` | Android OS orchestration, UI drawing via `VirtualDisplay`, Room persistence, encrypted credentials (`EncryptedSharedPreferences`). |
 | **XR Engine** | C++20 | `vr_player_app_vulkan.cpp`, `vr_player_jni_vulkan.cpp`, `vr_player_app.cpp` (frozen GLES fallback) | OpenXR session, swapchains, 72/90/120 Hz draw loop, Touch Plus controller raycasting, `AHardwareBuffer` import into Vulkan/GLES. |
 | **Media Core** | Rust (2021 workspace / 2024 protocols) | `core`, `media-logic`, `protocols`, `audio`, `bridge` | Demuxing of local and remote files, hardware-accelerated decoding through NDK `MediaCodec`, audio output with `Oboe`, secure network clients. |
 
