@@ -1246,8 +1246,8 @@ class VRActivity : NativeActivity() {
         private const val AUTO_PLAY_DELAY_MS = 3000L
         private const val PLAYBACK_ERROR_POLL_MS = 1000L
 
-        // Prefix of the fatal video decoder error in rust/core/src/playback.rs (#179); the detail
-        // after it stays in logcat.
+        // Prefix of the fatal video decoder error in rust/core/src/playback/video_thread.rs (#179);
+        // the detail after it stays in logcat.
         private const val VIDEO_DECODER_FAILED_PREFIX = "Video decoder failed:"
 
         // Dimensões nominais dos VirtualDisplays de UI e Controles (devem bater com o nativo C++).

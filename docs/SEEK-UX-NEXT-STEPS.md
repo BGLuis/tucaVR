@@ -234,8 +234,8 @@ modes and in 360/180 modes (item 3), FTP reconnect on a really dropped connectio
 (item 4), the SMB read timeout against a real hang (item 5), the pause icon fixed
 on screen instead of disappearing on its own (item 3), the removal of the
 redundant flash on the controls panel, the keyframe-skip catch-up when the video
-decode falls behind the requested speed (playback.rs, found through a real bug of
-2x freezing on local 8K60 — the skip itself was never seen running).
+decode falls behind the requested speed (`playback/video_thread.rs`, found through
+a real bug of 2x freezing on local 8K60 — the skip itself was never seen running).
 
 **Item 1 (the scrub hardware decode) deserves special attention in validation**:
 it is the item of greatest technical uncertainty of this round — it depends on the

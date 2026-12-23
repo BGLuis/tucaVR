@@ -488,7 +488,7 @@ impl Demuxer {
     /// para EOF de verdade quanto para QUALQUER erro de I/O (rede caindo no
     /// meio de uma leitura, por exemplo), entao o chamador nao tinha como
     /// distinguir "acabou o arquivo" de "a rede falhou" — uma falha de rede
-    /// virava um restart silencioso pro inicio do arquivo (ver playback.rs).
+    /// virava um restart silencioso pro inicio do arquivo (ver playback/demux_thread.rs).
     /// A doc do proprio `PacketIter` recomenda isto para quem precisa
     /// observar o erro.
     pub fn read_packet(&mut self) -> ReadPacketOutcome {

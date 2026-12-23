@@ -405,7 +405,7 @@ mod tests {
     }
 
     /// Simulates a real worker thread loop (structurally identical to the
-    /// demux/video/audio thread bodies in `core::playback::load_at`): poll
+    /// demux/video/audio `run` functions in `rust/core/src/playback/`): poll
     /// `is_running`, sleep-and-continue while paused, otherwise do work.
     /// Verifies `stop_and_join` returns only after such a thread has
     /// genuinely exited -- not after a fixed timeout/guess.

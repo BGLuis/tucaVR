@@ -53,7 +53,7 @@ pub struct HwDecoder {
     codec: Option<MediaCodec>,
     // Contadores de instrumentacao (docs/DEBUGGING.md) — Arc porque o
     // HwDecoder e movido inteiro para dentro da thread de decode
-    // (playback.rs); PlaybackController guarda um clone do Arc pra ler
+    // (playback/video_thread.rs); PlaybackController guarda um clone do Arc pra ler
     // estes valores de fora sem lock. Ver metrics().
     frames_output: Arc<AtomicU64>,
     frames_dropped: Arc<AtomicU64>,
@@ -350,7 +350,7 @@ impl HwDecoder {
     /// diferente de `decode_packet`, NAO drena nem decide nada sobre a
     /// saida: isso fica por conta de `try_dequeue_output`/`release_output`,
     /// chamados separadamente por quem usa isto (ver o loop de video em
-    /// `playback.rs`). Essa separacao e o que permite continuar
+    /// `playback/video_thread.rs`). Essa separacao e o que permite continuar
     /// alimentando o proximo pacote em vez de ficar preso num sleep unico
     /// esperando a hora de mostrar o frame anterior.
     ///
@@ -455,7 +455,7 @@ impl HwDecoder {
 
     /// Libera (mostrando ou descartando) um frame previamente obtido por
     /// `try_dequeue_output`, na hora decidida por quem chama (ver
-    /// `media_logic::frame_timing` e o loop de video em `playback.rs`).
+    /// `media_logic::frame_timing` e o loop de video em `playback/video_thread.rs`).
     /// `render=false` conta em `frames_dropped`, como o caminho antigo em
     /// `release_output_frames_with_sync`.
     pub fn release_output(&self, buf: OutputBuffer<'_>, render: bool) -> Result<(), String> {

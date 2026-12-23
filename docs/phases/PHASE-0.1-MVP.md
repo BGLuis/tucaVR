@@ -136,7 +136,7 @@ File/Stream → Demuxer (FFmpeg) → Packets → Decoder (MediaCodec HW) → Fra
   - Configure surface output (direct decoding to GPU texture)
   - Manage buffer queue (input/output buffers)
   - Handle codec-specific data (SPS/PPS for H.264, VPS/SPS/PPS for HEVC)
-  > Surface mode verified: `HwDecoder::configure` receives `NativeWindow` from `ImageReader`. Buffer queue implemented with `dequeue_input_buffer`, `queue_input_buffer`, `dequeue_output_buffer`, `release_output_buffer`. The codec-specific data (SPS/PPS, VPS) is submitted with the MediaCodec codec-config flag (literal value `2`, `rust/core/src/playback.rs`).
+  > Surface mode verified: `HwDecoder::configure` receives `NativeWindow` from `ImageReader`. Buffer queue implemented with `dequeue_input_buffer`, `queue_input_buffer`, `dequeue_output_buffer`, `release_output_buffer`. The codec-specific data (SPS/PPS, VPS) is submitted with the MediaCodec codec-config flag (literal value `2`, `rust/core/src/playback/video_thread.rs`).
 - [x] **T2.3** — Implement `AudioDecoder`:
   - Decode AAC, MP3, FLAC, Opus, AC3, DTS to PCM
   - Uses FFmpeg software decode (low CPU overhead for audio)
