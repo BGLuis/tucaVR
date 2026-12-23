@@ -226,6 +226,7 @@ class PresentationLocaleGuardsTest {
             listOf(
                 "com/tucavr/DebugCommandReceiver.kt",
                 "com/tucavr/ModalCoordinator.kt",
+                "com/tucavr/BrowserSessionCoordinator.kt",
             )
 
         // `context` read as Dialog.getContext(): not `x.context`, not a named argument or declaration.

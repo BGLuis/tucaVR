@@ -80,6 +80,7 @@ class VRActivity : NativeActivity() {
     var browserController: VRBrowserController? = null
 
     internal val modals = ModalCoordinator(this)
+    internal val browserSession = BrowserSessionCoordinator(this)
 
     // ==================== TECLADO NATIVO (ver VRPresentation.buildVoidEditText) ====================
     // `nativeKeyboardProxy` e um EditText REAL, anexado direto na janela
@@ -214,7 +215,7 @@ class VRActivity : NativeActivity() {
      * screen. Playlist advances and in-app browser media always belong to the main screen.
      */
     fun consumeSecondScreenPick(source: PlaybackSource): Boolean {
-        if (!secondScreenPickPending || queueDrivenStart || browserDrivenStart) return false
+        if (!secondScreenPickPending || queueDrivenStart || browserSession.browserDrivenStart) return false
         secondScreenPickPending = false
         val path =
             when (source) {
@@ -1701,11 +1702,6 @@ class VRActivity : NativeActivity() {
     // controls are hidden, so the queue only gets there by advancing on its own (#298).
     private var queueDrivenStart = false
 
-    // Set while playback is launched from the in-app browser (#115) so startSession preserves the
-    // suspended browser page and stopPlayback returns directly to it instead of Home.
-    private var browserDrivenStart = false
-    private var returnToBrowserOnPlaybackExit = false
-
     private fun startSession(source: PlaybackSource) {
         val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         currentSessionId = sessionId
@@ -1717,11 +1713,11 @@ class VRActivity : NativeActivity() {
         ambientAudioManager.setDucked(true)
         // The browser and Full Stats would otherwise stay up over the video. A playlist advancing
         // on its own leaves them alone: the user is reading the page or watching the stats (#298).
-        if (!queueDrivenStart && !browserDrivenStart) {
-            returnToBrowserOnPlaybackExit = false
+        if (!queueDrivenStart && !browserSession.browserDrivenStart) {
+            browserSession.returnToBrowserOnPlaybackExit = false
             closeBrowserSession()
             runOnUiThread { modals.dismissFullStats() }
-        } else if (browserDrivenStart) {
+        } else if (browserSession.browserDrivenStart) {
             runOnUiThread { modals.dismissFullStats() }
         }
         // T7.6: informa o idioma ativo para a auto-selecao de faixa de
@@ -2028,12 +2024,12 @@ class VRActivity : NativeActivity() {
             controlsPresentation?.updateSecondScreenButton()
             nativeStopVideo()
             controlsPresentation?.resetPlaybackState()
-            val shouldReturnToBrowser = returnToBrowserOnPlaybackExit
-            returnToBrowserOnPlaybackExit = false
+            val shouldReturnToBrowser = browserSession.returnToBrowserOnPlaybackExit
+            browserSession.returnToBrowserOnPlaybackExit = false
             // Se a Activity estiver finalizando ou destruída, não tenta recarregar painéis
             if (!isFinishing && !isDestroyed) {
                 if (shouldReturnToBrowser) {
-                    resumeBrowserSession()
+                    browserSession.resumeBrowserSession()
                 } else {
                     nativeRequestUiPanelVisible()
                     presentation?.popPlayer()
@@ -2348,34 +2344,9 @@ class VRActivity : NativeActivity() {
 
     fun dismissModalPanel() = modals.dismissModalPanel()
 
-    fun openBrowserSession() {
-        runOnUiThread {
-            returnToBrowserOnPlaybackExit = false
-            browserPresentation?.navigateToHome()
-            nativeSetBrowserActive(true)
-        }
-    }
+    fun openBrowserSession() = browserSession.openBrowserSession()
 
-    fun closeBrowserSession() {
-        runOnUiThread {
-            returnToBrowserOnPlaybackExit = false
-            nativeSetBrowserActive(false)
-            browserPresentation?.navigateToHome()
-            if (currentPlaybackSource == null && !isFinishing && !isDestroyed) {
-                nativeRequestUiPanelVisible()
-            }
-        }
-    }
-
-    private fun suspendBrowserForPlayback() {
-        nativeSetBrowserActive(false)
-        browserPresentation?.suspendForPlayback()
-    }
-
-    private fun resumeBrowserSession() {
-        browserPresentation?.resumeFromPlayback()
-        nativeSetBrowserActive(true)
-    }
+    fun closeBrowserSession() = browserSession.closeBrowserSession()
 
     fun setBrowserGeometryMode(isCurved: Boolean) {
         nativeSetBrowserGeometryMode(isCurved)
@@ -2385,18 +2356,7 @@ class VRActivity : NativeActivity() {
 
     fun openUrlInMetaBrowser(url: String): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.openInMetaBrowser(this, url)
 
-    fun playBrowserMedia(url: String) {
-        runOnUiThread {
-            returnToBrowserOnPlaybackExit = true
-            suspendBrowserForPlayback()
-            browserDrivenStart = true
-            try {
-                playUrl(url)
-            } finally {
-                browserDrivenStart = false
-            }
-        }
-    }
+    fun playBrowserMedia(url: String) = browserSession.playBrowserMedia(url)
 
     val modalStatsCoordinator: ModalStatsCoordinator
         get() = modals.modalStatsCoordinator
