@@ -132,6 +132,19 @@ class PresentationLocaleGuardsTest {
     }
 
     @Test
+    fun `classes extracted from the activity read strings from its localized context`() {
+        ACTIVITY_CLASSES.forEach { path ->
+            val source = stripComments(read(path))
+            val bareLookups = ACTIVITY_RESOURCES.findAll(source).map { lineOf(source, it.range.first) }.toList()
+            assertEquals(
+                "$path must read strings from activity.localizedContext(), whose resources follow a live switch (#296, #369)",
+                emptyList<String>(),
+                bareLookups,
+            )
+        }
+    }
+
+    @Test
     fun `download service resolves every string in the current app language`() {
         val source = stripComments(read(DOWNLOAD_SERVICE))
         val localizedStrings = source.substringAfter("private fun localizedStrings(): Context {").substringBefore("\n    }\n")
@@ -209,10 +222,22 @@ class PresentationLocaleGuardsTest {
                 "com/tucavr/controls/ControlsRightButtons.kt",
             )
 
+        val ACTIVITY_CLASSES =
+            listOf(
+                "com/tucavr/DebugCommandReceiver.kt",
+                "com/tucavr/ModalCoordinator.kt",
+                "com/tucavr/BrowserSessionCoordinator.kt",
+                "com/tucavr/SecondScreenCoordinator.kt",
+                "com/tucavr/PlaybackLauncher.kt",
+            )
+
         // `context` read as Dialog.getContext(): not `x.context`, not a named argument or declaration.
         val BARE_CONTEXT = Regex("""(?<![.\w@])context\b(?!\s*[:=](?!=))""")
 
         // getString(...) called on the Activity itself; intent.getStringExtra and cursor.getString are not.
         val BARE_GET_STRING = Regex("""(?<![.\w])getString\(""")
+
+        // The activity's own resources keep the language it was launched in.
+        val ACTIVITY_RESOURCES = Regex("""\bactivity\.(getString|getText|resources)\b""")
     }
 }

@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <baseline version="1.0">
-    <file name="src/main/java/com/tucavr/VRActivity.kt">
-        <error line="587" column="5" source="standard:no-consecutive-comments" />
-    </file>
     <file name="src/main/java/com/tucavr/VRControlsPresentation.kt">
         <error line="331" column="1" source="standard:max-line-length" />
         <error line="455" column="1" source="standard:max-line-length" />

@@ -133,7 +133,15 @@ class UiSourceGuardsTest {
 
     @Test
     fun `foveated rendering does not call nativeSetFoveationEnabled to prevent mode override`() {
-        listOf("VRActivity.kt", "screens/SettingsScreen.kt").forEach { fileName ->
+        listOf(
+            "VRActivity.kt",
+            "DebugCommandReceiver.kt",
+            "ModalCoordinator.kt",
+            "BrowserSessionCoordinator.kt",
+            "SecondScreenCoordinator.kt",
+            "PlaybackLauncher.kt",
+            "screens/SettingsScreen.kt",
+        ).forEach { fileName ->
             val target = File(TestPaths.mainSources, "com/tucavr/$fileName")
             assertTrue("File must exist: ${target.path}", target.exists())
             val content = target.readText()
@@ -183,9 +191,9 @@ class UiSourceGuardsTest {
 
     @Test
     fun `centered modal launchers reset modalDocked and compact stats mode`() {
-        val vrActivity = File(TestPaths.mainSources, "com/tucavr/VRActivity.kt")
-        assertTrue(vrActivity.exists())
-        val content = vrActivity.readText()
+        val modalCoordinator = File(TestPaths.mainSources, "com/tucavr/ModalCoordinator.kt")
+        assertTrue(modalCoordinator.exists())
+        val content = modalCoordinator.readText()
 
         val centeredLaunchers =
             listOf(
@@ -215,7 +223,7 @@ class UiSourceGuardsTest {
             content
                 .substringAfter("private fun prepareCenteredModal() {", missingDelimiterValue = "")
                 .substringBefore("\n    }")
-        assertTrue("VRActivity must define prepareCenteredModal()", prepareFn.isNotEmpty())
+        assertTrue("ModalCoordinator must define prepareCenteredModal()", prepareFn.isNotEmpty())
         assertTrue(
             "prepareCenteredModal() must update ModalStatsCoordinator and nativeSetModalDocked",
             prepareFn.contains("modalStatsCoordinator.prepareForCenteredModal()") &&

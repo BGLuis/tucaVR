@@ -2,10 +2,8 @@ package com.tucavr
 
 import android.app.ActivityManager
 import android.app.NativeActivity
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -18,7 +16,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
@@ -34,7 +31,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.tucavr.browser.engine.VRBrowserController
 import com.tucavr.browser.presentation.VRWebBrowserPresentation
-import com.tucavr.chroma.PackedAlphaDetector
 import com.tucavr.chroma.PassthroughMaskMode
 import com.tucavr.codec.CodecCapabilityManager
 import com.tucavr.debug.DebugTelemetryExporter
@@ -42,24 +38,18 @@ import com.tucavr.debug.VRLog
 import com.tucavr.designsystem.KeyboardBinding
 import com.tucavr.environment.CustomEnvironmentInstaller
 import com.tucavr.environment.InstallResult
-import com.tucavr.filebrowser.NetworkThumbnailGenerator
 import com.tucavr.filebrowser.ThumbnailCache
 import com.tucavr.history.AppDatabase
 import com.tucavr.history.PlaybackHistoryTracker
-import com.tucavr.history.historyKey
 import com.tucavr.navigation.PlaybackSource
 import com.tucavr.network.FisheyeFovPreferenceStore
 import com.tucavr.network.Format3DPreferenceStore
-import com.tucavr.network.FtpCredentialStore
 import com.tucavr.network.LegacyCredentialMigrator
 import com.tucavr.network.NetworkPreferenceStore
 import com.tucavr.network.ServerCredentialStore
-import com.tucavr.network.SftpCredentialStore
-import com.tucavr.network.SmbCredentialStore
 import com.tucavr.playlist.Playlist
 import com.tucavr.playlist.PlaylistItem
 import com.tucavr.playlist.PlaylistQueueManager
-import com.tucavr.playlist.toPlaybackSource
 import com.tucavr.subtitles.SubtitleCanvasRasterizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,11 +60,11 @@ import java.io.IOException
 
 class VRActivity : NativeActivity() {
     private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
-    private var presentation: VRPresentation? = null
+    internal var presentation: VRPresentation? = null
     private var xrSessionFocused = false
 
     private var controlsVirtualDisplay: android.hardware.display.VirtualDisplay? = null
-    private var controlsPresentation: VRControlsPresentation? = null
+    internal var controlsPresentation: VRControlsPresentation? = null
 
     private var modalVirtualDisplay: android.hardware.display.VirtualDisplay? = null
     var modalPresentation: VRModalPresentation? = null
@@ -82,6 +72,11 @@ class VRActivity : NativeActivity() {
     private var browserVirtualDisplay: android.hardware.display.VirtualDisplay? = null
     var browserPresentation: VRWebBrowserPresentation? = null
     var browserController: VRBrowserController? = null
+
+    internal val modals = ModalCoordinator(this)
+    internal val browserSession = BrowserSessionCoordinator(this)
+    internal val secondScreen = SecondScreenCoordinator(this)
+    internal val playbackLauncher = PlaybackLauncher(this)
 
     // ==================== TECLADO NATIVO (ver VRPresentation.buildVoidEditText) ====================
     // `nativeKeyboardProxy` e um EditText REAL, anexado direto na janela
@@ -168,83 +163,21 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    // Second video screen (#49): muted, flat, on the bridge's second player handle. Kotlin keeps only
-    // whether it is open; native owns its transform and frames.
-    var secondScreenOpen = false
-        private set
+    val secondScreenOpen: Boolean
+        get() = secondScreen.secondScreenOpen
 
-    /**
-     * Plays [path] (local file or http(s) URL) on the second screen, replacing its source when it is
-     * already open. False when the second player could not start; the GLES fallback build has no
-     * second screen at all.
-     */
-    fun openSecondScreen(path: String): Boolean {
-        if (BuildConfig.GRAPHICS_API != "VULKAN" || !nativeOpenSecondScreen(path)) return false
-        secondScreenOpen = true
-        applySecondScreenTransform()
-        controlsPresentation?.updateSecondScreenButton()
-        return true
-    }
+    val secondScreenPickPending: Boolean
+        get() = secondScreen.secondScreenPickPending
 
-    fun closeSecondScreen() {
-        if (!secondScreenOpen) return
-        nativeCloseSecondScreen()
-        secondScreenOpen = false
-        controlsPresentation?.updateSecondScreenButton()
-    }
+    fun openSecondScreen(path: String): Boolean = secondScreen.openSecondScreen(path)
 
-    // Set by the controls bar's second-screen button (#50): the next video the user picks in the file
-    // browser opens on the second screen instead of replacing the main one.
-    var secondScreenPickPending = false
-        private set
+    fun closeSecondScreen() = secondScreen.closeSecondScreen()
 
-    fun onSecondScreenButtonClicked() {
-        when {
-            secondScreenOpen -> closeSecondScreen()
-            secondScreenPickPending -> secondScreenPickPending = false
-            else -> {
-                secondScreenPickPending = true
-                showSecondScreenToast(R.string.player_second_screen_pick_hint)
-                nativeRequestUiPanelVisible()
-            }
-        }
-        controlsPresentation?.updateSecondScreenButton()
-    }
+    fun onSecondScreenButtonClicked() = secondScreen.onSecondScreenButtonClicked()
 
-    /**
-     * Takes [source] for a pending second-screen pick. True means the caller must not play it on the main
-     * screen. Playlist advances and in-app browser media always belong to the main screen.
-     */
-    fun consumeSecondScreenPick(source: PlaybackSource): Boolean {
-        if (!secondScreenPickPending || queueDrivenStart || browserDrivenStart) return false
-        secondScreenPickPending = false
-        val path =
-            when (source) {
-                is PlaybackSource.LocalFile -> source.path
-                is PlaybackSource.Http -> source.url
-                is PlaybackSource.Dlna -> source.url
-                // Network shares take their credentials through their own JNI entry points, which have no
-                // second-player variant.
-                else -> null
-            }
-        when {
-            path == null -> showSecondScreenToast(R.string.player_second_screen_unsupported_source)
-            !openSecondScreen(path) -> showSecondScreenToast(R.string.player_second_screen_failed)
-        }
-        requestUiPanelHidden()
-        controlsPresentation?.updateSecondScreenButton()
-        return true
-    }
+    fun consumeSecondScreenPick(source: PlaybackSource): Boolean = secondScreen.consumeSecondScreenPick(source)
 
-    fun showSecondScreenToast(messageRes: Int) {
-        Toast.makeText(this, localizedContext().getString(messageRes), Toast.LENGTH_LONG).show()
-    }
-
-    // A width of 0 asks native for the default placement beside the main screen.
-    private fun applySecondScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
-        val t = screenTransformStore.getSecondScreen(environmentId)
-        nativeSetSecondScreenTransform(t?.posX ?: 0f, t?.posY ?: 0f, t?.posZ ?: 0f, t?.scaleX ?: 0f)
-    }
+    fun showSecondScreenToast(messageRes: Int) = secondScreen.showSecondScreenToast(messageRes)
 
     // Último `quality_reason` visto em updateDebugHud (chamado ~10x/s pelo C++ via JNI) — usado
     // para disparar o Toast de sobrecarga não-térmica só na transição de entrada em
@@ -309,30 +242,25 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    // Fonte da reproducao atual (T-seek-ux) — setado nos 5 entry points de
-    // playback abaixo. `PlaybackHistoryTracker.getCurrent()` ja guarda algo
-    // parecido, mas ja convertido pro registro achatado do Room (perde
-    // host/credenciais); isto aqui e o `PlaybackSource` original, usado
-    // pra saber SE/COMO gerar a trilha de thumbnails de preview de arrasto
-    // (so SMB/SFTP tem isso, ver NetworkThumbnailGenerator.getScrubStrip).
-    var currentPlaybackSource: PlaybackSource? = null
-        private set
-
-    @Volatile
-    var currentMediaMetadata: com.tucavr.filebrowser.MediaMetadata? = null
-        private set
+    val currentPlaybackSource: PlaybackSource?
+        get() = playbackLauncher.currentPlaybackSource
+    val currentMediaMetadata: com.tucavr.filebrowser.MediaMetadata?
+        get() = playbackLauncher.currentMediaMetadata
+    val currentAudioTrackOrdinal: Int
+        get() = playbackLauncher.currentAudioTrackOrdinal
+    val currentSessionId: String?
+        get() = playbackLauncher.currentSessionId
+    val lastMediaProgressCurrent: Float
+        get() = playbackLauncher.lastMediaProgressCurrent
+    val lastMediaProgressTotal: Float
+        get() = playbackLauncher.lastMediaProgressTotal
+    val lastKnownMediaIsLoading: Boolean
+        get() = playbackLauncher.lastKnownMediaIsLoading
+    val lastKnownMediaIsPlaying: Boolean
+        get() = playbackLauncher.lastKnownMediaIsPlaying
 
     @Volatile
     var isDebugStatsEnabled: Boolean = false
-        private set
-
-    var lastMediaProgressCurrent: Float = 0f
-        private set
-    var lastMediaProgressTotal: Float = 0f
-        private set
-    var lastKnownMediaIsLoading: Boolean = false
-        private set
-    var lastKnownMediaIsPlaying: Boolean = false
         private set
 
     fun setDebugStatsEnabled(enabled: Boolean) {
@@ -348,25 +276,6 @@ class VRActivity : NativeActivity() {
                 exportEnabled = FeatureFlags.isEnabled(this, FeatureFlags.Flag.DEBUG_STATS_EXPORT),
             ),
         )
-    }
-
-    @Volatile
-    var currentAudioTrackOrdinal: Int = 0
-
-    private fun updateCurrentPlaybackSource(source: PlaybackSource?) {
-        currentPlaybackSource = source
-        currentMediaMetadata = null
-        currentAudioTrackOrdinal = 0
-        lastKnownMediaIsLoading = false
-        lastKnownMediaIsPlaying = source != null
-        if (source != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                currentMediaMetadata = com.tucavr.filebrowser.MediaMetadataReader.readCached(this@VRActivity, source)
-            }
-        }
-        runOnUiThread {
-            presentation?.updateMediaState(false, source != null)
-        }
     }
 
     private val subtitleRasterizer =
@@ -394,140 +303,12 @@ class VRActivity : NativeActivity() {
             }
         }
 
-    // Ferramenta de debug (ver docs/DEBUGGING.md): troca o ScreenMode de um
-    // video JA tocando sem precisar reiniciar o app/relançar o intent, ex.
-    // `adb shell am broadcast -a com.tucavr.debug.SET_SCREEN_MODE --ei screen_mode 6`
-    // (6 = Sphere180, ver a ordem do enum ScreenMode em vr_player_app.cpp/
-    // vr_player_app_vulkan.cpp). So registrado se o app estiver debuggable
-    // (`FLAG_DEBUGGABLE` — verdadeiro pro build `debug` do Gradle por
-    // padrao) — nunca ativo num APK de release.
-    private var debugReceiver: BroadcastReceiver? = null
+    private var debugReceiver: DebugCommandReceiver? = null
 
     // Fonte unica pra "isto e um build debug" — usado tanto pro receiver
     // acima quanto pro HUD de debug (ver updateDebugHud/VRControlsPresentation).
     val isDebuggable: Boolean by lazy {
         (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    }
-
-    private fun registerDebugReceiverIfDebuggable() {
-        if (!isDebuggable) return
-
-        val receiver =
-            object : BroadcastReceiver() {
-                override fun onReceive(
-                    context: Context,
-                    intent: Intent,
-                ) {
-                    when (intent.action) {
-                        ACTION_DEBUG_SET_SCREEN_MODE -> {
-                            val mode = intent.getIntExtra(EXTRA_SCREEN_MODE, -1)
-                            if (mode >= 0) nativeSetScreenMode(mode)
-                        }
-                        ACTION_DEBUG_CYCLE_SCREEN_MODE -> nativeCycle3DMode()
-                        ACTION_DEBUG_OPEN_SECOND_SCREEN -> {
-                            val path = intent.getStringExtra(EXTRA_SECOND_SCREEN_PATH)
-                            if (!path.isNullOrBlank()) {
-                                VRLog.i("debug second screen open: ok=${openSecondScreen(path)}")
-                            }
-                        }
-                        ACTION_DEBUG_CLOSE_SECOND_SCREEN -> closeSecondScreen()
-                        // Not persisted: places the second screen for captures, like SET_CAMERA_OFFSET.
-                        ACTION_DEBUG_MOVE_SECOND_SCREEN ->
-                            if (BuildConfig.GRAPHICS_API == "VULKAN") {
-                                nativeSetSecondScreenTransform(
-                                    intent.getFloatExtra("x", 0f),
-                                    intent.getFloatExtra("y", 0f),
-                                    intent.getFloatExtra("z", 0f),
-                                    intent.getFloatExtra("width", 0f),
-                                )
-                            }
-                        ACTION_DEBUG_SET_THERMAL_STATUS -> {
-                            val status = intent.getIntExtra(EXTRA_THERMAL_STATUS, -1)
-                            if (status >= 0) thermalMonitor.simulateThermalStatus(status)
-                        }
-                        ACTION_DEBUG_SET_ENVIRONMENT -> {
-                            val envId = intent.getStringExtra(EXTRA_ENVIRONMENT_ID)
-                            if (!envId.isNullOrBlank()) {
-                                setVirtualEnvironment(envId)
-                            }
-                        }
-                        ACTION_DEBUG_CAPTURE_FRAME -> {
-                            val path = intent.getStringExtra(EXTRA_CAPTURE_PATH) ?: "/sdcard/vr-frame-capture.ppm"
-                            nativeRequestFrameCapture(path)
-                        }
-                        ACTION_DEBUG_SET_CAMERA_OFFSET -> {
-                            val yaw = intent.getFloatExtra("yaw", 0.0f)
-                            val pitch = intent.getFloatExtra("pitch", 0.0f)
-                            val x = intent.getFloatExtra("x", 0.0f)
-                            val y = intent.getFloatExtra("y", 0.0f)
-                            val z = intent.getFloatExtra("z", 0.0f)
-                            nativeSetDebugCameraOffset(yaw, pitch, x, y, z)
-                        }
-                        // Dispara playback SFTP direto via adb, sem navegar a UI nem
-                        // colocar o headset na cabeca — mesmo espirito do EXTRA_AUTO_PLAY_PATH
-                        // (ver DEBUGGING.md secao 2 / scripts/soak-test.sh), mas para uma fonte
-                        // de rede em vez de arquivo local, ja que EXTRA_AUTO_PLAY_PATH so chama
-                        // playFile() (PlaybackSource.LocalFile). Util pra reproduzir sozinho um
-                        // cenario de stall de rede de forma automatizada/repetivel.
-                        ACTION_DEBUG_PLAY_SFTP -> {
-                            val host = intent.getStringExtra(EXTRA_SFTP_HOST)
-                            val path = intent.getStringExtra(EXTRA_SFTP_PATH)
-                            if (!host.isNullOrBlank() && !path.isNullOrBlank()) {
-                                val port = intent.getIntExtra(EXTRA_SFTP_PORT, 22)
-                                val fp =
-                                    intent.getStringExtra("extra_sftp_fingerprint")
-                                        ?: nativeSftpProbeHostKey(host, port).takeIf { !it.startsWith("ERROR:") }
-                                val server =
-                                    com.tucavr.network.SftpServer(
-                                        id = "debug-broadcast",
-                                        name = "debug-broadcast",
-                                        host = host,
-                                        port = port,
-                                        username = intent.getStringExtra(EXTRA_SFTP_USER) ?: "",
-                                        password = intent.getStringExtra(EXTRA_SFTP_PASSWORD) ?: "",
-                                        privateKey = null,
-                                        hostKeyFingerprint = fp,
-                                    )
-                                playSftp(server, path)
-                            }
-                        }
-                        // Generates the scrub strip of the current network source, as a seekbar
-                        // drag does, and logs how long it took: measures the strip from adb without
-                        // anyone holding the seekbar in the headset.
-                        ACTION_DEBUG_GENERATE_SCRUB_STRIP -> {
-                            val source = currentPlaybackSource
-                            CoroutineScope(Dispatchers.IO).launch {
-                                val startedAt = SystemClock.elapsedRealtime()
-                                val strip =
-                                    source?.let { NetworkThumbnailGenerator.getScrubStrip(this@VRActivity, this@VRActivity, it) }
-                                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
-                                VRLog.i("debug scrub strip: ok=${strip != null} ms=$elapsedMs")
-                            }
-                        }
-                    }
-                }
-            }
-        val filter =
-            IntentFilter().apply {
-                addAction(ACTION_DEBUG_SET_SCREEN_MODE)
-                addAction(ACTION_DEBUG_CYCLE_SCREEN_MODE)
-                addAction(ACTION_DEBUG_OPEN_SECOND_SCREEN)
-                addAction(ACTION_DEBUG_CLOSE_SECOND_SCREEN)
-                addAction(ACTION_DEBUG_MOVE_SECOND_SCREEN)
-                addAction(ACTION_DEBUG_SET_THERMAL_STATUS)
-                addAction(ACTION_DEBUG_SET_ENVIRONMENT)
-                addAction(ACTION_DEBUG_CAPTURE_FRAME)
-                addAction(ACTION_DEBUG_SET_CAMERA_OFFSET)
-                addAction(ACTION_DEBUG_PLAY_SFTP)
-                addAction(ACTION_DEBUG_GENERATE_SCRUB_STRIP)
-            }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(receiver, filter)
-        }
-        debugReceiver = receiver
     }
 
     /**
@@ -569,7 +350,7 @@ class VRActivity : NativeActivity() {
         setTaskDescription(description)
     }
 
-    private var startupSystemLocale: java.util.Locale = java.util.Locale.getDefault()
+    internal var startupSystemLocale: java.util.Locale = java.util.Locale.getDefault()
 
     override fun attachBaseContext(newBase: Context) {
         val locales = newBase.resources.configuration.locales
@@ -662,7 +443,7 @@ class VRActivity : NativeActivity() {
             insets
         }
 
-        registerDebugReceiverIfDebuggable()
+        if (isDebuggable) debugReceiver = DebugCommandReceiver(this).also { it.register() }
         EnvironmentRegistry.loadFromAssets(assets)
         try {
             nativeSetCustomEnvironmentsDir(customEnvironmentInstaller.environmentsRoot.absolutePath)
@@ -810,7 +591,7 @@ class VRActivity : NativeActivity() {
     @Volatile
     private var localizedContextCache: Context? = null
 
-    private fun localizedContext(): Context =
+    internal fun localizedContext(): Context =
         localizedContextCache
             ?: languageStore.createLocalizedContext(
                 this,
@@ -931,7 +712,7 @@ class VRActivity : NativeActivity() {
         stopPlayback()
 
         DebugTelemetryExporter.onSessionEnded()
-        debugEventLogWriter.close()
+        playbackLauncher.debugEventLogWriter.close()
         debugReceiver?.let { unregisterReceiver(it) }
         debugReceiver = null
 
@@ -1217,32 +998,7 @@ class VRActivity : NativeActivity() {
         const val EXTRA_SCREEN_MODE = "screen_mode"
         const val EXTRA_CAPTURE_PATH = "capture_path"
 
-        // Ver registerDebugReceiverIfDebuggable — troca o ScreenMode ou simula status termico
-        // de um video ja tocando via adb, sem relançar o intent/autoplay acima.
-        const val ACTION_DEBUG_SET_SCREEN_MODE = "com.tucavr.debug.SET_SCREEN_MODE"
-        const val ACTION_DEBUG_CYCLE_SCREEN_MODE = "com.tucavr.debug.CYCLE_SCREEN_MODE"
-
-        // Second screen (#49) from adb, without the headset: open with a file path or URL, close, place.
-        const val ACTION_DEBUG_OPEN_SECOND_SCREEN = "com.tucavr.debug.OPEN_SECOND_SCREEN"
-        const val EXTRA_SECOND_SCREEN_PATH = "path"
-        const val ACTION_DEBUG_CLOSE_SECOND_SCREEN = "com.tucavr.debug.CLOSE_SECOND_SCREEN"
-        const val ACTION_DEBUG_MOVE_SECOND_SCREEN = "com.tucavr.debug.MOVE_SECOND_SCREEN"
-        const val ACTION_DEBUG_SET_THERMAL_STATUS = "com.tucavr.debug.SET_THERMAL_STATUS"
-        const val EXTRA_THERMAL_STATUS = "status"
-        const val ACTION_DEBUG_SET_ENVIRONMENT = "com.tucavr.debug.SET_ENVIRONMENT"
         const val EXTRA_ENVIRONMENT_ID = "environment_id"
-        const val ACTION_DEBUG_CAPTURE_FRAME = "com.tucavr.debug.CAPTURE_FRAME"
-        const val ACTION_DEBUG_SET_CAMERA_OFFSET = "com.tucavr.debug.SET_CAMERA_OFFSET"
-
-        // Ver ACTION_DEBUG_PLAY_SFTP em registerDebugReceiverIfDebuggable — playback SFTP
-        // automatizado via adb, sem depender do headset estar sendo usado.
-        const val ACTION_DEBUG_PLAY_SFTP = "com.tucavr.debug.PLAY_SFTP"
-        const val EXTRA_SFTP_HOST = "host"
-        const val EXTRA_SFTP_PORT = "port"
-        const val EXTRA_SFTP_PATH = "path"
-        const val EXTRA_SFTP_USER = "user"
-        const val EXTRA_SFTP_PASSWORD = "password"
-        const val ACTION_DEBUG_GENERATE_SCRUB_STRIP = "com.tucavr.debug.GENERATE_SCRUB_STRIP"
         private const val AUTO_PLAY_DELAY_MS = 3000L
         private const val PLAYBACK_ERROR_POLL_MS = 1000L
 
@@ -1634,7 +1390,7 @@ class VRActivity : NativeActivity() {
 
         @JvmStatic
         fun dismissFullStatsFromNative(activity: VRActivity) {
-            activity.runOnUiThread { activity.dismissFullStats() }
+            activity.runOnUiThread { activity.modals.dismissFullStats() }
         }
 
         @JvmStatic
@@ -1671,8 +1427,8 @@ class VRActivity : NativeActivity() {
             totalSec: Float,
         ) {
             activity.runOnUiThread {
-                activity.lastMediaProgressCurrent = currentSec
-                activity.lastMediaProgressTotal = totalSec
+                activity.playbackLauncher.lastMediaProgressCurrent = currentSec
+                activity.playbackLauncher.lastMediaProgressTotal = totalSec
                 activity.controlsPresentation?.updateProgress(currentSec, totalSec)
                 activity.presentation?.updatePlaybackProgress(currentSec, totalSec)
                 // T9.2: mesmo hook que ja existia para a UI de controles —
@@ -1735,8 +1491,8 @@ class VRActivity : NativeActivity() {
             isLoading: Boolean,
             isPlaying: Boolean,
         ) {
-            activity.lastKnownMediaIsLoading = isLoading
-            activity.lastKnownMediaIsPlaying = isPlaying
+            activity.playbackLauncher.lastKnownMediaIsLoading = isLoading
+            activity.playbackLauncher.lastKnownMediaIsPlaying = isPlaying
             activity.runOnUiThread {
                 activity.controlsPresentation?.updateMediaState(isLoading, isPlaying)
                 activity.presentation?.updateMediaState(isLoading, isPlaying)
@@ -1752,8 +1508,8 @@ class VRActivity : NativeActivity() {
             val sid = activity.currentSessionId
             if (sid != null) {
                 val elapsed =
-                    if (activity.sessionStartRealtimeMs > 0L) {
-                        (android.os.SystemClock.elapsedRealtime() - activity.sessionStartRealtimeMs) / 1000f
+                    if (activity.playbackLauncher.sessionStartRealtimeMs > 0L) {
+                        (android.os.SystemClock.elapsedRealtime() - activity.playbackLauncher.sessionStartRealtimeMs) / 1000f
                     } else {
                         0f
                     }
@@ -1769,7 +1525,7 @@ class VRActivity : NativeActivity() {
             val parsedStats = com.tucavr.debug.DebugStatsParser.parse(text)
             if (parsedStats != null) {
                 if (sid != null) {
-                    activity.debugEventLogWriter.recordSample(sid, parsedStats, System.currentTimeMillis())
+                    activity.playbackLauncher.debugEventLogWriter.recordSample(sid, parsedStats, System.currentTimeMillis())
                 }
                 activity.runOnUiThread {
                     activity.controlsPresentation?.updateQualityBadge(parsedStats.qualityLevel, parsedStats.qualityReason)
@@ -1794,7 +1550,7 @@ class VRActivity : NativeActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == PICK_VIDEO_REQUEST_CODE && resultCode == RESULT_OK) {
             data?.data?.let { uri ->
-                processVideoUri(uri)
+                playbackLauncher.processVideoUri(uri)
             }
         } else if (requestCode == PICK_ENVIRONMENT_REQUEST_CODE && resultCode == RESULT_OK) {
             data?.data?.let { uri -> importEnvironment(uri) }
@@ -1842,362 +1598,65 @@ class VRActivity : NativeActivity() {
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
 
-    @Volatile
-    var currentSessionId: String? = null
-        private set
+    fun isCurrentVideoPackedAlpha(): Boolean = playbackLauncher.isCurrentVideoPackedAlpha()
 
-    @Volatile
-    private var sessionStartRealtimeMs: Long = 0L
-
-    // F6: log de eventos por sessão — ver com.tucavr.debug.DebugEventLog.
-    private val debugEventLogWriter by lazy { com.tucavr.debug.DebugEventLogWriter(this) }
-
-    // Set while the playlist queue starts an item. With the browser or Full Stats up, Home and the
-    // controls are hidden, so the queue only gets there by advancing on its own (#298).
-    private var queueDrivenStart = false
-
-    // Set while playback is launched from the in-app browser (#115) so startSession preserves the
-    // suspended browser page and stopPlayback returns directly to it instead of Home.
-    private var browserDrivenStart = false
-    private var returnToBrowserOnPlaybackExit = false
-
-    private fun startSession(source: PlaybackSource) {
-        val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
-        currentSessionId = sessionId
-        sessionStartRealtimeMs = android.os.SystemClock.elapsedRealtime()
-        VRLog.activeSessionId = sessionId
-        val (sourceType, sourceRedacted) = com.tucavr.debug.DebugTelemetryExporter.extractSourceInfo(source)
-        VRLog.i("Starting playback session $sessionId for $sourceType $sourceRedacted")
-        nativeSetSessionId(sessionId)
-        ambientAudioManager.setDucked(true)
-        // The browser and Full Stats would otherwise stay up over the video. A playlist advancing
-        // on its own leaves them alone: the user is reading the page or watching the stats (#298).
-        if (!queueDrivenStart && !browserDrivenStart) {
-            returnToBrowserOnPlaybackExit = false
-            closeBrowserSession()
-            runOnUiThread { dismissFullStats() }
-        } else if (browserDrivenStart) {
-            runOnUiThread { dismissFullStats() }
-        }
-        // T7.6: informa o idioma ativo para a auto-selecao de faixa de
-        // legenda embutida (aplicada no proximo load nativo, se o usuario nao
-        // tiver escolhido uma faixa manualmente).
-        nativeSetPreferredSubtitleLanguage(languageStore.toSubtitleLanguageTag(startupSystemLocale))
-    }
-
-    // T9.1-T9.3: os 3 entry points de playback (playFile/playUrl/playSmb) sao
-    // exatamente onde path/titulo/fonte estao disponiveis para popular o
-    // historico — chamam `historyTracker.startTracking` ANTES de iniciar a
-    // reproducao nativa. `resumeAtMs` (T9.3, opcional, do prompt "Retomar de
-    // XX:XX?" — ver VRPresentation.renderResumePrompt) vai direto como
-    // posicao inicial pro load nativo (rust/core/src/playback.rs::load_at ja
-    // faz seek + pre-roll durante a ABERTURA), em vez do antigo padrao de
-    // carregar do zero e soh depois agendar um segundo nativeSeekVideo com
-    // delay fixo — isso fazia DOIS carregamentos completos por resume (mais
-    // lento) e, se o usuario trocasse de video antes do delay expirar, o
-    // seek atrasado disparava contra a sessao NOVA (ja de outro video).
-
-    private fun applyFormat3dOverride(source: PlaybackSource) {
-        val cached = format3dStore.get(source.historyKey())
-        nativeSetScreenModeOverride(cached ?: -1)
-        val fov = fisheyeFovStore.get(source.historyKey())
-        nativeSetFisheyeFov(fov)
-        applyPassthroughMaskForSource(source)
-    }
-
-    private fun applyPassthroughMaskForSource(source: PlaybackSource) {
-        val title = resolveSourceTitle(source)
-        if (PackedAlphaDetector.isPackedAlpha(title)) {
-            // Se o arquivo contiver convenção _alpha (DeoVR/HereSphere), ativa Packed Alpha (modo 2)
-            nativeSetChromaKeyMode(PassthroughMaskMode.PACKED_ALPHA.id)
-            nativeSetChromaKeySimilarity(FeatureFlags.getPackedAlphaOpacityMultiplier(this))
-            nativeSetChromaKeySmoothness(FeatureFlags.getPackedAlphaCutoff(this))
-            nativeSetChromaKeyColor(FeatureFlags.getPackedAlphaChoke(this))
-        } else {
-            // Vídeo padrão sem convenção packed alpha no nome:
-            // Só ativa máscara se o usuário tiver configurado Chroma Key (modo 1).
-            // Packed Alpha (modo 2) NUNCA é ativado automaticamente para vídeos normais,
-            // pois amostra as quinas/cunhas do vídeo e causaria artefatos visuais graves (cruz preta e distorção).
-            val userMode = FeatureFlags.getPassthroughMaskMode(this)
-            val effectiveMode =
-                if (userMode == PassthroughMaskMode.PACKED_ALPHA.id) {
-                    PassthroughMaskMode.OFF.id
-                } else {
-                    userMode
-                }
-            nativeSetChromaKeyMode(effectiveMode)
-            if (effectiveMode == PassthroughMaskMode.CHROMA_KEY.id) {
-                nativeSetChromaKeyColor(FeatureFlags.getChromaKeyColor(this))
-                nativeSetChromaKeySimilarity(FeatureFlags.getChromaKeySimilarity(this))
-                nativeSetChromaKeySmoothness(FeatureFlags.getChromaKeySmoothness(this))
-            }
-        }
-    }
-
-    fun isCurrentVideoPackedAlpha(): Boolean =
-        currentPlaybackSource?.let { src ->
-            PackedAlphaDetector.isPackedAlpha(resolveSourceTitle(src))
-        } ?: false
-
-    internal fun resolveSourceTitle(src: PlaybackSource): String =
-        when (src) {
-            is PlaybackSource.LocalFile -> File(src.path).name
-            is PlaybackSource.Http -> src.url
-            is PlaybackSource.Smb -> src.path.substringAfterLast("/")
-            is PlaybackSource.Ftp -> src.path.substringAfterLast("/")
-            is PlaybackSource.Sftp -> src.path.substringAfterLast("/")
-            is PlaybackSource.Nfs -> src.path.substringAfterLast("/")
-            is PlaybackSource.Dlna -> src.title
-            is PlaybackSource.Webdav -> src.path.substringAfterLast("/")
-        }
+    internal fun resolveSourceTitle(src: PlaybackSource): String = playbackLauncher.resolveSourceTitle(src)
 
     fun playFile(
         filePath: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val resolvedSize = if (sizeBytes > 0L) sizeBytes else runCatching { File(filePath).length() }.getOrDefault(0L)
-        val source = PlaybackSource.LocalFile(filePath, resolvedSize)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = File(filePath).name)
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlayVideo(filePath, (resumeAtMs ?: 0L) / 1000f)
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playFile(filePath, sizeBytes, resumeAtMs)
 
-    // T7: URL HTTP(S) reusa o mesmo entry point que arquivo local — o
-    // Demuxer (Rust) despacha por esquema (ver rust/core/src/demuxer.rs).
     fun playUrl(
         url: String,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Http(url)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = url)
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlayVideo(url, (resumeAtMs ?: 0L) / 1000f)
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playUrl(url, resumeAtMs)
 
-    // T6.4: playback SMB tem entry point JNI dedicado porque as credenciais
-    // vao como parametros separados, nunca uma URI unica com senha embutida
-    // cruzando a fronteira JNI (ver nota em rust/bridge/src/network.rs).
     fun playSmb(
         server: com.tucavr.network.SmbServer,
         path: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Smb(server, path, sizeBytes)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = path.substringAfterLast('/'))
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlaySmb(
-            server.host,
-            server.port,
-            server.share,
-            path,
-            server.username,
-            server.password,
-            server.domain,
-            (resumeAtMs ?: 0L) / 1000f,
-        )
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playSmb(server, path, sizeBytes, resumeAtMs)
 
-    // T6.4: mesma logica de playSmb acima, so que sem `share`/`domain` (FTP
-    // nao tem esses conceitos).
     fun playFtp(
         server: com.tucavr.network.FtpServer,
         path: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Ftp(server, path, sizeBytes)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = path.substringAfterLast('/'))
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlayFtp(server.host, server.port, path, server.username, server.password, (resumeAtMs ?: 0L) / 1000f)
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playFtp(server, path, sizeBytes, resumeAtMs)
 
-    // T6.4: mesma logica acima, com `privateKey` (conteudo PEM, ver
-    // `com.tucavr.network.SftpServer`) no lugar de `share`/`domain`.
     fun playSftp(
         server: com.tucavr.network.SftpServer,
         path: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Sftp(server, path, sizeBytes)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = path.substringAfterLast('/'))
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlaySftp(
-            server.host,
-            server.port,
-            path,
-            server.username,
-            server.password,
-            server.privateKey ?: "",
-            server.hostKeyFingerprint ?: "",
-            (resumeAtMs ?: 0L) / 1000f,
-        )
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playSftp(server, path, sizeBytes, resumeAtMs)
 
-    // T5.4: playback NFS
     fun playNfs(
         server: com.tucavr.network.SavedServer,
         path: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Nfs(server, path, sizeBytes)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = path.substringAfterLast('/'))
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlayNfs(server.host, server.port, server.path, path, 3, (resumeAtMs ?: 0L) / 1000f)
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playNfs(server, path, sizeBytes, resumeAtMs)
 
-    // T7.4: playback DLNA
     fun playDlna(
         server: com.tucavr.network.SavedServer,
         title: String,
         url: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Dlna(server, title, url, sizeBytes)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = title)
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
-        nativePlayVideo(url, (resumeAtMs ?: 0L) / 1000f)
-        requestUiPanelHidden()
-    }
+    ) = playbackLauncher.playDlna(server, title, url, sizeBytes, resumeAtMs)
 
-    // T3.2/T3.4: playback WebDAV
     fun playWebdav(
         server: com.tucavr.network.SavedServer,
         path: String,
         sizeBytes: Long = 0L,
         resumeAtMs: Long? = null,
-    ) {
-        val source = PlaybackSource.Webdav(server, path, sizeBytes)
-        if (consumeSecondScreenPick(source)) return
-        updateCurrentPlaybackSource(source)
-        startSession(source)
-        historyTracker.startTracking(source, title = path.substringAfterLast('/'))
-        controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-        applyFormat3dOverride(source)
+    ) = playbackLauncher.playWebdav(server, path, sizeBytes, resumeAtMs)
 
-        val password = com.tucavr.network.ServerCredentialStore.getInstance(this).getPassword(server.id)
-        var useHttps = false
-        var acceptInvalidCerts = false
-        if (!server.extraJson.isNullOrEmpty()) {
-            try {
-                val json = org.json.JSONObject(server.extraJson)
-                useHttps = json.optBoolean("useHttps", false)
-                acceptInvalidCerts = json.optBoolean("acceptInvalidCerts", false)
-            } catch (e: Exception) {
-                // Ignora erro de parse, usa defaults
-            }
-        }
-
-        nativePlayWebdav(
-            server.host,
-            server.port,
-            server.path,
-            path,
-            server.username,
-            password,
-            useHttps,
-            acceptInvalidCerts,
-            (resumeAtMs ?: 0L) / 1000f,
-        )
-        requestUiPanelHidden()
-    }
-
-    private fun processVideoUri(uri: Uri) {
-        try {
-            val pfd = contentResolver.openFileDescriptor(uri, "r")
-            if (pfd != null) {
-                val fd = pfd.detachFd()
-                val fdPath = "/proc/self/fd/$fd"
-                val source = PlaybackSource.LocalFile(fdPath, 0L)
-                updateCurrentPlaybackSource(source)
-                controlsPresentation?.updateTitle(currentPlaybackSource?.let { resolveSourceTitle(it) } ?: "Desconhecido")
-                applyFormat3dOverride(source)
-                nativePlayVideo(fdPath, 0f)
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    /**
-     * Encerra a reprodução do vídeo atual: salva a posição no histórico,
-     * para o pipeline nativo de áudio/decodificação/renderização, oculta
-     * a barra de controles e reabre o painel Home (navegador de arquivos).
-     */
-    fun stopPlayback() {
-        runOnUiThread {
-            ambientAudioManager.setDucked(false)
-            currentPlaybackSource?.let {
-                historyTracker.flushProgress(lastMediaProgressCurrent, lastMediaProgressTotal)
-            }
-            historyTracker.stopTracking()
-            updateCurrentPlaybackSource(null)
-            currentSessionId = null
-            sessionStartRealtimeMs = 0L
-            VRLog.activeSessionId = null
-            DebugTelemetryExporter.onSessionEnded()
-            debugEventLogWriter.close()
-            lastMediaProgressCurrent = 0f
-            lastMediaProgressTotal = 0f
-            secondScreenPickPending = false
-            closeSecondScreen()
-            // closeSecondScreen skips the refresh when only a pick was pending.
-            controlsPresentation?.updateSecondScreenButton()
-            nativeStopVideo()
-            controlsPresentation?.resetPlaybackState()
-            val shouldReturnToBrowser = returnToBrowserOnPlaybackExit
-            returnToBrowserOnPlaybackExit = false
-            // Se a Activity estiver finalizando ou destruída, não tenta recarregar painéis
-            if (!isFinishing && !isDestroyed) {
-                if (shouldReturnToBrowser) {
-                    resumeBrowserSession()
-                } else {
-                    nativeRequestUiPanelVisible()
-                    presentation?.popPlayer()
-                    presentation?.loadFiles()
-                    presentation?.onPlaybackStopped()
-                }
-            }
-        }
-    }
+    fun stopPlayback() = playbackLauncher.stopPlayback()
 
     external fun nativePlayVideo(
         path: String,
@@ -2380,15 +1839,7 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    /**
-     * Exibe o modal de configurações e estilo do Passthrough no 3º Quad dedicado frontal (VRModalPresentation).
-     */
-    fun openPassthroughSettingsModal() {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showPassthroughSettingsModal()
-        }
-    }
+    fun openPassthroughSettingsModal() = modals.openPassthroughSettingsModal()
 
     /**
      * Executa a auto-detecção da cor de fundo de chroma key para o vídeo em reprodução.
@@ -2439,15 +1890,7 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    /**
-     * Exibe o modal de seleção de Ambientes Virtuais 3D no 3º Quad dedicado frontal (VRModalPresentation).
-     */
-    fun openEnvironmentSelectorModal() {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showEnvironmentSelectorModal()
-        }
-    }
+    fun openEnvironmentSelectorModal() = modals.openEnvironmentSelectorModal()
 
     val ambientAudioManager: AmbientAudioManager by lazy { AmbientAudioManager(this) }
 
@@ -2489,7 +1932,7 @@ class VRActivity : NativeActivity() {
                     transform.scaleY,
                 )
             }
-            if (secondScreenOpen) applySecondScreenTransform(environmentId)
+            if (secondScreenOpen) secondScreen.applySecondScreenTransform(environmentId)
 
             val volume = EnvironmentRegistry.get(environmentId)?.ambientVolume ?: 0.0f
             if (volume > 0.0f) {
@@ -2517,44 +1960,11 @@ class VRActivity : NativeActivity() {
         nativeRecenter()
     }
 
-    /**
-     * Fecha o modal frontal flutuante (3º Quad).
-     */
-    fun dismissModalPanel() {
-        runOnUiThread {
-            nativeHideModalPanel()
-            modalPresentation?.dismissModal()
-        }
-    }
+    fun dismissModalPanel() = modals.dismissModalPanel()
 
-    fun openBrowserSession() {
-        runOnUiThread {
-            returnToBrowserOnPlaybackExit = false
-            browserPresentation?.navigateToHome()
-            nativeSetBrowserActive(true)
-        }
-    }
+    fun openBrowserSession() = browserSession.openBrowserSession()
 
-    fun closeBrowserSession() {
-        runOnUiThread {
-            returnToBrowserOnPlaybackExit = false
-            nativeSetBrowserActive(false)
-            browserPresentation?.navigateToHome()
-            if (currentPlaybackSource == null && !isFinishing && !isDestroyed) {
-                nativeRequestUiPanelVisible()
-            }
-        }
-    }
-
-    private fun suspendBrowserForPlayback() {
-        nativeSetBrowserActive(false)
-        browserPresentation?.suspendForPlayback()
-    }
-
-    private fun resumeBrowserSession() {
-        browserPresentation?.resumeFromPlayback()
-        nativeSetBrowserActive(true)
-    }
+    fun closeBrowserSession() = browserSession.closeBrowserSession()
 
     fun setBrowserGeometryMode(isCurved: Boolean) {
         nativeSetBrowserGeometryMode(isCurved)
@@ -2564,135 +1974,34 @@ class VRActivity : NativeActivity() {
 
     fun openUrlInMetaBrowser(url: String): Boolean = com.tucavr.browser.engine.MetaBrowserLauncher.openInMetaBrowser(this, url)
 
-    fun playBrowserMedia(url: String) {
-        runOnUiThread {
-            returnToBrowserOnPlaybackExit = true
-            suspendBrowserForPlayback()
-            browserDrivenStart = true
-            try {
-                playUrl(url)
-            } finally {
-                browserDrivenStart = false
-            }
-        }
-    }
+    fun playBrowserMedia(url: String) = browserSession.playBrowserMedia(url)
 
-    val modalStatsCoordinator = ModalStatsCoordinator()
+    val modalStatsCoordinator: ModalStatsCoordinator
+        get() = modals.modalStatsCoordinator
 
     val debugStatsMode: DebugStatsDisplayMode
-        get() = modalStatsCoordinator.debugStatsMode
+        get() = modals.debugStatsMode
 
     val statsTelemetryListeners = mutableListOf<(String) -> Unit>()
 
-    private fun prepareCenteredModal() {
-        modalStatsCoordinator.prepareForCenteredModal()
-        nativeSetModalDocked(
-            modalStatsCoordinator.isModalDocked,
-            modalStatsCoordinator.dockedAzimuthDeg,
-        )
-        nativeShowModalPanel()
-    }
+    fun cycleDebugStatsMode() = modals.cycleDebugStatsMode()
 
-    /**
-     * Alterna o modo de exibição de estatísticas técnicas no ciclo de 3 estados (#99):
-     * CLOSED -> COMPACT -> FULL -> CLOSED.
-     */
-    fun cycleDebugStatsMode() {
-        runOnUiThread {
-            when (modalStatsCoordinator.cycleMode()) {
-                DebugStatsDisplayMode.COMPACT -> {
-                    nativeSetModalDocked(
-                        modalStatsCoordinator.isModalDocked,
-                        modalStatsCoordinator.dockedAzimuthDeg,
-                    )
-                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-                    nativeShowModalPanel()
-                    modalPresentation?.showCompactDebugStats()
-                    presentation?.hideFullDebugStats()
-                }
-                DebugStatsDisplayMode.FULL -> {
-                    modalPresentation?.dismissModal()
-                    nativeSetModalDocked(
-                        modalStatsCoordinator.isModalDocked,
-                        modalStatsCoordinator.dockedAzimuthDeg,
-                    )
-                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-                    nativeRequestUiPanelVisible()
-                    presentation?.showFullDebugStats()
-                }
-                DebugStatsDisplayMode.CLOSED -> {
-                    presentation?.hideFullDebugStats()
-                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-                    modalPresentation?.dismissModal()
-                }
-            }
-        }
-    }
+    fun onCompactStatsDismissed() = modals.onCompactStatsDismissed()
 
-    fun onCompactStatsDismissed() {
-        if (modalStatsCoordinator.onCompactStatsDismissed()) {
-            nativeSetModalDocked(
-                modalStatsCoordinator.isModalDocked,
-                modalStatsCoordinator.dockedAzimuthDeg,
-            )
-        }
-    }
+    fun onFullStatsDismissed() = modals.onFullStatsDismissed()
 
-    private fun dismissFullStats() {
-        presentation?.hideFullDebugStats()
-        onFullStatsDismissed()
-    }
+    fun onModalDismissedFromNative() = modals.onModalDismissedFromNative()
 
-    fun onFullStatsDismissed() {
-        if (modalStatsCoordinator.onFullStatsDismissed()) {
-            nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-        }
-    }
+    fun openDebugStatsModal() = modals.openDebugStatsModal()
 
-    fun onModalDismissedFromNative() {
-        if (modalStatsCoordinator.onModalDismissedFromNative()) {
-            nativeSetModalDocked(
-                modalStatsCoordinator.isModalDocked,
-                modalStatsCoordinator.dockedAzimuthDeg,
-            )
-        }
-    }
+    fun switchAudioTrack(ordinal: Int) = playbackLauncher.switchAudioTrack(ordinal)
 
-    /**
-     * Exibe o modal de Estatísticas Técnicas no ciclo de 3 estados (ou modal frontal avulso).
-     */
-    fun openDebugStatsModal() {
-        cycleDebugStatsMode()
-    }
-
-    /**
-     * Aplica uma nova trilha de áudio e atualiza a reprodução imediatamente caso ativa.
-     */
-    fun switchAudioTrack(ordinal: Int) {
-        currentAudioTrackOrdinal = ordinal
-        nativeSetAudioTrack(ordinal)
-        if (currentPlaybackSource != null && lastMediaProgressCurrent > 0f) {
-            nativeSeekVideo(lastMediaProgressCurrent)
-        }
-    }
-
-    /**
-     * Exibe o prompt de confirmação de retomada ("Retomar de XX:XX?") no 3º Quad frontal (VRModalPresentation).
-     */
     fun openResumePromptModal(
         entry: com.tucavr.history.PlaybackHistory,
         onResume: () -> Unit,
         onRestart: () -> Unit,
-    ) {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showResumePromptModal(entry, onResume, onRestart)
-        }
-    }
+    ) = modals.openResumePromptModal(entry, onResume, onRestart)
 
-    /**
-     * Exibe o modal de confirmação de exclusão no 3º Quad frontal (VRModalPresentation).
-     */
     fun openConfirmDeleteModal(
         title: String,
         message: String,
@@ -2700,31 +2009,9 @@ class VRActivity : NativeActivity() {
         cancelText: String = localizedContext().getString(R.string.network_delete_server_cancel),
         onCancel: () -> Unit = {},
         onConfirm: () -> Unit,
-    ) {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showConfirmDeleteModal(
-                title = title,
-                message = message,
-                confirmText = confirmText,
-                cancelText = cancelText,
-                onCancel = onCancel,
-                onConfirm = onConfirm,
-            )
-        }
-    }
+    ) = modals.openConfirmDeleteModal(title, message, confirmText, cancelText, onCancel, onConfirm)
 
-    /**
-     * Exibe o modal de fila de reprodução / playlist no 3º Quad frontal (VRModalPresentation).
-     */
-    fun openPlaylistModal() {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showPlaylistModal(playlistQueueManager) { index ->
-                playlistQueueManager.skipTo(index)
-            }
-        }
-    }
+    fun openPlaylistModal() = modals.openPlaylistModal()
 
     /**
      * Inicia a reprodução sequencial de uma playlist.
@@ -2737,46 +2024,7 @@ class VRActivity : NativeActivity() {
         playlistQueueManager.startPlaylist(playlist, items, startIndex)
     }
 
-    /**
-     * Toca um item da playlist na sessão OpenXR / Rust.
-     */
-    fun playPlaylistItem(item: PlaylistItem) {
-        CoroutineScope(Dispatchers.Main).launch {
-            val smbStore = SmbCredentialStore.getInstance(this@VRActivity)
-            val ftpStore = FtpCredentialStore.getInstance(this@VRActivity)
-            val sftpStore = SftpCredentialStore.getInstance(this@VRActivity)
-            val savedServerDao = AppDatabase.getInstance(this@VRActivity).savedServerDao()
-            val source =
-                withContext(Dispatchers.IO) {
-                    item.toPlaybackSource(smbStore, ftpStore, sftpStore, savedServerDao)
-                }
-            if (source == null) {
-                // Item indisponível (servidor offline / desconhecido). Pular para o próximo sem crashar.
-                runOnUiThread {
-                    val text = localizedContext().getString(R.string.playlists_item_unavailable, item.title)
-                    Toast.makeText(this@VRActivity, text, Toast.LENGTH_SHORT).show()
-                    playlistQueueManager.playNext()
-                }
-                return@launch
-            }
-
-            queueDrivenStart = true
-            try {
-                when (source) {
-                    is PlaybackSource.LocalFile -> playFile(source.path, source.sizeBytes)
-                    is PlaybackSource.Http -> playUrl(source.url)
-                    is PlaybackSource.Smb -> playSmb(source.server, source.path, source.sizeBytes)
-                    is PlaybackSource.Nfs -> playNfs(source.server, source.path, source.sizeBytes)
-                    is PlaybackSource.Dlna -> playDlna(source.server, source.title, source.url, source.sizeBytes)
-                    is PlaybackSource.Ftp -> playFtp(source.server, source.path, source.sizeBytes)
-                    is PlaybackSource.Sftp -> playSftp(source.server, source.path, source.sizeBytes)
-                    is PlaybackSource.Webdav -> playWebdav(source.server, source.path, source.sizeBytes)
-                }
-            } finally {
-                queueDrivenStart = false
-            }
-        }
-    }
+    fun playPlaylistItem(item: PlaylistItem) = playbackLauncher.playPlaylistItem(item)
 
     fun getBatteryPercent(): Int {
         val intent = registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
