@@ -33,6 +33,21 @@ class PresentationLocaleGuardsTest {
     }
 
     @Test
+    fun `player bar builders build every view from the localized context they receive`() {
+        PLAYER_BAR_BUILDERS.forEach { path ->
+            val source = stripComments(read(path))
+            assertTrue("$path must take the localized context as uiContext (#371)", source.contains("uiContext: Context"))
+            val bareUses =
+                (BARE_CONTEXT.findAll(source) + BARE_GET_STRING.findAll(source)).map { lineOf(source, it.range.first) }.toList()
+            assertEquals(
+                "$path must build views and read strings only from uiContext (#371)",
+                emptyList<String>(),
+                bareUses,
+            )
+        }
+    }
+
+    @Test
     fun `compose presentation provides the localized context and can refresh it`() {
         val source = stripComments(read(BASE_COMPOSE_PRESENTATION))
         assertTrue(
@@ -182,6 +197,16 @@ class PresentationLocaleGuardsTest {
                 "com/tucavr/VRPresentation.kt",
                 "com/tucavr/VRControlsPresentation.kt",
                 "com/tucavr/VRModalPresentation.kt",
+            )
+
+        val PLAYER_BAR_BUILDERS =
+            listOf(
+                "com/tucavr/controls/ControlsTopRow.kt",
+                "com/tucavr/controls/ControlsTimelineRow.kt",
+                "com/tucavr/controls/ControlsButtonsRow.kt",
+                "com/tucavr/controls/ControlsLeftButtons.kt",
+                "com/tucavr/controls/ControlsCenterButtons.kt",
+                "com/tucavr/controls/ControlsRightButtons.kt",
             )
 
         // `context` read as Dialog.getContext(): not `x.context`, not a named argument or declaration.

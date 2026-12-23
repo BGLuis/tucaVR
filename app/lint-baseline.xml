@@ -2468,8 +2468,8 @@
         errorLine1="            text = &quot;100%&quot;"
         errorLine2="                    ~~~~">
         <location
-            file="src/main/java/com/tucavr/VRControlsPresentation.kt"
-            line="532"
+            file="src/main/java/com/tucavr/controls/ControlsTopRow.kt"
+            line="104"
             column="21"/>
     </issue>
 
@@ -2479,8 +2479,8 @@
         errorLine1="            text = &quot;12:00&quot;"
         errorLine2="                    ~~~~~">
         <location
-            file="src/main/java/com/tucavr/VRControlsPresentation.kt"
-            line="550"
+            file="src/main/java/com/tucavr/controls/ControlsTopRow.kt"
+            line="126"
             column="21"/>
     </issue>
 
@@ -2490,8 +2490,8 @@
         errorLine1="            text = &quot;00:00&quot;"
         errorLine2="                    ~~~~~">
         <location
-            file="src/main/java/com/tucavr/VRControlsPresentation.kt"
-            line="853"
+            file="src/main/java/com/tucavr/controls/ControlsTimelineRow.kt"
+            line="43"
             column="21"/>
     </issue>
 
@@ -2501,8 +2501,8 @@
         errorLine1="            text = &quot;00:00&quot;"
         errorLine2="                    ~~~~~">
         <location
-            file="src/main/java/com/tucavr/VRControlsPresentation.kt"
-            line="933"
+            file="src/main/java/com/tucavr/controls/ControlsTimelineRow.kt"
+            line="105"
             column="21"/>
     </issue>
 
