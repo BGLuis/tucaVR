@@ -17,6 +17,17 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
+import com.tucavr.controls.ControlsCenterButtons
+import com.tucavr.controls.ControlsLeftButtons
+import com.tucavr.controls.ControlsRightButtons
+import com.tucavr.controls.ControlsTimelineRow
+import com.tucavr.controls.ControlsTopRow
+import com.tucavr.controls.createControlsButtonsRow
+import com.tucavr.controls.createControlsCenterButtons
+import com.tucavr.controls.createControlsLeftButtons
+import com.tucavr.controls.createControlsRightButtons
+import com.tucavr.controls.createControlsTimelineRow
+import com.tucavr.controls.createControlsTopRow
 import com.tucavr.designsystem.AudioTrackModal
 import com.tucavr.designsystem.EnvironmentSelectorModal
 import com.tucavr.designsystem.PlaylistModal
@@ -64,32 +75,13 @@ class VRControlsPresentation(
     private var currentVolume: Float = 1.0f
 
     private lateinit var popupContainer: FrameLayout
-    private lateinit var seekBar: SeekBar
-    private lateinit var scrubTooltip: TextView
-    private lateinit var batteryIcon: ImageView
-    private lateinit var batteryLabel: TextView
-    private lateinit var thermalIcon: ImageView
-    private lateinit var thermalLabel: TextView
-    private lateinit var qualityBadge: TextView
-    private lateinit var clockLabel: TextView
-    private lateinit var btnPlayPause: VoidIconButton
-    private lateinit var btnFormat: VoidIconButton
-    private lateinit var btnScreen: VoidIconButton
-    private lateinit var btnEnvironment: VoidIconButton
-    private lateinit var btnSubtitles: VoidIconButton
-    private lateinit var btnAudio: VoidIconButton
-    private lateinit var btnSpeed: TextView
-    private lateinit var btnVolume: VoidIconButton
-    private lateinit var btnDebugStats: VoidIconButton
-    private lateinit var btnPrevious: VoidIconButton
-    private lateinit var btnNext: VoidIconButton
-    private lateinit var btnQueue: VoidIconButton
-    private lateinit var btnSecondScreen: VoidIconButton
+    private lateinit var topRow: ControlsTopRow
+    private lateinit var timelineRow: ControlsTimelineRow
+    private lateinit var leftButtons: ControlsLeftButtons
+    private lateinit var centerButtons: ControlsCenterButtons
+    private lateinit var rightButtons: ControlsRightButtons
 
     private var hudReceiver: android.content.BroadcastReceiver? = null
-    private lateinit var timeLabel: TextView
-    private lateinit var titleLabel: TextView
-    private lateinit var totalTimeLabel: TextView
     private lateinit var loadingSpinner: ProgressBar
     private lateinit var scrubPreview: ImageView
     private var btnPassthrough: VoidIconButton? = null
@@ -125,6 +117,47 @@ class VRControlsPresentation(
             }
 
             override fun onModeChanged(mode: PlaybackMode) {}
+        }
+
+    private val seekBarListener =
+        object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(
+                p0: SeekBar?,
+                progress: Int,
+                fromUser: Boolean,
+            ) {
+                if (fromUser && totalDuration > 0) {
+                    val target = (progress.toFloat() / SEEK_BAR_MAX) * totalDuration
+                    val timeText = formatTime(target)
+                    if (viewCache.shouldWriteTime(timeText)) {
+                        timelineRow.timeLabel.text = timeText
+                    }
+                    updateTooltipPosition(progress)
+                    updateScrubPreview(target)
+                }
+            }
+
+            override fun onStartTrackingTouch(p0: SeekBar?) {
+                isDragging = true
+                timelineRow.scrubTooltip.visibility = View.VISIBLE
+                updateTooltipPosition(timelineRow.seekBar.progress)
+                startScrubPreview()
+            }
+
+            override fun onStopTrackingTouch(p0: SeekBar?) {
+                isDragging = false
+                timelineRow.scrubTooltip.visibility = View.GONE
+                stopScrubPreview()
+                lastSeekTime = System.currentTimeMillis()
+                if (totalDuration > 0) {
+                    val target = (timelineRow.seekBar.progress.toFloat() / SEEK_BAR_MAX) * totalDuration
+                    val timeText = formatTime(target)
+                    if (viewCache.shouldWriteTime(timeText)) {
+                        timelineRow.timeLabel.text = timeText
+                    }
+                    activity.nativeSeekVideo(target)
+                }
+            }
         }
 
     companion object {
@@ -197,27 +230,20 @@ class VRControlsPresentation(
     }
 
     private fun highlightActiveButton(activeType: ControlsMenuType?) {
-        if (::btnFormat.isInitialized) {
-            btnFormat.style = if (activeType == ControlsMenuType.FORMAT_3D) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+        if (::leftButtons.isInitialized) {
+            leftButtons.btnFormat.style =
+                if (activeType == ControlsMenuType.FORMAT_3D) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+            leftButtons.btnScreen.style = if (activeType == ControlsMenuType.SCREEN) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+            leftButtons.btnEnvironment.style =
+                if (activeType == ControlsMenuType.ENVIRONMENT) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+            leftButtons.btnQueue.style = if (activeType == ControlsMenuType.PLAYLIST) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
         }
-        if (::btnScreen.isInitialized) {
-            btnScreen.style = if (activeType == ControlsMenuType.SCREEN) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
-        }
-        if (::btnEnvironment.isInitialized) {
-            btnEnvironment.style = if (activeType == ControlsMenuType.ENVIRONMENT) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
-        }
-        if (::btnQueue.isInitialized) {
-            btnQueue.style = if (activeType == ControlsMenuType.PLAYLIST) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
-        }
-        if (::btnSubtitles.isInitialized) {
-            btnSubtitles.style = if (activeType == ControlsMenuType.SUBTITLES) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
-        }
-        if (::btnAudio.isInitialized) {
-            btnAudio.style = if (activeType == ControlsMenuType.AUDIO) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
-        }
-        if (::btnSpeed.isInitialized) {
+        if (::rightButtons.isInitialized) {
+            rightButtons.btnSubtitles.style =
+                if (activeType == ControlsMenuType.SUBTITLES) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+            rightButtons.btnAudio.style = if (activeType == ControlsMenuType.AUDIO) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
             val isActive = activeType == ControlsMenuType.SPEED
-            btnSpeed.background =
+            rightButtons.btnSpeed.background =
                 GradientDrawable().apply {
                     setColor(if (isActive) VoidTheme.colorAccent else VoidTheme.colorSurface)
                     cornerRadius = VoidTheme.dp(uiContext, 36f)
@@ -226,10 +252,8 @@ class VRControlsPresentation(
                         if (isActive) VoidTheme.colorAccent else VoidTheme.colorBorder,
                     )
                 }
-            btnSpeed.setTextColor(if (isActive) VoidTheme.colorBackground else VoidTheme.colorText)
-        }
-        if (::btnVolume.isInitialized) {
-            btnVolume.style = if (activeType == ControlsMenuType.VOLUME) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+            rightButtons.btnSpeed.setTextColor(if (isActive) VoidTheme.colorBackground else VoidTheme.colorText)
+            rightButtons.btnVolume.style = if (activeType == ControlsMenuType.VOLUME) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
         }
     }
 
@@ -446,8 +470,8 @@ class VRControlsPresentation(
     }
 
     private fun updateSpeedButtonLabel(speed: Float) {
-        if (::btnSpeed.isInitialized) {
-            btnSpeed.setTextIfChanged(formatSpeedText(speed))
+        if (::rightButtons.isInitialized) {
+            rightButtons.btnSpeed.setTextIfChanged(formatSpeedText(speed))
         }
     }
 
@@ -485,17 +509,17 @@ class VRControlsPresentation(
 
     fun updateTitle(title: String) {
         lastKnownTitle = title
-        if (::titleLabel.isInitialized) {
-            titleLabel.setTextIfChanged(title)
+        if (::topRow.isInitialized) {
+            topRow.titleLabel.setTextIfChanged(title)
         }
     }
 
     /** Active while the second screen is open or waiting for its source; a click then closes or cancels it. */
     fun updateSecondScreenButton() {
-        if (!::btnSecondScreen.isInitialized) return
+        if (!::leftButtons.isInitialized) return
         val engaged = activity.secondScreenOpen || activity.secondScreenPickPending
-        btnSecondScreen.style = if (engaged) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
-        btnSecondScreen.contentDescription =
+        leftButtons.btnSecondScreen.style = if (engaged) VoidButtonStyle.ACTIVE else VoidButtonStyle.SECONDARY
+        leftButtons.btnSecondScreen.contentDescription =
             uiContext.getString(
                 if (activity.secondScreenOpen) R.string.player_btn_second_screen_close else R.string.player_btn_second_screen_open,
             )
@@ -507,20 +531,18 @@ class VRControlsPresentation(
         lastKnownTitle = ""
         lastKnownIsLoading = false
         lastKnownIsPlaying = false
-        if (::timeLabel.isInitialized) timeLabel.text = "00:00"
-        if (::totalTimeLabel.isInitialized) totalTimeLabel.text = "00:00"
-        if (::titleLabel.isInitialized) titleLabel.text = ""
-        if (::scrubTooltip.isInitialized) {
-            scrubTooltip.visibility = View.GONE
-        }
-        if (::seekBar.isInitialized) {
-            seekBar.progress = 0
-            seekBar.secondaryProgress = 0
+        if (::timelineRow.isInitialized) timelineRow.timeLabel.text = "00:00"
+        if (::timelineRow.isInitialized) timelineRow.totalTimeLabel.text = "00:00"
+        if (::topRow.isInitialized) topRow.titleLabel.text = ""
+        if (::timelineRow.isInitialized) {
+            timelineRow.scrubTooltip.visibility = View.GONE
+            timelineRow.seekBar.progress = 0
+            timelineRow.seekBar.secondaryProgress = 0
         }
         totalDuration = 0f
         lastKnownCurrentSec = 0f
-        if (::btnPlayPause.isInitialized) {
-            btnPlayPause.setImageResource(R.drawable.icon_play)
+        if (::centerButtons.isInitialized) {
+            centerButtons.btnPlayPause.setImageResource(R.drawable.icon_play)
         }
         if (::loadingSpinner.isInitialized) {
             loadingSpinner.visibility = View.GONE
@@ -536,37 +558,39 @@ class VRControlsPresentation(
         lastKnownCurrentSec = currentSec
         if (!isDragging && totalSec > 0 && (System.currentTimeMillis() - lastSeekTime > 800)) {
             val progress = ((currentSec / totalSec) * SEEK_BAR_MAX).toInt()
-            if (::seekBar.isInitialized && viewCache.shouldWriteProgress(progress)) {
-                seekBar.progress = progress
+            if (::timelineRow.isInitialized && viewCache.shouldWriteProgress(progress)) {
+                timelineRow.seekBar.progress = progress
             }
             val timeText = formatTime(currentSec)
-            if (::timeLabel.isInitialized && viewCache.shouldWriteTime(timeText)) {
-                timeLabel.text = timeText
+            if (::timelineRow.isInitialized && viewCache.shouldWriteTime(timeText)) {
+                timelineRow.timeLabel.text = timeText
             }
         }
-        if (::totalTimeLabel.isInitialized) {
+        if (::timelineRow.isInitialized) {
             val totalTimeText = formatTime(totalSec)
             if (viewCache.shouldWriteTotalTime(totalTimeText)) {
-                totalTimeLabel.text = totalTimeText
+                timelineRow.totalTimeLabel.text = totalTimeText
             }
         }
         lastKnownMode = activity.nativeGet3DMode()
     }
 
     fun updateBufferedProgress(bufferedAheadSec: Float) {
-        if (!::seekBar.isInitialized || totalDuration <= 0f) return
+        if (!::timelineRow.isInitialized || totalDuration <= 0f) return
         val bufferedEndSec = (lastKnownCurrentSec + bufferedAheadSec).coerceAtMost(totalDuration)
-        seekBar.secondaryProgress = ((bufferedEndSec / totalDuration) * SEEK_BAR_MAX).toInt().coerceIn(0, SEEK_BAR_MAX)
+        timelineRow.seekBar.secondaryProgress = ((bufferedEndSec / totalDuration) * SEEK_BAR_MAX).toInt().coerceIn(0, SEEK_BAR_MAX)
     }
 
     fun onDebugStatsFlagChanged(enabled: Boolean) {
-        if (::btnDebugStats.isInitialized) {
-            btnDebugStats.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (::rightButtons.isInitialized) {
+            rightButtons.btnDebugStats.visibility = if (enabled) View.VISIBLE else View.GONE
         }
     }
 
     fun onThermalStateChanged(state: ThermalMonitor.ThermalState) {
-        if (!::thermalIcon.isInitialized || !::thermalLabel.isInitialized) return
+        if (!::topRow.isInitialized) return
+        val thermalIcon = topRow.thermalIcon
+        val thermalLabel = topRow.thermalLabel
         when (state.level) {
             ThermalMonitor.ThermalLevel.NORMAL,
             ThermalMonitor.ThermalLevel.LIGHT,
@@ -607,7 +631,8 @@ class VRControlsPresentation(
         level: String,
         reason: String,
     ) {
-        if (!::qualityBadge.isInitialized) return
+        if (!::topRow.isInitialized) return
+        val qualityBadge = topRow.qualityBadge
         when (level) {
             "ULTRA", "HIGH" -> {
                 qualityBadge.visibility = View.GONE
@@ -643,17 +668,17 @@ class VRControlsPresentation(
         if (::loadingSpinner.isInitialized && loadingSpinner.visibility != targetLoadingVisibility) {
             loadingSpinner.visibility = targetLoadingVisibility
         }
-        if (viewCache.shouldWritePlaying(isPlaying) && ::btnPlayPause.isInitialized) {
-            btnPlayPause.setImageResource(if (isPlaying) R.drawable.icon_pause else R.drawable.icon_play)
+        if (viewCache.shouldWritePlaying(isPlaying) && ::centerButtons.isInitialized) {
+            centerButtons.btnPlayPause.setImageResource(if (isPlaying) R.drawable.icon_pause else R.drawable.icon_play)
         }
     }
 
     fun updatePlaylistVisibility() {
         val isPlaylistActive = activity.playlistQueueManager.currentPlaylist != null
         val vis = if (isPlaylistActive) View.VISIBLE else View.GONE
-        if (::btnPrevious.isInitialized) btnPrevious.visibility = vis
-        if (::btnNext.isInitialized) btnNext.visibility = vis
-        if (::btnQueue.isInitialized) btnQueue.visibility = vis
+        if (::centerButtons.isInitialized) centerButtons.btnPrevious.visibility = vis
+        if (::centerButtons.isInitialized) centerButtons.btnNext.visibility = vis
+        if (::leftButtons.isInitialized) leftButtons.btnQueue.visibility = vis
     }
 
     private fun isSphereMode(mode: Int) = ScreenFormatCatalog.isSpherical(mode)
@@ -669,7 +694,7 @@ class VRControlsPresentation(
                         // The strip usually lands while the thumb is held still, and the preview was
                         // only drawn on the next progress change: draw the frame under the thumb now.
                         if (networkScrubStrip != null && isDragging && totalDuration > 0) {
-                            updateScrubPreview((seekBar.progress.toFloat() / SEEK_BAR_MAX) * totalDuration)
+                            updateScrubPreview((timelineRow.seekBar.progress.toFloat() / SEEK_BAR_MAX) * totalDuration)
                         }
                     }
             }
@@ -753,7 +778,9 @@ class VRControlsPresentation(
     private fun formatTime(seconds: Float): String = formatPlaybackTime(seconds, totalDuration)
 
     private fun updateTooltipPosition(progress: Int) {
-        if (totalDuration <= 0f || !::scrubTooltip.isInitialized || !::seekBar.isInitialized) return
+        if (totalDuration <= 0f || !::timelineRow.isInitialized) return
+        val seekBar = timelineRow.seekBar
+        val scrubTooltip = timelineRow.scrubTooltip
         val targetSec = (progress.toFloat() / SEEK_BAR_MAX) * totalDuration
         scrubTooltip.text = formatTime(targetSec)
 
@@ -796,7 +823,7 @@ class VRControlsPresentation(
                             val pct = (level * 100) / scale
                             lastKnownBatteryPercent = pct
                             lastKnownIsCharging = isCharging
-                            if (::batteryLabel.isInitialized) batteryLabel.text = "$pct%"
+                            if (::topRow.isInitialized) topRow.batteryLabel.text = "$pct%"
 
                             val iconRes =
                                 when {
@@ -806,7 +833,7 @@ class VRControlsPresentation(
                                     pct > 15 -> R.drawable.icon_battery_low
                                     else -> R.drawable.icon_battery_empty
                                 }
-                            if (::batteryIcon.isInitialized) batteryIcon.setImageResource(iconRes)
+                            if (::topRow.isInitialized) topRow.batteryIcon.setImageResource(iconRes)
 
                             val color =
                                 if (!isCharging && pct <= 15) {
@@ -814,19 +841,19 @@ class VRControlsPresentation(
                                 } else {
                                     VoidTheme.colorText
                                 }
-                            if (::batteryIcon.isInitialized) batteryIcon.setColorFilter(color)
-                            if (::batteryLabel.isInitialized) batteryLabel.setTextColor(color)
+                            if (::topRow.isInitialized) topRow.batteryIcon.setColorFilter(color)
+                            if (::topRow.isInitialized) topRow.batteryLabel.setTextColor(color)
                         }
                     } else if (intent.action == android.content.Intent.ACTION_TIME_TICK) {
                         val sdf = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                        if (::clockLabel.isInitialized) clockLabel.text = sdf.format(java.util.Date())
+                        if (::topRow.isInitialized) topRow.clockLabel.text = sdf.format(java.util.Date())
                     }
                 }
             }
         uiContext.registerReceiver(hudReceiver, filter)
 
         val sdf = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-        if (::clockLabel.isInitialized) clockLabel.text = sdf.format(java.util.Date())
+        if (::topRow.isInitialized) topRow.clockLabel.text = sdf.format(java.util.Date())
         onThermalStateChanged(activity.thermalMonitor.currentState)
         activity.playlistQueueManager.addListener(playlistListener)
         updatePlaylistVisibility()
@@ -845,10 +872,6 @@ class VRControlsPresentation(
             FrameLayout(uiContext).apply {
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             }
-
-        val minButtonPx = VoidTheme.dpToPx(uiContext, MIN_INTERACTIVE_BUTTON_DP)
-        val primaryButtonPx = VoidTheme.dpToPx(uiContext, PRIMARY_INTERACTIVE_BUTTON_DP)
-        val secondaryIconPx = minButtonPx
 
         // Popup Container: placed right above the player bar
         popupContainer =
@@ -892,627 +915,38 @@ class VRControlsPresentation(
             }
 
         // --- Row 1: Top (Stop, Title, Battery & Clock) ---
-        val topRow =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams =
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        bottomMargin = VoidTheme.dpToPx(uiContext, 8f)
-                    }
-            }
-
-        val btnClose =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_x,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                val closeSize = VoidTheme.dpToPx(uiContext, 56f)
-                minimumWidth = closeSize
-                minimumHeight = closeSize
-                layoutParams = LinearLayout.LayoutParams(closeSize, closeSize)
-                contentDescription = uiContext.getString(R.string.player_btn_stop)
-                setOnClickListener { activity.stopPlayback() }
-            }
-        topRow.addView(btnClose)
-
-        titleLabel =
-            TextView(uiContext).apply {
-                text = ""
-                typeface = VoidTheme.typefaceTitle
-                textSize = 22f
-                setTextColor(VoidTheme.colorText)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                layoutParams =
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        setMargins(VoidTheme.dpToPx(uiContext, 14f), 0, VoidTheme.dpToPx(uiContext, 14f), 0)
-                    }
-            }
-        topRow.addView(titleLabel)
-
-        val statusBadge =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background =
-                    GradientDrawable().apply {
-                        setColor(VoidTheme.colorSurface)
-                        cornerRadius = VoidTheme.dp(uiContext, 16f)
-                    }
-                val padH = VoidTheme.dpToPx(uiContext, 14f)
-                val padV = VoidTheme.dpToPx(uiContext, 8f)
-                setPadding(padH, padV, padH, padV)
-            }
-
-        batteryIcon =
-            ImageView(uiContext).apply {
-                setImageResource(R.drawable.icon_battery_full)
-                setColorFilter(VoidTheme.colorText)
-                val iconSize = VoidTheme.dpToPx(uiContext, 28f)
-                layoutParams =
-                    LinearLayout.LayoutParams(iconSize, iconSize).apply {
-                        rightMargin = VoidTheme.dpToPx(uiContext, 8f)
-                    }
-            }
-        statusBadge.addView(batteryIcon)
-
-        batteryLabel =
-            TextView(uiContext).apply {
-                text = "100%"
-                typeface = VoidTheme.typefaceMono
-                textSize = 18f
-                setTextColor(VoidTheme.colorText)
-                setPadding(0, 0, VoidTheme.dpToPx(uiContext, 14f), 0)
-            }
-        statusBadge.addView(batteryLabel)
-
-        val clockIcon =
-            ImageView(uiContext).apply {
-                setImageResource(R.drawable.icon_clock)
-                setColorFilter(VoidTheme.colorText)
-                val iconSize = VoidTheme.dpToPx(uiContext, 28f)
-                layoutParams =
-                    LinearLayout.LayoutParams(iconSize, iconSize).apply {
-                        rightMargin = VoidTheme.dpToPx(uiContext, 8f)
-                    }
-            }
-        statusBadge.addView(clockIcon)
-
-        clockLabel =
-            TextView(uiContext).apply {
-                text = "12:00"
-                typeface = VoidTheme.typefaceMono
-                textSize = 18f
-                setTextColor(VoidTheme.colorText)
-            }
-        statusBadge.addView(clockLabel)
-
-        thermalIcon =
-            ImageView(uiContext).apply {
-                setImageResource(R.drawable.icon_thermal)
-                setColorFilter(VoidTheme.colorText)
-                val iconSize = VoidTheme.dpToPx(uiContext, 28f)
-                layoutParams =
-                    LinearLayout.LayoutParams(iconSize, iconSize).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 14f)
-                        rightMargin = VoidTheme.dpToPx(uiContext, 8f)
-                    }
-                visibility = View.GONE
-            }
-        statusBadge.addView(thermalIcon)
-
-        thermalLabel =
-            TextView(uiContext).apply {
-                text = ""
-                typeface = VoidTheme.typefaceMono
-                textSize = 18f
-                setTextColor(VoidTheme.colorText)
-                visibility = View.GONE
-            }
-        statusBadge.addView(thermalLabel)
-
-        qualityBadge =
-            TextView(uiContext).apply {
-                text = ""
-                typeface = VoidTheme.typefaceMono
-                textSize = 16f
-                setTextColor(VoidTheme.colorTextSecondary)
-                visibility = View.GONE
-                layoutParams =
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 12f)
-                    }
-            }
-        statusBadge.addView(qualityBadge)
-
-        topRow.addView(statusBadge)
-        barPanel.addView(topRow)
+        topRow = createControlsTopRow(uiContext, onStop = { activity.stopPlayback() })
+        barPanel.addView(topRow.view)
 
         // --- Row 2: Timeline (Seek) ---
-        val timelineRow =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                clipChildren = false
-                clipToPadding = false
-                layoutParams =
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        bottomMargin = VoidTheme.dpToPx(uiContext, 12f)
-                    }
-            }
-
-        timeLabel =
-            TextView(uiContext).apply {
-                text = "00:00"
-                typeface = VoidTheme.typefaceMono
-                textSize = 20f
-                setTextColor(VoidTheme.colorText)
-            }
-        timelineRow.addView(timeLabel)
-
-        val seekBarContainer =
-            FrameLayout(uiContext).apply {
-                layoutParams =
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                        setMargins(VoidTheme.dpToPx(uiContext, 16f), 0, VoidTheme.dpToPx(uiContext, 16f), 0)
-                    }
-                clipChildren = false
-                clipToPadding = false
-            }
-
-        scrubTooltip =
-            TextView(uiContext).apply {
-                typeface = VoidTheme.typefaceMono
-                textSize = 20f
-                setTextColor(VoidTheme.colorText)
-                gravity = Gravity.CENTER
-                val padH = VoidTheme.dpToPx(uiContext, 10f)
-                val padV = VoidTheme.dpToPx(uiContext, 4f)
-                setPadding(padH, padV, padH, padV)
-                background =
-                    GradientDrawable().apply {
-                        setColor(VoidTheme.colorSurfaceAlt)
-                        cornerRadius = VoidTheme.dp(uiContext, 6f)
-                        setStroke(VoidTheme.dpToPx(uiContext, 1.5f), VoidTheme.colorAccent)
-                    }
-                visibility = View.GONE
-                layoutParams =
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        Gravity.TOP or Gravity.START,
-                    )
-                translationY = -VoidTheme.dpToPx(uiContext, 38f).toFloat()
-            }
-        seekBarContainer.addView(scrubTooltip)
-
-        seekBar =
-            SeekBar(uiContext).apply {
-                layoutParams =
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER_VERTICAL,
-                    )
-                progressTintList = android.content.res.ColorStateList.valueOf(VoidTheme.colorAccent)
-                thumbTintList = android.content.res.ColorStateList.valueOf(VoidTheme.colorAccent)
-                max = SEEK_BAR_MAX
-                progress = 0
-                setOnSeekBarChangeListener(
-                    object : SeekBar.OnSeekBarChangeListener {
-                        override fun onProgressChanged(
-                            p0: SeekBar?,
-                            progress: Int,
-                            fromUser: Boolean,
-                        ) {
-                            if (fromUser && totalDuration > 0) {
-                                val target = (progress.toFloat() / SEEK_BAR_MAX) * totalDuration
-                                val timeText = formatTime(target)
-                                if (viewCache.shouldWriteTime(timeText)) {
-                                    timeLabel.text = timeText
-                                }
-                                updateTooltipPosition(progress)
-                                updateScrubPreview(target)
-                            }
-                        }
-
-                        override fun onStartTrackingTouch(p0: SeekBar?) {
-                            isDragging = true
-                            scrubTooltip.visibility = View.VISIBLE
-                            updateTooltipPosition(progress)
-                            startScrubPreview()
-                        }
-
-                        override fun onStopTrackingTouch(p0: SeekBar?) {
-                            isDragging = false
-                            scrubTooltip.visibility = View.GONE
-                            stopScrubPreview()
-                            lastSeekTime = System.currentTimeMillis()
-                            if (totalDuration > 0) {
-                                val target = (progress.toFloat() / SEEK_BAR_MAX) * totalDuration
-                                val timeText = formatTime(target)
-                                if (viewCache.shouldWriteTime(timeText)) {
-                                    timeLabel.text = timeText
-                                }
-                                activity.nativeSeekVideo(target)
-                            }
-                        }
-                    },
-                )
-            }
-        seekBarContainer.addView(seekBar)
-        timelineRow.addView(seekBarContainer)
-
-        totalTimeLabel =
-            TextView(uiContext).apply {
-                text = "00:00"
-                typeface = VoidTheme.typefaceMono
-                textSize = 20f
-                setTextColor(VoidTheme.colorText)
-            }
-        timelineRow.addView(totalTimeLabel)
-        barPanel.addView(timelineRow)
+        timelineRow = createControlsTimelineRow(uiContext, seekBarListener)
+        barPanel.addView(timelineRow.view)
 
         // --- Row 3: Buttons (Left, Center, Right) ---
-        val controlsRow =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams =
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    )
-            }
-
-        // Left Group: 3D format, Screen, Environment, Queue
-        val leftGroup =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-
-        btnFormat =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_3d_sbs,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams = LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx)
-                contentDescription = uiContext.getString(R.string.player_btn_format)
-                setOnClickListener { toggleMenu(ControlsMenuType.FORMAT_3D) }
-            }
-        leftGroup.addView(btnFormat)
-
-        btnScreen =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_2d,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_screen)
-                setOnClickListener { toggleMenu(ControlsMenuType.SCREEN) }
-            }
-        leftGroup.addView(btnScreen)
-
-        btnEnvironment =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_environment,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_environment)
-                setOnClickListener { toggleMenu(ControlsMenuType.ENVIRONMENT) }
-            }
-        leftGroup.addView(btnEnvironment)
-
-        btnSecondScreen =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_second_screen,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                // The GLES fallback build has no second screen.
-                visibility = if (BuildConfig.GRAPHICS_API == "VULKAN") View.VISIBLE else View.GONE
-                setOnClickListener { activity.onSecondScreenButtonClicked() }
-            }
-        leftGroup.addView(btnSecondScreen)
+        val isPlaylistActive = activity.playlistQueueManager.currentPlaylist != null
+        leftButtons = createControlsLeftButtons(uiContext, isPlaylistActive, ::toggleMenu) { activity.onSecondScreenButtonClicked() }
         updateSecondScreenButton()
 
-        btnQueue =
-            VoidIconButton(
+        centerButtons =
+            createControlsCenterButtons(
                 uiContext,
-                R.drawable.ic_view_list,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_playlist)
-                visibility = if (activity.playlistQueueManager.currentPlaylist != null) View.VISIBLE else View.GONE
-                setOnClickListener { toggleMenu(ControlsMenuType.PLAYLIST) }
-            }
-        leftGroup.addView(btnQueue)
+                isPlaylistActive = isPlaylistActive,
+                onPrevious = { activity.playlistQueueManager.playPrevious() },
+                onRewind = { activity.nativeSeekVideo(kotlin.math.max(0f, lastKnownCurrentSec - 10f)) },
+                onPlayPause = onPlayPause,
+                onForward = { activity.nativeSeekVideo(kotlin.math.min(totalDuration, lastKnownCurrentSec + 10f)) },
+                onNext = { activity.playlistQueueManager.playNext() },
+            )
 
-        controlsRow.addView(leftGroup)
-
-        // Flexible spacer between left and center
-        controlsRow.addView(
-            View(uiContext).apply {
-                layoutParams = LinearLayout.LayoutParams(0, 0, 1.0f)
-            },
-        )
-
-        // Center Group: Previous, -10s, Play/Pause (96px), +10s, Next
-        val centerGroup =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-
-        btnPrevious =
-            VoidIconButton(
+        rightButtons =
+            createControlsRightButtons(
                 uiContext,
-                R.drawable.icon_skip_back,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        rightMargin = VoidTheme.dpToPx(uiContext, 8f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_previous)
-                visibility = if (activity.playlistQueueManager.currentPlaylist != null) View.VISIBLE else View.GONE
-                setOnClickListener { activity.playlistQueueManager.playPrevious() }
-            }
-        centerGroup.addView(btnPrevious)
-
-        val btnRewind =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_skip_back,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams = LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx)
-                contentDescription = uiContext.getString(R.string.player_btn_rewind)
-                setOnClickListener {
-                    val newTarget = kotlin.math.max(0f, lastKnownCurrentSec - 10f)
-                    activity.nativeSeekVideo(newTarget)
-                }
-            }
-        centerGroup.addView(btnRewind)
-
-        btnPlayPause =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_pause,
-                VoidButtonStyle.PRIMARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = primaryButtonPx
-                minimumHeight = primaryButtonPx
-                layoutParams =
-                    LinearLayout.LayoutParams(primaryButtonPx, primaryButtonPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 16f)
-                        rightMargin = VoidTheme.dpToPx(uiContext, 16f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_play_pause)
-                setOnClickListener { onPlayPause() }
-            }
-        centerGroup.addView(btnPlayPause)
-
-        val btnForward =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_skip_forward,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams = LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx)
-                contentDescription = uiContext.getString(R.string.player_btn_forward)
-                setOnClickListener {
-                    val newTarget = kotlin.math.min(totalDuration, lastKnownCurrentSec + 10f)
-                    activity.nativeSeekVideo(newTarget)
-                }
-            }
-        centerGroup.addView(btnForward)
-
-        btnNext =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_skip_forward,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 8f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_next)
-                visibility = if (activity.playlistQueueManager.currentPlaylist != null) View.VISIBLE else View.GONE
-                setOnClickListener { activity.playlistQueueManager.playNext() }
-            }
-        centerGroup.addView(btnNext)
-
-        controlsRow.addView(centerGroup)
-
-        // Flexible spacer between center and right
-        controlsRow.addView(
-            View(uiContext).apply {
-                layoutParams = LinearLayout.LayoutParams(0, 0, 1.0f)
-            },
-        )
-
-        // Right Group: Subtitles, Audio, Speed, Volume, Stats
-        val rightGroup =
-            LinearLayout(uiContext).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-
-        btnSubtitles =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_subtitles,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams = LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx)
-                contentDescription = uiContext.getString(R.string.player_btn_subtitles)
-                setOnClickListener { toggleMenu(ControlsMenuType.SUBTITLES) }
-            }
-        rightGroup.addView(btnSubtitles)
-
-        btnAudio =
-            VoidIconButton(
-                uiContext,
-                R.drawable.ic_audio,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_audio)
-                setOnClickListener { toggleMenu(ControlsMenuType.AUDIO) }
-            }
-        rightGroup.addView(btnAudio)
-
-        btnSpeed =
-            TextView(uiContext).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                gravity = Gravity.CENTER
-                typeface = VoidTheme.typefaceMono
-                textSize = 18f
-                setTextColor(VoidTheme.colorText)
-                text = formatSpeedText(currentSpeed)
-                contentDescription = uiContext.getString(R.string.player_btn_speed)
-                background =
-                    GradientDrawable().apply {
-                        setColor(VoidTheme.colorSurface)
-                        cornerRadius = VoidTheme.dp(uiContext, 36f)
-                        setStroke(VoidTheme.dpToPx(uiContext, 1.5f), VoidTheme.colorBorder)
-                    }
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { toggleMenu(ControlsMenuType.SPEED) }
-            }
-        rightGroup.addView(btnSpeed)
-
-        btnVolume =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_volume_2,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_volume)
-                setOnClickListener { toggleMenu(ControlsMenuType.VOLUME) }
-            }
-        rightGroup.addView(btnVolume)
-
-        btnDebugStats =
-            VoidIconButton(
-                uiContext,
-                R.drawable.icon_stats,
-                VoidButtonStyle.SECONDARY,
-                isCircular = true,
-                isTransparent = true,
-            ).apply {
-                minimumWidth = secondaryIconPx
-                minimumHeight = secondaryIconPx
-                layoutParams =
-                    LinearLayout.LayoutParams(secondaryIconPx, secondaryIconPx).apply {
-                        leftMargin = VoidTheme.dpToPx(uiContext, 10f)
-                    }
-                contentDescription = uiContext.getString(R.string.player_btn_debug_stats)
-                visibility = if (activity.isDebugStatsEnabled) View.VISIBLE else View.GONE
-                setOnClickListener { activity.cycleDebugStatsMode() }
-            }
-        rightGroup.addView(btnDebugStats)
-
-        controlsRow.addView(rightGroup)
-        barPanel.addView(controlsRow)
+                speedText = formatSpeedText(currentSpeed),
+                isDebugStatsEnabled = activity.isDebugStatsEnabled,
+                onToggleMenu = ::toggleMenu,
+                onCycleDebugStats = { activity.cycleDebugStatsMode() },
+            )
+        barPanel.addView(createControlsButtonsRow(uiContext, leftButtons.view, centerButtons.view, rightButtons.view))
 
         overlay.addView(barPanel)
 
