@@ -325,7 +325,7 @@ graph LR
     DECODE_A_T -. "PTS Update" .-> DECODE_V_T
 ```
 
-Rust playback spawns exactly three threads: demux, video and audio. The `HwDecoder` is moved wholesale into the video thread (`rust/core/src/playback.rs`, `rust/core/src/decoder.rs`); there is no separate decoder or sync thread.
+Rust playback spawns exactly three threads: demux, video and audio. `PlaybackController::load_at` (`rust/core/src/playback.rs`) sets up the session, and each loop lives in its own file under `rust/core/src/playback/` (`demux_thread.rs`, `video_thread.rs`, `audio_thread.rs`). The `HwDecoder` is moved wholesale into the video thread (`rust/core/src/decoder.rs`); there is no separate decoder or sync thread.
 
 Those three threads exist once per player handle. The bridge keeps a fixed table of two `PlaybackController`s indexed by a `u32` handle (`media_logic::player_handles`). Handle 0 is the primary player, and every `extern "C"` function without a handle parameter acts on it. Handle 1 drives the second screen: it decodes video only, with no audio output and therefore no mixing, and it does not publish the thread ids that C++ registers with the XR runtime.
 

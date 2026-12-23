@@ -494,9 +494,9 @@ pub fn generate_strip(
 ///
 /// Recria o `HwDecoder` a cada posicao em vez de `flush()`. Medido no Quest 3: num 8K AV1, o
 /// `c2.qti.av1.decoder` sem Surface entrava em erro de driver depois do primeiro flush e so 2 das 4
-/// posicoes saiam (n = 11), contra 4 de 4 recriando. O `flush()` de `playback.rs` roda com Surface,
-/// outro caminho do driver. Recriar custa dezenas de ms por posicao, aceitavel numa trilha gerada
-/// em background.
+/// posicoes saiam (n = 11), contra 4 de 4 recriando. O `flush()` de
+/// `playback/video_thread.rs` roda com Surface, outro caminho do driver. Recriar custa dezenas de
+/// ms por posicao, aceitavel numa trilha gerada em background.
 fn generate_strip_hw(
     mut demuxer: Demuxer,
     video_stream_index: usize,

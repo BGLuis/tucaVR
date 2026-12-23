@@ -89,7 +89,7 @@ const BUFFER_TARGETS: media_logic::buffer_gate::BufferTargets =
 
 // Teto de bytes do buffer profundo pausado: nao e mais uma constante fixa
 // aqui — ver `media_logic::buffer_gate::paused_byte_ceiling_for_device`,
-// chamada no ponto de uso (dentro de `load_at`) com `DEVICE_TOTAL_MEMORY_BYTES`,
+// chamada no ponto de uso (em `demux_thread.rs`) com `DEVICE_TOTAL_MEMORY_BYTES`,
 // pra escalar pela RAM real do aparelho em vez de um numero cravado pro
 // Quest 3. So se aplica pausado (tocando, os alvos em segundos do
 // BUFFER_TARGETS acima já mantêm o consumo de memória pequeno o bastante
@@ -231,7 +231,7 @@ impl VideoFormatSpec {
 
 /// Subtrai `amount` de `counter` sem estourar por baixo (satura em 0) —
 /// usado pelos contadores de bytes enfileirados (`video_bytes_queued`/
-/// `audio_bytes_queued`, ver buffer_gate em `load_at`). Um `fetch_sub` cru
+/// `audio_bytes_queued`, ver buffer_gate em `demux_thread.rs`). Um `fetch_sub` cru
 /// faria wraparound silencioso pra perto de `u64::MAX` se o consumidor
 /// descontasse mais do que o produtor somou (ex.: corrida entre reset de
 /// sessão e uma última leitura em voo) — um teto de bytes lido como
@@ -413,7 +413,7 @@ pub struct PlaybackController {
     // thread de demux enfileirou com sucesso, publicado a cada pacote — DTS
     // e nao PTS de proposito, porque pacotes saem do demuxer em ORDEM DE
     // DECODE e com B-frames o PTS nao e monotonico nessa ordem (ver
-    // comentario no ponto de escrita, dentro de load_at). Usado tanto pelo
+    // comentario no ponto de escrita, em demux_thread.rs). Usado tanto pelo
     // proprio gate (calcular buffered_sec) quanto pelo getter exposto na
     // bridge (get_buffered_ahead_sec). Resetado em load_at()/seek()/EOF/
     // erro pra posicao de destino, senao um valor de sessao/epoca anterior
@@ -903,11 +903,11 @@ impl PlaybackController {
         self.video_bytes_queued.store(0, Ordering::Relaxed);
         self.audio_bytes_queued.store(0, Ordering::Relaxed);
 
-        // Safety backstop, no longer the main buffer control (that is the buffer_gate by
-        // duration/bytes, below): it only keeps a gate bug from using memory without bound.
-        // HLS/DASH size it by time, so that it holds the 8 s network target the ABR measures
-        // the buffer against (#183); 300 packets (~5 s at 60 fps) would stop the demux thread
-        // first and the gate would never report a full buffer.
+        // Safety backstop, no longer the main buffer control (that is the buffer_gate in
+        // demux_thread.rs, by duration/bytes): it only keeps a gate bug from using memory
+        // without bound. HLS/DASH size it by time, so that it holds the 8 s network target the
+        // ABR measures the buffer against (#183); 300 packets (~5 s at 60 fps) would stop the
+        // demux thread first and the gate would never report a full buffer.
         let (video_queue_capacity, audio_queue_capacity) = if demuxer.abr_buffer_level.is_some() {
             let target_sec = BUFFER_TARGETS.playing_network_sec;
             (
