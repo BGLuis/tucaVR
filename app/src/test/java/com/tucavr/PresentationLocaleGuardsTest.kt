@@ -225,6 +225,7 @@ class PresentationLocaleGuardsTest {
         val ACTIVITY_CLASSES =
             listOf(
                 "com/tucavr/DebugCommandReceiver.kt",
+                "com/tucavr/ModalCoordinator.kt",
             )
 
         // `context` read as Dialog.getContext(): not `x.context`, not a named argument or declaration.

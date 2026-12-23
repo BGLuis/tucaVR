@@ -66,7 +66,7 @@ import java.io.IOException
 
 class VRActivity : NativeActivity() {
     private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
-    private var presentation: VRPresentation? = null
+    internal var presentation: VRPresentation? = null
     private var xrSessionFocused = false
 
     private var controlsVirtualDisplay: android.hardware.display.VirtualDisplay? = null
@@ -78,6 +78,8 @@ class VRActivity : NativeActivity() {
     private var browserVirtualDisplay: android.hardware.display.VirtualDisplay? = null
     var browserPresentation: VRWebBrowserPresentation? = null
     var browserController: VRBrowserController? = null
+
+    internal val modals = ModalCoordinator(this)
 
     // ==================== TECLADO NATIVO (ver VRPresentation.buildVoidEditText) ====================
     // `nativeKeyboardProxy` e um EditText REAL, anexado direto na janela
@@ -1477,7 +1479,7 @@ class VRActivity : NativeActivity() {
 
         @JvmStatic
         fun dismissFullStatsFromNative(activity: VRActivity) {
-            activity.runOnUiThread { activity.dismissFullStats() }
+            activity.runOnUiThread { activity.modals.dismissFullStats() }
         }
 
         @JvmStatic
@@ -1718,9 +1720,9 @@ class VRActivity : NativeActivity() {
         if (!queueDrivenStart && !browserDrivenStart) {
             returnToBrowserOnPlaybackExit = false
             closeBrowserSession()
-            runOnUiThread { dismissFullStats() }
+            runOnUiThread { modals.dismissFullStats() }
         } else if (browserDrivenStart) {
-            runOnUiThread { dismissFullStats() }
+            runOnUiThread { modals.dismissFullStats() }
         }
         // T7.6: informa o idioma ativo para a auto-selecao de faixa de
         // legenda embutida (aplicada no proximo load nativo, se o usuario nao
@@ -2223,15 +2225,7 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    /**
-     * Exibe o modal de configurações e estilo do Passthrough no 3º Quad dedicado frontal (VRModalPresentation).
-     */
-    fun openPassthroughSettingsModal() {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showPassthroughSettingsModal()
-        }
-    }
+    fun openPassthroughSettingsModal() = modals.openPassthroughSettingsModal()
 
     /**
      * Executa a auto-detecção da cor de fundo de chroma key para o vídeo em reprodução.
@@ -2282,15 +2276,7 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    /**
-     * Exibe o modal de seleção de Ambientes Virtuais 3D no 3º Quad dedicado frontal (VRModalPresentation).
-     */
-    fun openEnvironmentSelectorModal() {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showEnvironmentSelectorModal()
-        }
-    }
+    fun openEnvironmentSelectorModal() = modals.openEnvironmentSelectorModal()
 
     val ambientAudioManager: AmbientAudioManager by lazy { AmbientAudioManager(this) }
 
@@ -2360,15 +2346,7 @@ class VRActivity : NativeActivity() {
         nativeRecenter()
     }
 
-    /**
-     * Fecha o modal frontal flutuante (3º Quad).
-     */
-    fun dismissModalPanel() {
-        runOnUiThread {
-            nativeHideModalPanel()
-            modalPresentation?.dismissModal()
-        }
-    }
+    fun dismissModalPanel() = modals.dismissModalPanel()
 
     fun openBrowserSession() {
         runOnUiThread {
@@ -2420,93 +2398,23 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    val modalStatsCoordinator = ModalStatsCoordinator()
+    val modalStatsCoordinator: ModalStatsCoordinator
+        get() = modals.modalStatsCoordinator
 
     val debugStatsMode: DebugStatsDisplayMode
-        get() = modalStatsCoordinator.debugStatsMode
+        get() = modals.debugStatsMode
 
     val statsTelemetryListeners = mutableListOf<(String) -> Unit>()
 
-    private fun prepareCenteredModal() {
-        modalStatsCoordinator.prepareForCenteredModal()
-        nativeSetModalDocked(
-            modalStatsCoordinator.isModalDocked,
-            modalStatsCoordinator.dockedAzimuthDeg,
-        )
-        nativeShowModalPanel()
-    }
+    fun cycleDebugStatsMode() = modals.cycleDebugStatsMode()
 
-    /**
-     * Alterna o modo de exibição de estatísticas técnicas no ciclo de 3 estados (#99):
-     * CLOSED -> COMPACT -> FULL -> CLOSED.
-     */
-    fun cycleDebugStatsMode() {
-        runOnUiThread {
-            when (modalStatsCoordinator.cycleMode()) {
-                DebugStatsDisplayMode.COMPACT -> {
-                    nativeSetModalDocked(
-                        modalStatsCoordinator.isModalDocked,
-                        modalStatsCoordinator.dockedAzimuthDeg,
-                    )
-                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-                    nativeShowModalPanel()
-                    modalPresentation?.showCompactDebugStats()
-                    presentation?.hideFullDebugStats()
-                }
-                DebugStatsDisplayMode.FULL -> {
-                    modalPresentation?.dismissModal()
-                    nativeSetModalDocked(
-                        modalStatsCoordinator.isModalDocked,
-                        modalStatsCoordinator.dockedAzimuthDeg,
-                    )
-                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-                    nativeRequestUiPanelVisible()
-                    presentation?.showFullDebugStats()
-                }
-                DebugStatsDisplayMode.CLOSED -> {
-                    presentation?.hideFullDebugStats()
-                    nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-                    modalPresentation?.dismissModal()
-                }
-            }
-        }
-    }
+    fun onCompactStatsDismissed() = modals.onCompactStatsDismissed()
 
-    fun onCompactStatsDismissed() {
-        if (modalStatsCoordinator.onCompactStatsDismissed()) {
-            nativeSetModalDocked(
-                modalStatsCoordinator.isModalDocked,
-                modalStatsCoordinator.dockedAzimuthDeg,
-            )
-        }
-    }
+    fun onFullStatsDismissed() = modals.onFullStatsDismissed()
 
-    private fun dismissFullStats() {
-        presentation?.hideFullDebugStats()
-        onFullStatsDismissed()
-    }
+    fun onModalDismissedFromNative() = modals.onModalDismissedFromNative()
 
-    fun onFullStatsDismissed() {
-        if (modalStatsCoordinator.onFullStatsDismissed()) {
-            nativeSetFullStatsActive(modalStatsCoordinator.isFullStatsActive)
-        }
-    }
-
-    fun onModalDismissedFromNative() {
-        if (modalStatsCoordinator.onModalDismissedFromNative()) {
-            nativeSetModalDocked(
-                modalStatsCoordinator.isModalDocked,
-                modalStatsCoordinator.dockedAzimuthDeg,
-            )
-        }
-    }
-
-    /**
-     * Exibe o modal de Estatísticas Técnicas no ciclo de 3 estados (ou modal frontal avulso).
-     */
-    fun openDebugStatsModal() {
-        cycleDebugStatsMode()
-    }
+    fun openDebugStatsModal() = modals.openDebugStatsModal()
 
     /**
      * Aplica uma nova trilha de áudio e atualiza a reprodução imediatamente caso ativa.
@@ -2519,23 +2427,12 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    /**
-     * Exibe o prompt de confirmação de retomada ("Retomar de XX:XX?") no 3º Quad frontal (VRModalPresentation).
-     */
     fun openResumePromptModal(
         entry: com.tucavr.history.PlaybackHistory,
         onResume: () -> Unit,
         onRestart: () -> Unit,
-    ) {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showResumePromptModal(entry, onResume, onRestart)
-        }
-    }
+    ) = modals.openResumePromptModal(entry, onResume, onRestart)
 
-    /**
-     * Exibe o modal de confirmação de exclusão no 3º Quad frontal (VRModalPresentation).
-     */
     fun openConfirmDeleteModal(
         title: String,
         message: String,
@@ -2543,31 +2440,9 @@ class VRActivity : NativeActivity() {
         cancelText: String = localizedContext().getString(R.string.network_delete_server_cancel),
         onCancel: () -> Unit = {},
         onConfirm: () -> Unit,
-    ) {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showConfirmDeleteModal(
-                title = title,
-                message = message,
-                confirmText = confirmText,
-                cancelText = cancelText,
-                onCancel = onCancel,
-                onConfirm = onConfirm,
-            )
-        }
-    }
+    ) = modals.openConfirmDeleteModal(title, message, confirmText, cancelText, onCancel, onConfirm)
 
-    /**
-     * Exibe o modal de fila de reprodução / playlist no 3º Quad frontal (VRModalPresentation).
-     */
-    fun openPlaylistModal() {
-        runOnUiThread {
-            prepareCenteredModal()
-            modalPresentation?.showPlaylistModal(playlistQueueManager) { index ->
-                playlistQueueManager.skipTo(index)
-            }
-        }
-    }
+    fun openPlaylistModal() = modals.openPlaylistModal()
 
     /**
      * Inicia a reprodução sequencial de uma playlist.
