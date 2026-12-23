@@ -70,7 +70,7 @@ class VRActivity : NativeActivity() {
     private var xrSessionFocused = false
 
     private var controlsVirtualDisplay: android.hardware.display.VirtualDisplay? = null
-    private var controlsPresentation: VRControlsPresentation? = null
+    internal var controlsPresentation: VRControlsPresentation? = null
 
     private var modalVirtualDisplay: android.hardware.display.VirtualDisplay? = null
     var modalPresentation: VRModalPresentation? = null
@@ -81,6 +81,7 @@ class VRActivity : NativeActivity() {
 
     internal val modals = ModalCoordinator(this)
     internal val browserSession = BrowserSessionCoordinator(this)
+    internal val secondScreen = SecondScreenCoordinator(this)
 
     // ==================== TECLADO NATIVO (ver VRPresentation.buildVoidEditText) ====================
     // `nativeKeyboardProxy` e um EditText REAL, anexado direto na janela
@@ -167,83 +168,21 @@ class VRActivity : NativeActivity() {
         }
     }
 
-    // Second video screen (#49): muted, flat, on the bridge's second player handle. Kotlin keeps only
-    // whether it is open; native owns its transform and frames.
-    var secondScreenOpen = false
-        private set
+    val secondScreenOpen: Boolean
+        get() = secondScreen.secondScreenOpen
 
-    /**
-     * Plays [path] (local file or http(s) URL) on the second screen, replacing its source when it is
-     * already open. False when the second player could not start; the GLES fallback build has no
-     * second screen at all.
-     */
-    fun openSecondScreen(path: String): Boolean {
-        if (BuildConfig.GRAPHICS_API != "VULKAN" || !nativeOpenSecondScreen(path)) return false
-        secondScreenOpen = true
-        applySecondScreenTransform()
-        controlsPresentation?.updateSecondScreenButton()
-        return true
-    }
+    val secondScreenPickPending: Boolean
+        get() = secondScreen.secondScreenPickPending
 
-    fun closeSecondScreen() {
-        if (!secondScreenOpen) return
-        nativeCloseSecondScreen()
-        secondScreenOpen = false
-        controlsPresentation?.updateSecondScreenButton()
-    }
+    fun openSecondScreen(path: String): Boolean = secondScreen.openSecondScreen(path)
 
-    // Set by the controls bar's second-screen button (#50): the next video the user picks in the file
-    // browser opens on the second screen instead of replacing the main one.
-    var secondScreenPickPending = false
-        private set
+    fun closeSecondScreen() = secondScreen.closeSecondScreen()
 
-    fun onSecondScreenButtonClicked() {
-        when {
-            secondScreenOpen -> closeSecondScreen()
-            secondScreenPickPending -> secondScreenPickPending = false
-            else -> {
-                secondScreenPickPending = true
-                showSecondScreenToast(R.string.player_second_screen_pick_hint)
-                nativeRequestUiPanelVisible()
-            }
-        }
-        controlsPresentation?.updateSecondScreenButton()
-    }
+    fun onSecondScreenButtonClicked() = secondScreen.onSecondScreenButtonClicked()
 
-    /**
-     * Takes [source] for a pending second-screen pick. True means the caller must not play it on the main
-     * screen. Playlist advances and in-app browser media always belong to the main screen.
-     */
-    fun consumeSecondScreenPick(source: PlaybackSource): Boolean {
-        if (!secondScreenPickPending || queueDrivenStart || browserSession.browserDrivenStart) return false
-        secondScreenPickPending = false
-        val path =
-            when (source) {
-                is PlaybackSource.LocalFile -> source.path
-                is PlaybackSource.Http -> source.url
-                is PlaybackSource.Dlna -> source.url
-                // Network shares take their credentials through their own JNI entry points, which have no
-                // second-player variant.
-                else -> null
-            }
-        when {
-            path == null -> showSecondScreenToast(R.string.player_second_screen_unsupported_source)
-            !openSecondScreen(path) -> showSecondScreenToast(R.string.player_second_screen_failed)
-        }
-        requestUiPanelHidden()
-        controlsPresentation?.updateSecondScreenButton()
-        return true
-    }
+    fun consumeSecondScreenPick(source: PlaybackSource): Boolean = secondScreen.consumeSecondScreenPick(source)
 
-    fun showSecondScreenToast(messageRes: Int) {
-        Toast.makeText(this, localizedContext().getString(messageRes), Toast.LENGTH_LONG).show()
-    }
-
-    // A width of 0 asks native for the default placement beside the main screen.
-    private fun applySecondScreenTransform(environmentId: String = environmentStore.getActiveEnvironment()) {
-        val t = screenTransformStore.getSecondScreen(environmentId)
-        nativeSetSecondScreenTransform(t?.posX ?: 0f, t?.posY ?: 0f, t?.posZ ?: 0f, t?.scaleX ?: 0f)
-    }
+    fun showSecondScreenToast(messageRes: Int) = secondScreen.showSecondScreenToast(messageRes)
 
     // Último `quality_reason` visto em updateDebugHud (chamado ~10x/s pelo C++ via JNI) — usado
     // para disparar o Toast de sobrecarga não-térmica só na transição de entrada em
@@ -681,7 +620,7 @@ class VRActivity : NativeActivity() {
     @Volatile
     private var localizedContextCache: Context? = null
 
-    private fun localizedContext(): Context =
+    internal fun localizedContext(): Context =
         localizedContextCache
             ?: languageStore.createLocalizedContext(
                 this,
@@ -1700,7 +1639,7 @@ class VRActivity : NativeActivity() {
 
     // Set while the playlist queue starts an item. With the browser or Full Stats up, Home and the
     // controls are hidden, so the queue only gets there by advancing on its own (#298).
-    private var queueDrivenStart = false
+    internal var queueDrivenStart = false
 
     private fun startSession(source: PlaybackSource) {
         val sessionId = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
@@ -2018,7 +1957,7 @@ class VRActivity : NativeActivity() {
             debugEventLogWriter.close()
             lastMediaProgressCurrent = 0f
             lastMediaProgressTotal = 0f
-            secondScreenPickPending = false
+            secondScreen.secondScreenPickPending = false
             closeSecondScreen()
             // closeSecondScreen skips the refresh when only a pick was pending.
             controlsPresentation?.updateSecondScreenButton()
@@ -2314,7 +2253,7 @@ class VRActivity : NativeActivity() {
                     transform.scaleY,
                 )
             }
-            if (secondScreenOpen) applySecondScreenTransform(environmentId)
+            if (secondScreenOpen) secondScreen.applySecondScreenTransform(environmentId)
 
             val volume = EnvironmentRegistry.get(environmentId)?.ambientVolume ?: 0.0f
             if (volume > 0.0f) {

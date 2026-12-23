@@ -227,6 +227,7 @@ class PresentationLocaleGuardsTest {
                 "com/tucavr/DebugCommandReceiver.kt",
                 "com/tucavr/ModalCoordinator.kt",
                 "com/tucavr/BrowserSessionCoordinator.kt",
+                "com/tucavr/SecondScreenCoordinator.kt",
             )
 
         // `context` read as Dialog.getContext(): not `x.context`, not a named argument or declaration.
