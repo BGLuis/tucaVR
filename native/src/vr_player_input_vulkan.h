@@ -606,10 +606,6 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     if (prevHandTrackingEnabled && !state.handTrackingEnabled) {
         state.leftHandFilter.Reset();
         state.rightHandFilter.Reset();
-        if (state.handTrackingActive && state.isScreenGrabbed) {
-            state.isScreenGrabbed = false;
-            NotifyScreenTransformChangedFor(state, state.grabbedScreen);
-        }
         state.handTrackingActive = false;
     }
 
