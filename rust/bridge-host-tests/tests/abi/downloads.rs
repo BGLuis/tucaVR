@@ -212,13 +212,21 @@ fn download_commands_return_their_status() {
     }
 }
 
-/// `GetStringUTFChars` hands over the NUL separators of an internal URI as `C0 80`.
+/// `GetStringUTFChars` hands over the NUL separators of an internal URI as `C0 80`, and on ART an
+/// emoji in the same string as plain UTF-8.
 #[test]
 fn an_internal_network_uri_from_jni_is_enqueued() {
     let _bridge = bridge();
     let id = "jni-uri";
     // Port 1 refuses the connection, so the task fails after it has parsed the URI.
-    let fields: [&[u8]; 6] = [b"smb://127.0.0.1:1", b"share", b"clip.mkv", b"", b"", b""];
+    let fields: [&[u8]; 6] = [
+        b"smb://127.0.0.1:1",
+        b"share",
+        "\u{1F3AC}.mkv".as_bytes(),
+        b"",
+        b"",
+        b"",
+    ];
     let uri = std::ffi::CString::new(fields.join(&b"\xC0\x80"[..])).unwrap();
     let destination = std::env::temp_dir().join(format!("tucavr-abi-{}-{id}", std::process::id()));
     let path = c(destination.to_str().unwrap());
