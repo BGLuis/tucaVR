@@ -608,7 +608,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         state.rightHandFilter.Reset();
         if (state.handTrackingActive && state.isScreenGrabbed) {
             state.isScreenGrabbed = false;
-            NotifyScreenTransformChanged(state, state.screenPosition);
+            NotifyScreenTransformChangedFor(state, state.grabbedScreen);
         }
         state.handTrackingActive = false;
     }
@@ -659,6 +659,8 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
         if (validL || validR) {
             state.handTrackingActive = true;
+            // Only a controller's grip can hold the browser, and only the controller code below ends that grab.
+            state.isBrowserGrabbed = false;
             const auto dominantMode = vrplayer::SanitizeDominantHandMode(::g_dominantHandMode.load());
             bool useLeftHand = vrplayer::ShouldUseLeftPointer(dominantMode, validL, validR, handOutL.isPinching);
             const auto& activeHandOut = useLeftHand ? handOutL : handOutR;
@@ -720,9 +722,6 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             }
         }
         state.activePanel = 0;
-    }
-    if (!state.hasRay) {
-        state.isScreenGrabbed = false;
     }
 
     state.statsFullActive = ::g_statsFullActive.load();
@@ -1678,7 +1677,8 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         auto grabbedScreenPresent = [&]() {
             return (state.grabbedScreen == vrplayer::kSecondScreenIndex) ? SecondScreenShown(state) : screenActive;
         };
-        if (state.isScreenGrabbed && !grabbedScreenPresent()) {
+        // Losing the ray ends the grab here, after prevGrabbed was sampled, so the release below saves the position.
+        if (state.isScreenGrabbed && (!state.hasRay || !grabbedScreenPresent())) {
             state.isScreenGrabbed = false;
         }
         const bool isAimingScreen = (aimedScreen != vrplayer::kNoScreen);
