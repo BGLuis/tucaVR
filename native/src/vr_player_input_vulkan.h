@@ -1659,6 +1659,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         auto beginScreenGrab = [&]() {
             state.isScreenGrabbed = true;
             state.grabbedScreen = aimedScreen;
+            state.screenGrabbedByHand = state.handTrackingActive;
             state.grabDistance = vrplayer::ClampGrabDistance(tAimedScreen);
             if (state.hasRay) {
                 const XrVector3f hitWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
@@ -1678,10 +1679,13 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             return (state.grabbedScreen == vrplayer::kSecondScreenIndex) ? SecondScreenShown(state) : screenActive;
         };
         // Losing the ray ends the grab here, after prevGrabbed was sampled, so the release below saves the position.
-        if (state.isScreenGrabbed && (!state.hasRay || !grabbedScreenPresent())) {
+        // So does a controller/hand switch: grabDistance and screenGrabOffsetBase belong to the other source's ray.
+        const bool grabSourceChanged = state.isScreenGrabbed && state.screenGrabbedByHand != state.handTrackingActive;
+        if (state.isScreenGrabbed && (!state.hasRay || grabSourceChanged || !grabbedScreenPresent())) {
             state.isScreenGrabbed = false;
         }
-        const bool isAimingScreen = (aimedScreen != vrplayer::kNoScreen);
+        // The new source may grab only from the next frame, or this frame's release would go unnoticed and unsaved.
+        const bool isAimingScreen = (aimedScreen != vrplayer::kNoScreen) && !grabSourceChanged;
 
         if (state.handTrackingActive) {
             // Hand Tracking: pinching and holding aiming at a virtual screen (outside UI panels) triggers Grab & Drag
