@@ -15,6 +15,10 @@ import androidx.room.PrimaryKey
 )
 data class Download(
     @PrimaryKey val id: String,
+    /**
+     * Where to download from, without credentials: `serverId|path` for a saved server, a URL
+     * otherwise. The password and the private key stay in the encrypted credential store.
+     */
     val sourceUri: String,
     val sourceType: String,
     val destinationPath: String,

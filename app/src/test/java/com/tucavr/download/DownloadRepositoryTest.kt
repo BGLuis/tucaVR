@@ -1,9 +1,11 @@
 package com.tucavr.download
 
 import com.tucavr.navigation.PlaybackSource
+import com.tucavr.network.SftpServer
 import com.tucavr.network.SmbServer
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -182,6 +184,73 @@ class DownloadRepositoryTest {
             assertEquals(DownloadStatus.QUEUED, download?.state)
             assertEquals(1, fakeDao.downloads.size)
             assertEquals(1, fakeBridge.enqueued.size)
+        }
+
+    @Test
+    fun `credentials reach the native manager but are never stored`() =
+        runTest {
+            val fakeDao = FakeDownloadDao()
+            val fakeBridge = FakeNativeDownloadBridge()
+            val server =
+                SftpServer(
+                    id = "s1",
+                    name = "SFTP",
+                    host = "nas",
+                    port = 22,
+                    username = "u",
+                    password = "secret",
+                    privateKey = "PEM-KEY",
+                )
+            val source = PlaybackSource.Sftp(server, "/v.mp4")
+            val repo =
+                DownloadRepository(
+                    context = null,
+                    dao = fakeDao,
+                    bridge = fakeBridge,
+                    diskSpaceManager = DiskSpaceManager(spaceProvider = { DiskSpaceInfo(100L shl 30, 100L shl 30) }),
+                    resolveSource = { if (it.sourceUri == "s1|/v.mp4") source else null },
+                )
+            val tempDir = File(System.getProperty("java.io.tmpdir"), "tucavr_test_dl")
+
+            repo.enqueue(source, "v.mp4", customDestDir = tempDir)
+
+            val stored = fakeDao.downloads.single()
+            assertEquals("s1|/v.mp4", stored.sourceUri)
+            assertFalse(stored.toString().contains("secret") || stored.toString().contains("PEM-KEY"))
+
+            // The app restarted: the native manager no longer knows the task.
+            fakeBridge.resumeResult = -1
+            repo.resume(stored.id)
+
+            assertEquals(2, fakeBridge.enqueued.size)
+            assertEquals(source.toDownloadInternalUri(), fakeBridge.enqueued.last().second)
+            assertEquals(DownloadStatus.QUEUED, fakeDao.downloads.single().state)
+        }
+
+    @Test
+    fun `resuming a download whose server was deleted fails instead of waiting forever`() =
+        runTest {
+            val fakeDao = FakeDownloadDao()
+            val fakeBridge = FakeNativeDownloadBridge().apply { resumeResult = -1 }
+            val repo = DownloadRepository(context = null, dao = fakeDao, bridge = fakeBridge, resolveSource = { null })
+            fakeDao.upsert(
+                Download(
+                    id = "gone",
+                    sourceUri = "deleted-server|/v.mp4",
+                    sourceType = "SMB",
+                    destinationPath = "/tmp/v.mp4",
+                    displayName = "v.mp4",
+                    totalBytes = 10L,
+                    downloadedBytes = 5L,
+                    state = DownloadStatus.PAUSED,
+                    createdAt = 1L,
+                ),
+            )
+
+            repo.resume("gone")
+
+            assertEquals(DownloadStatus.FAILED, fakeDao.downloads.single().state)
+            assertTrue(fakeBridge.enqueued.isEmpty())
         }
 
     @Test

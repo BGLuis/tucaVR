@@ -33,6 +33,7 @@ import com.tucavr.playlist.PlaylistItem
  * - `browser_bookmarks` table: VR browser bookmarks/shortcuts (schema v6).
  * - `custom_environment` table: user-imported 3D environments (schema v7).
  * - Tabela `media_metadata_cache` com `tracksJson`, `tagsJson` e `fileSizeBytes` (schema v8).
+ * - `downloads.sourceUri` no longer holds server credentials (schema v9).
  */
 @Database(
     entities = [
@@ -40,7 +41,7 @@ import com.tucavr.playlist.PlaylistItem
         FolderMediaStatus::class, MediaMetadataCacheEntry::class, BrowserBookmark::class,
         CustomEnvironment::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -197,6 +198,18 @@ abstract class AppDatabase : RoomDatabase() {
                 "ALTER TABLE `media_metadata_cache` ADD COLUMN `fileSizeBytes` INTEGER NOT NULL DEFAULT 0",
             )
 
+        // Up to v8 `sourceUri` was the internal URI, with the password or private key of the server in
+        // plain text. An unfinished download has no other record of its origin, so it cannot resume.
+        internal val MIGRATION_8_9_SQL =
+            listOf(
+                """
+                UPDATE `downloads`
+                SET `sourceUri` = '',
+                    `state` = CASE WHEN `state` = 'COMPLETED' THEN `state` ELSE 'FAILED' END
+                WHERE `sourceType` IN ('SMB', 'FTP', 'SFTP', 'NFS', 'WEBDAV')
+                """.trimIndent(),
+            )
+
         val MIGRATION_1_2 =
             object : Migration(1, 2) {
                 override fun migrate(db: SupportSQLiteDatabase) {
@@ -244,6 +257,13 @@ abstract class AppDatabase : RoomDatabase() {
             object : Migration(7, 8) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     MIGRATION_7_8_SQL.forEach { db.execSQL(it) }
+                }
+            }
+
+        val MIGRATION_8_9 =
+            object : Migration(8, 9) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    MIGRATION_8_9_SQL.forEach { db.execSQL(it) }
                 }
             }
 
@@ -323,6 +343,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
+                        MIGRATION_8_9,
                     )
                     .addCallback(
                         object : Callback() {
