@@ -43,7 +43,7 @@ Planning for this phase takes the canonical audit of documentation and code as i
 
 - [x] **T1.3** — Review implementation status of each technical task in corresponding phase files (`docs/phases/`), marking what is already implemented and identifying what still requires hardware validation.
 
-- [ ] **T1.4** — Add process guideline: every new feature or fix must directly update the corresponding phase checklist and canonical architecture, keeping code and docs continuously synchronized.
+- [x] **T1.4** — Add process guideline: every new feature or fix must directly update the corresponding phase checklist and canonical architecture, keeping code and docs continuously synchronized. Added to `CONTRIBUTING.md` (Cross-cutting rules) and to the pull request template.
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -105,7 +105,7 @@ Validation Campaign Flow:
 
 - [ ] **T2.3** — Upon successful validation of each feature, update `FeatureFlags.kt`: set `defaultEnabled = true` and remove the comment "never validated" (or replace with reference to validation session, e.g. "validated on physical Quest 3, see `docs/HARDWARE-VALIDATION-CHECKLIST.md`").
 
-- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one. Headless result (2026-12-12 / 2026-12-19): a 35-minute AmbiX session showed no drift and no underruns after startup, the turns exposed a left/right mirror that this phase fixed, and `#359` suppressed rapid-turn > 4 kHz energy from −37 dB peak to −72.35 dB full-segment (max −60.69 dB in 10 ms windows, zero new underruns); wearer comfort, listening check, and roll (±30°) remain open on `#43` (`docs/HARDWARE-VALIDATION-CHECKLIST.md` Block 3).
+- [ ] **T2.4** — Run a comfort session ≥ 30 min testing Ambisonics soundfield rotation + head tracking (the only comfort feature testable before this phase). Note: `PHASE-0.3-POLISH-AUDIO.md` has no such open item (its only open task is T10.4, the Spanish-locale check, which this phase does not track either), so this is a new task rather than the closure of an old one. Headless result (2026-12-12 / 2026-12-19): a 35-minute AmbiX session showed no drift and no underruns after startup, the turns exposed a left/right mirror that this phase fixed, and `#359` suppressed rapid-turn > 4 kHz energy from −37 dB peak to −72.35 dB full-segment (max −60.69 dB in 10 ms windows, zero new underruns); roll ±30° was measured on 2026-12-24 (the source moves to the expected side both ways); wearer comfort and the listening check remain open on `#43` (`docs/HARDWARE-VALIDATION-CHECKLIST.md` Block 3).
 
 ### ⚠️ Pitfalls and Considerations
 
@@ -149,9 +149,9 @@ Partially addresses **RF-2D-009** (priority 🟢 Low). `PHASE-0.5-PREMIUM.md` §
 
 ### Tasks
 
-- [ ] **T4.1** — Before duplicating positioning mechanics for a second screen, fix the existing defect: the current flat screen (`PHASE-0.1-MVP.md` T3.6) is gated by the grip button and already persists its size/position per environment (`ScreenTransformStore.kt`, covered by `ScreenTransformStoreTest`; the overwrite-on-environment-switch defect was fixed in #124, closing #39). What remains is confirming that behavior on a headset before the mechanics are reused for a second screen.
+- [x] **T4.1** — Before duplicating positioning mechanics for a second screen, fix the existing defect: the current flat screen (`PHASE-0.1-MVP.md` T3.6) is gated by the grip button and already persists its size/position per environment (`ScreenTransformStore.kt`, covered by `ScreenTransformStoreTest`; the overwrite-on-environment-switch defect was fixed in #124, closing #39). Confirmed on a Quest 3 on 2026-12-24 with a simulated controller: grip and thumbstick move and resize the screen, each environment gets its own placement back after a switch, and the one set in Cinema also survived restarts (session notes in `docs/HARDWARE-VALIDATION-CHECKLIST.md`).
 
-- [ ] **T4.2** — Implement `MAX_SCREENS = 2` (not 3): second screen reuses thumbstick move/resize mechanics fixed in T4.1, without the glTF positioning ghost configurator of the full Phase 0.5 spec. Implemented in #48/#49 with a second screen drawn in the eye buffer; left open until T4.1 confirms the grip mechanics it reuses on a headset. Headless check on a Quest 3 (2026-12-12, build C of the session notes in `docs/HARDWARE-VALIDATION-CHECKLIST.md`, which predates the review fixes; debug broadcasts in `docs/DEBUGGING.md`, n = 3 per case, Void): two different files play together, and `dumpsys media.resource_manager` shows two `c2.qti.avc.decoder` clients, back to one after the second screen closes. With two 1080p streams the compositor holds 90–91 FPS (lowest 1 s sample 90, `App` 1.47 ms). With two 4K streams it also holds 90–91 FPS (lowest 90, `App` 2.28 ms), so the decoder limit was not reached at two. `MOVE_SECOND_SCREEN` moves and resizes the second screen without touching the first. Not verified: moving it by grip, which needs a wearer, and the second screen's own video cadence.
+- [x] **T4.2** — Implement `MAX_SCREENS = 2` (not 3): second screen reuses thumbstick move/resize mechanics fixed in T4.1, without the glTF positioning ghost configurator of the full Phase 0.5 spec. Implemented in #48/#49 with a second screen drawn in the eye buffer; closed once T4.1 confirmed the grip mechanics it reuses on a headset. Headless check on a Quest 3 (2026-12-12, build C of the session notes in `docs/HARDWARE-VALIDATION-CHECKLIST.md`, which predates the review fixes; debug broadcasts in `docs/DEBUGGING.md`, n = 3 per case, Void): two different files play together, and `dumpsys media.resource_manager` shows two `c2.qti.avc.decoder` clients, back to one after the second screen closes. With two 1080p streams the compositor holds 90–91 FPS (lowest 1 s sample 90, `App` 1.47 ms). With two 4K streams it also holds 90–91 FPS (lowest 90, `App` 2.28 ms), so the decoder limit was not reached at two. `MOVE_SECOND_SCREEN` moves and resizes the second screen without touching the first. On 2026-12-24 a simulated controller moved and resized each screen by grip without touching the other, and the second screen kept a median of 30.0 new frames per second from a 1080p 30 fps clip.
   ```cpp
   // Minimal scope: 2 screens, no auto-layout or positioning ghost.
   struct VirtualScreen {
@@ -163,7 +163,7 @@ Partially addresses **RF-2D-009** (priority 🟢 Low). `PHASE-0.5-PREMIUM.md` §
   std::vector<VirtualScreen> m_screens;
   ```
 
-- [ ] **T4.3** — Minimal UI to add/remove second screen (reuse existing modal pattern from `ScreenFormatModal.kt`/`EnvironmentSelectorModal.kt`, without a dedicated new tab). Done in #50 as a button in the playback controls. Not run on a headset: the controls panel is a private virtual display that hides until a controller moves, so the button could not be pressed without a wearer; the native path it calls was checked through the debug broadcasts (T4.2).
+- [x] **T4.3** — Minimal UI to add/remove second screen (reuse existing modal pattern from `ScreenFormatModal.kt`/`EnvironmentSelectorModal.kt`, without a dedicated new tab). Done in #50 as a button in the playback controls. Checked on a Quest 3 on 2026-12-24 (build E of the session notes in `docs/HARDWARE-VALIDATION-CHECKLIST.md`, taps sent to the panels over adb): the button turns orange while a video is being picked, the file chosen in Files opens on the second screen with the first still playing (decoders 1 → 2), and pressing the button again closes it (decoders back to 1).
 
 - [x] **T4.4** — Explicitly document in `PHASE-0.5-PREMIUM.md` §1 that full scope (auto layout, ghost configurator, `MAX_SCREENS = 3`) is deferred — not left implicit (recorded in #40).
 
@@ -214,23 +214,23 @@ Addresses **RF-UI-006** (priority 🟢 Low). Zero lines of code exist (`XR_EXT_e
 ### Hardware Validation
 - [ ] `docs/HARDWARE-VALIDATION-CHECKLIST.md` exists and every item has a recorded outcome (passed / issue with repro)
 - [x] `FOVEATED_RENDERING`, `PASSTHROUGH`, `AMBIENT_MODE`: each has `defaultEnabled` decided based on real session (headless Quest 3 sessions; all three stay `false`, for the reasons in Blocks 1, 2 and 4 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`)
-- [ ] Hand tracking validated over session ≥ 10 min without cursor lockup (a 10-minute headless session with both trackers ran clean; cursor behaviour needs real hands, Block 5)
-- [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener and rapid-turn step fix `#359`, Block 3; wearer comfort, listening check, and roll ±30° still open on `#43`)
+- [ ] Hand tracking validated over session ≥ 10 min without cursor lockup (a 10-minute headless session with both trackers ran clean, and on 2026-12-24 a simulated hand pinched every player-bar control shown without a playlist and switched with an idle controller 6 times without a lockup; a switch while the controller gripped the browser did lock the pointer, which #393 fixes; real hands are still needed, Block 5)
+- [ ] Ambisonics + head tracking validated over session ≥ 30 min (35 min headless with a turned listener and rapid-turn step fix `#359`, Block 3; roll ±30° measured on 2026-12-24; wearer comfort and listening check still open on `#43`)
 
 ### Rendering
 - [x] MSAA measured (T3.1) and decision recorded (re-enabled or justified as infeasible): 4× kept, +0.7 to +1.3 ms, Block 7 of `docs/HARDWARE-VALIDATION-CHECKLIST.md`
 - [x] No FPS drop below 72 attributable to MSAA change, if re-enabled (90 FPS in Cinema and Space, headless)
 
 ### Multiple Screens
-- [ ] Single screen positioning/persistence defect fixed (T4.1) before second screen exists
-- [ ] 2 simultaneous screens with independent sources, without noticeable framerate degradation (headless: two 4K streams kept the app at 90 FPS, see T4.2; the second screen's own cadence and what a wearer notices were not checked)
+- [x] Single screen positioning/persistence defect fixed (T4.1) before second screen exists (fixed in #124, confirmed on a headset on 2026-12-24)
+- [x] 2 simultaneous screens with independent sources, without noticeable framerate degradation (headless: two 4K streams kept the app at 90 FPS on 2026-12-12, and a 1080p second screen kept its clip's 30 fps on 2026-12-24, see T4.2; the cadence of a 4K second screen was not measured, and nobody was wearing the headset)
 
 ### Eye Tracking
 - [x] Scope decision recorded in `REQUIREMENTS.md` and `PHASE-1.0-RELEASE.md` (formally descoped to post-1.0 in #40)
 
 ### General
-- [ ] No regressions in test suites from phases 0.1–0.5
-- [ ] `cargo test -p protocols -p media-logic` and `./gradlew testDebugUnitTest` green
+- [x] No regressions in test suites from phases 0.1–0.5
+- [x] `cargo test -p protocols -p media-logic` and `./gradlew testDebugUnitTest` green (CI of #391 and #392, 2026-12-24)
 
 ---
 

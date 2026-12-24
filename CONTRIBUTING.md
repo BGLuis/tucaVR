@@ -112,6 +112,8 @@ Changing one without the others will not cause a compile error — the host test
 
 **Credentials.** Server passwords go through `EncryptedSharedPreferences` (see `app/src/main/java/com/tucavr/network/`). Never store or log a credential in plain text, and make sure URIs are redacted before they reach a log line.
 
+**Docs move with the code.** A PR that adds a feature or fixes a defect updates, in the same PR, the task or Definition of Done item it affects in `docs/phases/`, and `docs/ARCHITECTURE.md` when it changes a flow described there. A result measured on a headset goes to `docs/HARDWARE-VALIDATION-CHECKLIST.md` with its date, build commit and firmware, and says whether anyone was wearing the headset.
+
 ## Testing your changes
 
 ```sh
