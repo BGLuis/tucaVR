@@ -273,6 +273,8 @@ Without this flag, Gradle excludes the `.so` from the APK through `packaging.jni
 - Download an official release of [`KhronosGroup/Vulkan-ValidationLayers`](https://github.com/KhronosGroup/Vulkan-ValidationLayers/releases) (Android asset, **arm64-v8a** variant) and copy it to `app/src/main/jniLibs/arm64-v8a/libVkLayer_khronos_validation.so`.
 - When building with `-PenableVulkanValidation=true`, the first frame with the layer active will show in logcat: `Vulkan: VK_LAYER_KHRONOS_validation encontrada, habilitando` ("found, enabling"). In regular builds without the flag, the log will record: `Vulkan: Validation layers desabilitadas por configuracao de build` ("disabled by build configuration").
 
+The layer should log no `VUID-` error. The exception is a driver without `fragmentDensityMapNonSubsampledImages` (`nonSubsampledImages=false` in the startup log): `VUID-VkFramebufferCreateInfo-renderPass-02553` is expected there, and the app cannot fix it because the OpenXR runtime creates the swapchain images.
+
 ## 5. Session IDs and Multi-Layer Traceability (N1 and N6)
 
 To trace the complete lifecycle of each playback across the project's 3 languages (Kotlin $\rightarrow$ C++ $\rightarrow$ Rust), every playback start (`playFile`, `playUrl`, `playSmb`, etc.) generates a pseudo-random session identifier of 8 hexadecimal characters (e.g. `a1b2c3d4`).
