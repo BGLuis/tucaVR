@@ -779,6 +779,7 @@
     <string name="downloads_btn_cancel">Cancelar</string>
     <string name="downloads_btn_retry">Tentar novamente</string>
     <string name="downloads_btn_play">Reproduzir</string>
+    <string name="downloads_btn_delete">Excluir</string>
     <string name="home_btn_web_browser">Navegador Web VR</string>
     <string name="webbrowser_btn_back">Voltar</string>
     <string name="webbrowser_btn_forward">Avançar</string>
