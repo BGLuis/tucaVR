@@ -66,11 +66,17 @@ class DebugCommandReceiver(private val activity: VRActivity) : BroadcastReceiver
             ACTION_DEBUG_SET_CAMERA_OFFSET -> {
                 val yaw = intent.getFloatExtra("yaw", 0.0f)
                 val pitch = intent.getFloatExtra("pitch", 0.0f)
+                val roll = intent.getFloatExtra("roll", 0.0f)
                 val x = intent.getFloatExtra("x", 0.0f)
                 val y = intent.getFloatExtra("y", 0.0f)
                 val z = intent.getFloatExtra("z", 0.0f)
-                activity.nativeSetDebugCameraOffset(yaw, pitch, x, y, z)
+                activity.nativeSetDebugCameraOffset(yaw, pitch, roll, x, y, z)
             }
+            ACTION_DEBUG_SIMULATE_INPUT -> simulateInput(intent)
+            ACTION_DEBUG_LOG_HEAD_POSE ->
+                if (BuildConfig.GRAPHICS_API == "VULKAN") {
+                    activity.nativeSetHeadPoseLogEnabled(intent.getBooleanExtra("enabled", false))
+                }
             // Dispara playback SFTP direto via adb, sem navegar a UI nem
             // colocar o headset na cabeca — mesmo espirito do EXTRA_AUTO_PLAY_PATH
             // (ver DEBUGGING.md secao 2 / scripts/soak-test.sh), mas para uma fonte
@@ -115,6 +121,38 @@ class DebugCommandReceiver(private val activity: VRActivity) : BroadcastReceiver
         }
     }
 
+    // Drives the interaction code as a controller or a hand would; see docs/DEBUGGING.md for the extras.
+    private fun simulateInput(intent: Intent) {
+        if (BuildConfig.GRAPHICS_API != "VULKAN") return
+        val sourceName = intent.getStringExtra("source")
+        // Values of vrplayer::InputSource (native/include/simulated_input.h).
+        val source =
+            when (sourceName) {
+                "off" -> 0
+                "controller" -> 1
+                "hand" -> 2
+                else -> {
+                    VRLog.w("debug simulate input: source must be controller, hand or off, not $sourceName")
+                    return
+                }
+            }
+        activity.nativeSimulateInput(
+            source = source,
+            leftHand = intent.getStringExtra("side") == "left",
+            x = intent.getFloatExtra("x", Float.NaN),
+            y = intent.getFloatExtra("y", Float.NaN),
+            z = intent.getFloatExtra("z", Float.NaN),
+            yaw = intent.getFloatExtra("yaw", Float.NaN),
+            pitch = intent.getFloatExtra("pitch", Float.NaN),
+            trigger = intent.getBooleanExtra("trigger", false),
+            grip = intent.getFloatExtra("grip", 0f),
+            stickX = intent.getFloatExtra("stick_x", 0f),
+            stickY = intent.getFloatExtra("stick_y", 0f),
+            glideMs = intent.getIntExtra("glide_ms", 0),
+            holdMs = intent.getIntExtra("hold_ms", 0),
+        )
+    }
+
     fun register() {
         val filter =
             IntentFilter().apply {
@@ -127,6 +165,8 @@ class DebugCommandReceiver(private val activity: VRActivity) : BroadcastReceiver
                 addAction(ACTION_DEBUG_SET_ENVIRONMENT)
                 addAction(ACTION_DEBUG_CAPTURE_FRAME)
                 addAction(ACTION_DEBUG_SET_CAMERA_OFFSET)
+                addAction(ACTION_DEBUG_SIMULATE_INPUT)
+                addAction(ACTION_DEBUG_LOG_HEAD_POSE)
                 addAction(ACTION_DEBUG_PLAY_SFTP)
                 addAction(ACTION_DEBUG_GENERATE_SCRUB_STRIP)
             }
@@ -154,6 +194,10 @@ class DebugCommandReceiver(private val activity: VRActivity) : BroadcastReceiver
         const val ACTION_DEBUG_SET_ENVIRONMENT = "com.tucavr.debug.SET_ENVIRONMENT"
         const val ACTION_DEBUG_CAPTURE_FRAME = "com.tucavr.debug.CAPTURE_FRAME"
         const val ACTION_DEBUG_SET_CAMERA_OFFSET = "com.tucavr.debug.SET_CAMERA_OFFSET"
+
+        // Headset checks without a wearer: a simulated controller or hand, and the head pose in logcat.
+        const val ACTION_DEBUG_SIMULATE_INPUT = "com.tucavr.debug.SIMULATE_INPUT"
+        const val ACTION_DEBUG_LOG_HEAD_POSE = "com.tucavr.debug.LOG_HEAD_POSE"
 
         // See ACTION_DEBUG_PLAY_SFTP in onReceive: SFTP playback automated over adb, without
         // anyone wearing the headset.

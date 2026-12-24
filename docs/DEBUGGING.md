@@ -105,7 +105,9 @@ APK, so it is not an attack surface in that case.
 | Action | Extras | Effect |
 |---|---|---|
 | `com.tucavr.debug.SET_THERMAL_STATUS` | `--ei status <int>` | Simulates a thermal status in `ThermalMonitor`. |
-| `com.tucavr.debug.SET_CAMERA_OFFSET` | `--ef yaw`, `pitch`, `x`, `y`, `z` | Offsets the debug camera (`nativeSetDebugCameraOffset`). The yaw and pitch also turn the spatial-audio listener, so Ambisonics head tracking can be checked from a compositor recording without a wearer. |
+| `com.tucavr.debug.SET_CAMERA_OFFSET` | `--ef yaw`, `pitch`, `roll` (degrees), `x`, `y`, `z` (meters) | Offsets the debug camera (`nativeSetDebugCameraOffset`). Positive yaw turns left, positive pitch looks up and positive roll tilts the head towards the left shoulder; roll is applied last, about the gaze, so it never changes where the camera looks. The three angles also turn the spatial-audio listener, so Ambisonics head tracking can be checked from a compositor recording without a wearer. |
+| `com.tucavr.debug.SIMULATE_INPUT` | see "Simulated controller and hand" below | Drives the app as a controller or a hand would. |
+| `com.tucavr.debug.LOG_HEAD_POSE` | `--ez enabled <bool>` | Logs the head pose once per second; see "Head-pose drift log" below. |
 | `com.tucavr.debug.PLAY_SFTP` | `--es host`, `--ei port` (default 22), `--es path`, `--es user`, `--es password` | Starts SFTP playback without navigating the UI or wearing the headset (reproduces network-stall scenarios in an automated, repeatable way). |
 | `com.tucavr.debug.GENERATE_SCRUB_STRIP` | — | Generates the seekbar scrub strip of the current SMB/SFTP source, as a seekbar drag does, and logs `debug scrub strip: ok=<bool> ms=<duration>` (`VRLog`). The strip is cached per video in memory and in `cache/network_scrub_strips/`: restart the app and delete that folder to measure a cold generation. |
 
@@ -130,7 +132,97 @@ adb logcat -s VRPlayerAppVK | grep -E "MultiScreen|Second screen"
 # MultiScreen: screens=1 liveDecoders=1 secondHandle=-1  <- after CLOSE_SECOND_SCREEN
 ```
 
+While the second screen is open and Technical Stats is on (section 3), its own cadence is logged once per second, in release builds too. It counts distinct video frames imported, not render frames, so a 30 fps file reads about 30 whatever the display rate:
+
+```text
+MultiScreen: second screen newFps=30.0 (30 new frames in 1.00 s)
+```
+
 For an independent count, `adb shell dumpsys media.resource_manager` lists the codec resources each process holds.
+
+### Simulated controller and hand (debuggable builds)
+
+`SIMULATE_INPUT` puts a simulated controller or hand in place of the real one at the point where the app reads OpenXR, so ray hits, clicks, grab, move, resize, haptics calls, saving, pinch hysteresis and ray smoothing all run through the real code. The Vulkan build only.
+
+It checks the app's logic. It says nothing about real hand-tracking quality, controller tracking, optics, reach or comfort, so it does not replace a check that needs a wearer.
+
+| Extra | Meaning |
+|---|---|
+| `--es source` | `controller`, `hand` or `off`. Required. |
+| `--es side` | `right` (default) or `left`. |
+| `--ef x`, `y`, `z` | Ray origin in meters, in the space the aim pose is located in (`localSpace`: STAGE, so `y` is the height above the floor). |
+| `--ef yaw`, `pitch` | Ray direction in degrees. 0, 0 points at -Z; positive yaw turns left, positive pitch turns up. |
+| `--ez trigger` | Trigger pressed, or pinch closed for a hand. |
+| `--ef grip` | Squeeze, 0 to 1; the app grabs above 0.5. |
+| `--ef stick_x`, `stick_y` | Thumbstick, -1 to 1. |
+| `--ei glide_ms` | Time the ray takes to move from where it is to the new origin and angles; yaw takes the shorter way round. Default 0: it jumps. |
+| `--ei hold_ms` | Time, counted from the start of the command, after which trigger, grip and stick are released. The ray stays. Default 0: held until the next command. |
+
+- An omitted ray field keeps its current value, so a command without angles stops a glide where it is. When the simulation starts, the origin defaults to the head position and the angles to 0. Trigger, grip and stick do **not** persist: each command that omits them releases them.
+- The simulation takes priority over real controllers and hands, including controllers lying tracked on a table, and only the simulated side exists, except for the A, B, X, Y and Menu buttons, which still come from the real controllers. `off` gives input back and releases whatever was held, as losing tracking does.
+- As with real devices, only the **right** controller can grip, and the left thumbstick seeks and changes the volume. A hand ignores `grip` and `stick`; it grabs a screen by pinching it.
+- `hand` works only with hand tracking enabled in the app, like real hands. Each command logs `handTracking=<0 or 1>`; with 0 the active source is `none`.
+- A hand's ray is smoothed, as for real hands: after a jump it takes about 15 frames to arrive. Aim first, then pinch in a second command.
+- The simulated controller never counts as resting on a surface, although its ray is perfectly still. Aimed at the screen, it therefore keeps the player bar visible, as a moving hand does. Send `off` to test the auto-hide.
+- A trigger press that hits no panel toggles play/pause, as with a real controller. The player bar takes clicks only while visible: aim at the main screen first to bring it up.
+- Frames must be rendering, so keep the headset awake: `./scripts/deploy.sh --keep-awake`, or `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`.
+
+Every command logs the ray it settles on, after any glide, and the yaw and pitch from that ray's origin to the centre of each panel and screen. Read them and use them in the next command:
+
+```bash
+sim() { adb shell am broadcast -a com.tucavr.debug.SIMULATE_INPUT "$@"; }
+adb logcat -s VRPlayerAppVK | grep -E "SimInput:|Input:"   # in another terminal
+
+# Start: the ray leaves from the head. The log then lists the angles to aim at.
+sim --es source controller
+# SimInput: centres as (yaw, pitch) from the ray origin: home=(0.0, -5.3) controls=(0.0, -24.1) mainScreen=(0.0, 0.0) ...
+
+# Click a point: aim, then press for 100 ms
+sim --es source controller --ef yaw 0 --ef pitch -24.1
+sim --es source controller --ez trigger true --ei hold_ms 100
+# Input: touch down on controls uv=(0.500, 0.500), then touch up
+
+# Drag the second screen: aim at its centre, then grip while the ray glides 15 degrees left in 1 s.
+# The main screen is dragged the same way, from its own angles.
+sim --es source controller --ef yaw -40 --ef pitch 0
+sim --es source controller --ef yaw -25 --ef grip 1 --ei glide_ms 1000 --ei hold_ms 1200
+# Input: grab started on second screen pos=(...) boundWidth=...
+# Input: grab released on second screen pos=(...) boundWidth=...
+
+# Resize the screen under the ray: grip and push the stick up (wider) or down (narrower), 1.2 m/s at full tilt
+sim --es source controller --ef grip 1 --ef stick_y 1 --ei hold_ms 500
+
+# Pinch: aim the hand, let the ray settle, then pinch for 200 ms
+sim --es source hand --ef yaw 0 --ef pitch -24.1
+sleep 0.5
+sim --es source hand --ez trigger true --ei hold_ms 200
+
+# Controller -> hand -> controller, three times: exactly one "Input: source" line per switch
+for i in 1 2 3; do
+  sim --es source controller; sleep 1
+  sim --es source hand; sleep 1
+done
+sim --es source controller
+
+# Back to the real controllers and hands
+sim --es source off
+```
+
+The angles above are examples: they depend on where the headset is, on the environment and on each screen's position. The log lines are transitions only: `Input: source A -> B`, `Input: ray A -> B`, `Input: touch down/up on <panel> uv=(u, v)`, `Input: grab started/released on <screen>` and `Input: trigger outside the panels toggled play/pause`. The source line is also logged for real input, in every build type; the others only while the simulation drives the app.
+
+### Head-pose drift log (debuggable builds)
+
+Logs, once per second, the head pose the runtime reports, without the `SET_CAMERA_OFFSET` offset, and the main screen's centre in the same space (`localSpace`). Only numbers are logged, no camera image. The Vulkan build only. Nothing is logged while the headset sleeps, so keep it awake as described in [Simulated controller and hand](#simulated-controller-and-hand-debuggable-builds).
+
+```bash
+adb shell am broadcast -a com.tucavr.debug.LOG_HEAD_POSE --ez enabled true
+adb logcat -s VRPlayerAppVK | grep HeadPose
+# HeadPose: pos=(0.1203, 1.0711, -0.2950) m yaw=12.31 pitch=-3.02 roll=0.44 deg position=tracked orientation=tracked screen=(-0.3911, 1.0711, -2.6398) m
+adb shell am broadcast -a com.tucavr.debug.LOG_HEAD_POSE --ez enabled false
+```
+
+- `position=inferred` means the pose is valid but its TRACKED flag is off: the headset fell back to 3DoF and the position is a guess. `HeadPose: invalid` means the runtime gave no usable pose.
+- The app keeps the screen fixed in `localSpace` (except in Bed Mode, where it follows the head), so with the headset still on a table, a change in `pos` or in the angles is the drift of the tracking itself, and `screen` should not change. This does not measure how well passthrough lines up with the room.
 
 ### Switching the Virtual Environment via ADB (debuggable builds)
 

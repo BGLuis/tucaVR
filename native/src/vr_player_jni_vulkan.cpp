@@ -18,11 +18,13 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include "vr_player_ambient.h"
 #include "color_grading.h"
 #include "dominant_hand.h"
 #include "virtual_screen.h"
+#include "simulated_input.h"
 
 extern std::string g_sessionId;
 extern std::mutex g_sessionIdMutex;
@@ -329,21 +331,53 @@ Java_com_tucavr_VRActivity_nativeRequestFrameCapture(JNIEnv* env, jobject, jstri
 
 extern std::atomic<float> g_debugCameraYaw;
 extern std::atomic<float> g_debugCameraPitch;
+extern std::atomic<float> g_debugCameraRoll;
 extern std::atomic<float> g_debugCameraX;
 extern std::atomic<float> g_debugCameraY;
 extern std::atomic<float> g_debugCameraZ;
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_tucavr_VRActivity_nativeSetDebugCameraOffset(
-    JNIEnv*, jobject, jfloat yawDeg, jfloat pitchDeg, jfloat x, jfloat y, jfloat z) {
+    JNIEnv*, jobject, jfloat yawDeg, jfloat pitchDeg, jfloat rollDeg, jfloat x, jfloat y, jfloat z) {
     constexpr float kDegToRad = 3.14159265f / 180.0f;
     g_debugCameraYaw.store(yawDeg * kDegToRad);
     g_debugCameraPitch.store(pitchDeg * kDegToRad);
+    g_debugCameraRoll.store(rollDeg * kDegToRad);
     g_debugCameraX.store(x);
     g_debugCameraY.store(y);
     g_debugCameraZ.store(z);
-    LOGI("nativeSetDebugCameraOffset: yaw=%.1f deg, pitch=%.1f deg, pos=(%.2f, %.2f, %.2f)",
-         yawDeg, pitchDeg, x, y, z);
+    LOGI("nativeSetDebugCameraOffset: yaw=%.1f deg, pitch=%.1f deg, roll=%.1f deg, pos=(%.2f, %.2f, %.2f)",
+         yawDeg, pitchDeg, rollDeg, x, y, z);
+}
+
+extern std::atomic<bool> g_logHeadPose;
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeSetHeadPoseLogEnabled(JNIEnv*, jobject, jboolean enabled) {
+    g_logHeadPose.store(enabled == JNI_TRUE, std::memory_order_relaxed);
+}
+
+extern std::atomic<bool> g_simulatedInputEngaged;
+extern std::mutex g_simulatedInputMutex;
+extern std::deque<vrplayer::SimulatedInputCommand> g_simulatedInputCommands;
+
+// source: a vrplayer::InputSource value. A NaN ray field keeps the ray's current value.
+extern "C" JNIEXPORT void JNICALL
+Java_com_tucavr_VRActivity_nativeSimulateInput(
+    JNIEnv*, jobject, jint source, jboolean leftHand, jfloat x, jfloat y, jfloat z, jfloat yawDeg, jfloat pitchDeg,
+    jboolean trigger, jfloat grip, jfloat stickX, jfloat stickY, jint glideMs, jint holdMs) {
+    vrplayer::SimulatedInputCommand command;
+    command.source = static_cast<vrplayer::InputSource>(source);
+    command.leftHand = leftHand == JNI_TRUE;
+    command.ray = {{x, y, z}, yawDeg, pitchDeg};
+    command.trigger = trigger == JNI_TRUE;
+    command.grip = grip;
+    command.stick = {stickX, stickY};
+    command.glideMs = glideMs;
+    command.holdMs = holdMs;
+    std::lock_guard<std::mutex> lock(g_simulatedInputMutex);
+    g_simulatedInputCommands.push_back(command);
+    g_simulatedInputEngaged.store(true, std::memory_order_release);
 }
 
 // Preview de arrasto sobre o quad do video — estado compartilhado com o loop
