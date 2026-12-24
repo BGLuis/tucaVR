@@ -29,6 +29,7 @@ pub mod error_ring;
 pub mod focus_pause;
 pub mod format3d;
 pub mod frame_timing;
+pub mod loop_timeline;
 pub mod lut;
 pub mod metadata_wire;
 pub mod pixel_detect;

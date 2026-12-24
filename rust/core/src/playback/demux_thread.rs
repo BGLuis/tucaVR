@@ -25,12 +25,32 @@ pub(super) struct Context {
     pub(super) sync_d: Arc<SyncManager>,
     pub(super) video_idx: usize,
     pub(super) video_time_base: f64,
+    pub(super) audio_time_base: f64,
     pub(super) last_enqueued_video_dts_bits_d: Arc<AtomicU64>,
     pub(super) video_bytes_queued_d: Arc<AtomicU64>,
     pub(super) audio_bytes_queued_d: Arc<AtomicU64>,
     pub(super) inline_subtitles: Vec<InlineSubtitleDecoder>,
     pub(super) subtitles_d: media_logic::subtitle_store::SubtitleStore,
     pub(super) subtitle_session_gen: u64,
+}
+
+/// Moves the packet from the timestamps of the file to those of the playback timeline.
+fn shift_to_timeline(
+    packet: &mut ffmpeg_next::Packet,
+    time_base: f64,
+    timeline: &mut media_logic::loop_timeline::LoopTimeline,
+) {
+    if time_base <= 0.0 {
+        return;
+    }
+    if let Some(pts) = packet.pts() {
+        timeline.observe(pts as f64 * time_base, packet.duration() as f64 * time_base);
+    }
+    let shift = (timeline.offset() / time_base).round() as i64;
+    if shift != 0 {
+        packet.set_pts(packet.pts().map(|pts| pts + shift));
+        packet.set_dts(packet.dts().map(|dts| dts + shift));
+    }
 }
 
 pub(super) fn run(context: Context) {
@@ -48,6 +68,7 @@ pub(super) fn run(context: Context) {
         sync_d,
         video_idx,
         video_time_base,
+        audio_time_base,
         last_enqueued_video_dts_bits_d,
         video_bytes_queued_d,
         audio_bytes_queued_d,
@@ -70,6 +91,7 @@ pub(super) fn run(context: Context) {
     // the local target (2 s) would stall on any segment download slower than that.
     let is_network_source = demuxer.network_stats.is_some() || demuxer.abr_buffer_level.is_some();
     let abr_buffer_level = demuxer.abr_buffer_level.clone();
+    let mut timeline = media_logic::loop_timeline::LoopTimeline::new(demuxer.start_time_sec());
     // False from the start of the session, a seek or a restart until the gate first stops
     // reading on a full buffer: while it fills, the buffer is low by construction, not
     // draining, and reading it as a level would drop the ABR to the lowest variant.
@@ -107,11 +129,12 @@ pub(super) fn run(context: Context) {
                 sub.on_seek();
             }
             subtitles_d.drop_unclosed_pgs_on_seek(subtitle_session_gen);
-            epoch_d.fetch_add(1, Ordering::SeqCst);
+            timeline.on_seek();
+            let epoch = epoch_d.fetch_add(1, Ordering::SeqCst) + 1;
             // Placeholder ate a thread de video/audio "pousar" e corrigir o
             // clock pra posicao real (ver PrerollState::take_landing) — so
             // evita a barra de progresso piscar um valor velho nesse meio-tempo.
-            sync_d.update_master_clock(target_sec);
+            sync_d.update_master_clock(target_sec, epoch);
             // Seek deliberado do usuario: a posicao de retomada apos um
             // eventual erro de leitura passa a ser aqui, nao onde a sessao
             // estava antes, e o orcamento de tentativas "perto da posicao
@@ -169,13 +192,14 @@ pub(super) fn run(context: Context) {
 
         let current_epoch = epoch_d.load(Ordering::SeqCst);
         match demuxer.read_packet() {
-            crate::demuxer::ReadPacketOutcome::Packet(idx, packet) => {
+            crate::demuxer::ReadPacketOutcome::Packet(idx, mut packet) => {
                 consecutive_read_errors = 0;
                 let packet_len = packet.data().map(|d| d.len()).unwrap_or(0) as u64;
                 if idx == video_idx {
                     if let Some(pts) = packet.pts() {
                         last_good_pos_sec = (pts as f64 * video_time_base).max(0.0);
                     }
+                    shift_to_timeline(&mut packet, video_time_base, &mut timeline);
                     // DTS, nao PTS: pacotes saem do demuxer em ORDEM DE
                     // DECODE, e com B-frames o PTS de pacotes sucessivos
                     // NAO e monotonico nessa ordem (ex.: I,P,B,B em
@@ -211,6 +235,7 @@ pub(super) fn run(context: Context) {
                         break;
                     }
                 } else if demuxer.audio_stream_index == Some(idx) {
+                    shift_to_timeline(&mut packet, audio_time_base, &mut timeline);
                     audio_bytes_queued_d.fetch_add(packet_len, Ordering::Relaxed);
                     if !try_send_until_stopped(
                         &audio_tx,
@@ -253,11 +278,13 @@ pub(super) fn run(context: Context) {
                     sub.on_seek();
                 }
                 subtitles_d.drop_unclosed_pgs_on_seek(subtitle_session_gen);
-                sync_d.reset();
+                // Neither the epoch nor the clock changes: the packets still queued play to the
+                // end, and the next pass continues their timestamps.
+                if let Some(bounds) = timeline.next_pass() {
+                    sync_d.set_loop_bounds(bounds);
+                }
                 last_good_pos_sec = 0.0;
                 consecutive_read_errors = 0;
-                last_enqueued_video_dts_bits_d.store(0.0f64.to_bits(), Ordering::Relaxed);
-                buffer_gate_state = media_logic::buffer_gate::GateState::Read;
             }
             crate::demuxer::ReadPacketOutcome::Error(e) => {
                 // Distinguido de EOF nesta sessao
@@ -282,8 +309,9 @@ pub(super) fn run(context: Context) {
                     if let Err(_e) = demuxer.input_context.seek(target_ts, ..target_ts) {
                         let _ = demuxer.input_context.seek(target_ts, ..);
                     }
-                    epoch_d.fetch_add(1, Ordering::SeqCst);
-                    sync_d.update_master_clock(last_good_pos_sec);
+                    timeline.on_seek();
+                    let epoch = epoch_d.fetch_add(1, Ordering::SeqCst) + 1;
+                    sync_d.update_master_clock(last_good_pos_sec, epoch);
                     last_enqueued_video_dts_bits_d
                         .store(last_good_pos_sec.to_bits(), Ordering::Relaxed);
                     buffer_gate_state = media_logic::buffer_gate::GateState::Read;
@@ -303,8 +331,9 @@ pub(super) fn run(context: Context) {
                         sub.on_seek();
                     }
                     subtitles_d.drop_unclosed_pgs_on_seek(subtitle_session_gen);
-                    epoch_d.fetch_add(1, Ordering::SeqCst);
-                    sync_d.reset();
+                    timeline.on_seek();
+                    let epoch = epoch_d.fetch_add(1, Ordering::SeqCst) + 1;
+                    sync_d.update_master_clock(0.0, epoch);
                     last_good_pos_sec = 0.0;
                     consecutive_read_errors = 0;
                     last_enqueued_video_dts_bits_d.store(0.0f64.to_bits(), Ordering::Relaxed);

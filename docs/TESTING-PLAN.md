@@ -57,7 +57,7 @@ for this code, given the shape of the existing workspace.
 The crate grew well beyond the first four modules. Current modules (each with
 unit tests in the same file): `sync` (`SyncManager`), `audio_resample`,
 `playback_params`, `player_handles` (the two-player handle table), `session`,
-`frame_timing` (`decide_frame_action`),
+`frame_timing` (`decide_frame_action`), `loop_timeline` (timestamps of a looping file),
 `preroll`, `buffer_gate`, `focus_pause`, `error_ring` (`ErrorRingBuffer`),
 `retry_backoff`, `decoder_recovery` (bounded video decoder reload),
 `quality` (adaptive quality controller), `upscaling`,
@@ -73,7 +73,7 @@ The original four modules, whose rationale is still relevant:
 
 | Module | What it covers | Extracted from |
 |---|---|---|
-| `sync.rs` | `SyncManager`: audio as master clock, wall-clock fallback, speed scaling, pause/resume without counting paused time, reset | `core/src/sync.rs` (now a thin re-export) |
+| `sync.rs` | `SyncManager`: audio as master clock, wall-clock fallback, speed scaling, pause/resume without counting paused time, writes from before a seek ignored | `core/src/sync.rs` (now a thin re-export) |
 | `audio_resample.rs` | The math of the speed control (`target_sample_rate = base/speed`, clamps) and of the T2.6 padding/linesize bug (`valid_sample_count`) | `core/src/audio_decoder.rs::set_speed`/`decode` |
 | `playback_params.rs` | Speed (0.5x-2.0x) and volume (0.0-1.0) clamps | `core/src/playback.rs::set_speed`/`set_volume` |
 | `session.rs` | The T2.6 playback "generation" contract: generations do not share `is_playing`/`is_running` flags; `stop_and_join` signals stop, wakes paused threads, and only returns after the real `join()` | `core/src/playback.rs::PlaybackSession` (now uses `Generation` internally) |

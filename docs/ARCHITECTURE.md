@@ -288,7 +288,9 @@ graph TD
 
 Audio and video synchronization is governed by the `SyncManager` class (`rust/media-logic/src/sync.rs`):
 
-- **Audio as Master Clock:** the Rust audio decode thread reports the PTS (*Presentation Time Stamp*) of the audio actually being heard, computed by `acoustic_audio_pts(...)` (the PTS written to the Oboe queue minus the delay of the samples still queued), through `update_audio_pts(pts)`.
+- **Audio as Master Clock:** the Rust audio decode thread reports the PTS (*Presentation Time Stamp*) of the audio actually being heard, computed by `acoustic_audio_pts(...)` (the PTS written to the Oboe queue minus the delay of the samples still queued), through `update_audio_pts(pts, epoch)`.
+- **Epochs:** every clock write carries the epoch of the packets it comes from, and a write from an epoch older than the clock's is ignored. Without this, audio from before a seek could pull the clock back after the seek had moved it.
+- **Looping:** at the end of the file the clock is not reset. `media_logic::loop_timeline` shifts the timestamps of each pass to continue the previous one, and `SyncManager::media_position()` turns the clock back into a position inside the file for the progress bar and the subtitles.
 - **Wall-Clock Fallback:** if the video has no audio track, or during initial buffering before the first audio packet, the master clock uses a monotonic system clock with speed-scale compensation (`start_time.elapsed() * speed`).
 - **Drop and Catch-Up Policies (Drift Compensation):**
   - **Late frame drop threshold (`late_skip_sec` = 1 frame period / 20 ms fallback):** if a decoded frame arrives more than one frame period late relative to the master clock (`1.0 / fps`, clamped between 5 ms and 100 ms to guard against corrupted frame rates, falling back to 20 ms when frame rate is unknown or non-positive), it is dropped at presentation time so playback catches up without showing stale frames.
@@ -495,7 +497,7 @@ sequenceDiagram
     Dmx->>Aud: Audio packet (AVPacket)
     Aud->>Aud: Decodes PCM & resamples
     Aud->>Ob: Writes the audio buffer to the Oboe queue
-    Aud->>Sync: update_audio_pts(acoustic_audio_pts(...))
+    Aud->>Sync: update_audio_pts(acoustic_audio_pts(...), epoch)
 
     Dmx->>Vid: Video packet (AVPacket with PTS_video)
     Vid->>Sync: get_master_clock()

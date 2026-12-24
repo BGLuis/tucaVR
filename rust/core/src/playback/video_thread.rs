@@ -217,7 +217,7 @@ pub(super) fn run(context: Context) {
                     }
                     media_logic::frame_timing::FrameAction::Land => {
                         preroll.take_landing();
-                        sync_v.update_master_clock(pts_sec);
+                        sync_v.update_master_clock(pts_sec, current_epoch);
                         release_pending_front!(true);
                         should_feed_input = false;
                     }

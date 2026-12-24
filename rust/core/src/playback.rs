@@ -892,7 +892,7 @@ impl PlaybackController {
         let sync_manager = Arc::new(sync_manager);
         self.sync_manager = sync_manager.clone();
         if start_time > 0.0 {
-            self.sync_manager.update_master_clock(start_time);
+            self.sync_manager.update_master_clock(start_time, 0);
         }
         // Reseta o estado do buffer_gate para o novo ponto de partida —
         // sem isso, um PTS/contador de bytes deixado pela sessao anterior
@@ -1011,6 +1011,7 @@ impl PlaybackController {
             sync_d,
             video_idx,
             video_time_base,
+            audio_time_base,
             last_enqueued_video_dts_bits_d,
             video_bytes_queued_d,
             audio_bytes_queued_d,
@@ -1157,7 +1158,7 @@ impl PlaybackController {
         let Some(path) = self.current_path.clone() else {
             return Ok(());
         };
-        let position = self.sync_manager.get_master_clock();
+        let position = self.sync_manager.media_position();
         self.reload_same_file(&path, position)
             .map_err(|e| e.to_string())
     }
@@ -1607,7 +1608,7 @@ impl PlaybackController {
     }
 
     pub fn get_progress(&self) -> (f64, f64) {
-        (self.sync_manager.get_master_clock(), self.duration)
+        (self.sync_manager.media_position(), self.duration)
     }
 
     pub fn detected_screen_mode(&self) -> u32 {
@@ -1725,7 +1726,7 @@ impl PlaybackController {
     }
 
     pub fn get_active_subtitle_text(&self) -> Option<String> {
-        let current_pts_sec = self.sync_manager.get_master_clock();
+        let current_pts_sec = self.sync_manager.media_position();
         let current_pts_ms = (current_pts_sec * 1000.0) as i64;
         self.subtitles
             .active_text(current_pts_ms, self.subtitle_offset_ms)
@@ -1735,7 +1736,7 @@ impl PlaybackController {
         &self,
         f: impl FnOnce(&media_logic::subtitle_pgs::PgsSubtitle) -> R,
     ) -> Option<R> {
-        let current_pts_sec = self.sync_manager.get_master_clock();
+        let current_pts_sec = self.sync_manager.media_position();
         let current_pts_ms = (current_pts_sec * 1000.0) as i64;
         self.subtitles
             .with_active_pgs(current_pts_ms, self.subtitle_offset_ms, f)
@@ -1748,7 +1749,7 @@ impl PlaybackController {
             &media_logic::subtitle_ass::AssScriptInfo,
         ) -> R,
     ) -> Option<R> {
-        let current_pts_sec = self.sync_manager.get_master_clock();
+        let current_pts_sec = self.sync_manager.media_position();
         let current_pts_ms = (current_pts_sec * 1000.0) as i64;
         self.subtitles
             .with_active_ass_event(current_pts_ms, self.subtitle_offset_ms, f)

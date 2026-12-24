@@ -14,12 +14,19 @@
 //! elapsed time since the last timestamp update. This prevents the video
 //! decode/presentation loop from freezing on static timestamps.
 //!
+//! Every clock write names the seek epoch it belongs to. The demux thread moves the clock to the seek
+//! target while the audio thread may still be finishing a packet from before the seek; writing that
+//! packet's time would put the clock back at the old position, and after a forward seek the buffer
+//! gate would read the difference as media already buffered and stop reading for seconds. A write
+//! from an older epoch than the last one is ignored.
+//!
 //! This module was moved out of `rust/core/src/sync.rs` verbatim (same
 //! public API), because `core` cannot be compiled on a normal host (see the
 //! crate-level docs in `lib.rs`) and this logic has zero Android
 //! dependencies of its own — it only ever used `std::sync`/`std::time`.
 //! `core::sync` now just re-exports `SyncManager` from here.
 
+use crate::loop_timeline::LoopBounds;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -76,8 +83,15 @@ impl Clock for FakeClock {
     }
 }
 
+/// The last clock write: a time on the playback timeline and the seek epoch it belongs to.
+#[derive(Clone, Copy)]
+struct Anchor {
+    pts: f64,
+    epoch: u64,
+}
+
 pub struct SyncManager {
-    audio_pts: Arc<Mutex<f64>>,
+    anchor: Arc<Mutex<Anchor>>,
     start_time: Arc<Mutex<Option<Instant>>>,
     pause_start: Arc<Mutex<Option<Instant>>>,
     // Shared with PlaybackController: when there's an audio track, speed
@@ -87,6 +101,7 @@ pub struct SyncManager {
     // needs to know the speed to track correctly.
     speed_bits: Arc<AtomicU32>,
     clock: Arc<dyn Clock>,
+    loop_bounds: Arc<Mutex<Option<LoopBounds>>>,
 }
 
 impl SyncManager {
@@ -96,11 +111,15 @@ impl SyncManager {
 
     pub fn with_clock(speed_bits: Arc<AtomicU32>, initial_pts: f64, clock: Arc<dyn Clock>) -> Self {
         Self {
-            audio_pts: Arc::new(Mutex::new(initial_pts)),
+            anchor: Arc::new(Mutex::new(Anchor {
+                pts: initial_pts,
+                epoch: 0,
+            })),
             start_time: Arc::new(Mutex::new(None)),
             pause_start: Arc::new(Mutex::new(None)),
             speed_bits,
             clock,
+            loop_bounds: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -111,37 +130,45 @@ impl SyncManager {
         }
     }
 
-    pub fn reset(&self) {
-        self.reset_to(0.0);
+    /// Clock write from the audio thread; ignored when a seek has started a newer `epoch`.
+    pub fn update_audio_pts(&self, pts: f64, epoch: u64) {
+        self.update_master_clock(pts, epoch);
     }
 
-    pub fn reset_to(&self, pts: f64) {
+    /// Moves the clock to `time_sec`; ignored when a seek has started a newer `epoch`.
+    pub fn update_master_clock(&self, time_sec: f64, epoch: u64) {
         let now = self.clock.now();
+        let Ok(mut anchor) = self.anchor.lock() else {
+            return;
+        };
+        if epoch < anchor.epoch {
+            return;
+        }
+        *anchor = Anchor {
+            pts: time_sec,
+            epoch,
+        };
         if let Ok(mut st) = self.start_time.lock() {
             *st = Some(now);
         }
-        if let Ok(mut locked_pts) = self.audio_pts.lock() {
-            *locked_pts = pts;
+    }
+
+    /// Tells the clock where the media starts and ends once playback first reaches its end (see
+    /// [`crate::loop_timeline`]).
+    pub fn set_loop_bounds(&self, bounds: LoopBounds) {
+        if let Ok(mut current) = self.loop_bounds.lock() {
+            *current = Some(bounds);
         }
     }
 
-    pub fn update_audio_pts(&self, pts: f64) {
-        let now = self.clock.now();
-        if let Ok(mut locked_pts) = self.audio_pts.lock() {
-            *locked_pts = pts;
-        }
-        if let Ok(mut st) = self.start_time.lock() {
-            *st = Some(now);
-        }
-    }
-
-    pub fn update_master_clock(&self, time_sec: f64) {
-        let now = self.clock.now();
-        if let Ok(mut locked_pts) = self.audio_pts.lock() {
-            *locked_pts = time_sec;
-        }
-        if let Ok(mut st) = self.start_time.lock() {
-            *st = Some(now);
+    /// Position inside the media, for whoever shows or looks up a position (progress bar,
+    /// subtitles). [`get_master_clock`](Self::get_master_clock) keeps growing across loops and is
+    /// what packets and frames compare against.
+    pub fn media_position(&self) -> f64 {
+        let clock = self.get_master_clock();
+        match self.loop_bounds.lock() {
+            Ok(bounds) => bounds.map_or(clock, |b| b.media_position(clock)),
+            Err(_) => clock,
         }
     }
 
@@ -167,8 +194,8 @@ impl SyncManager {
     }
 
     pub fn get_master_clock(&self) -> f64 {
-        let pts_val = match self.audio_pts.lock() {
-            Ok(p) => *p,
+        let pts_val = match self.anchor.lock() {
+            Ok(anchor) => anchor.pts,
             Err(_) => 0.0,
         };
 
@@ -274,7 +301,7 @@ mod tests {
         // Real audio has started reporting timestamps; from here on the
         // master clock must reflect audio PTS, not wall-clock elapsed time,
         // even though they disagree wildly.
-        sync.update_audio_pts(3.25);
+        sync.update_audio_pts(3.25, 0);
 
         assert_eq!(sync.get_master_clock(), 3.25);
     }
@@ -285,7 +312,7 @@ mod tests {
         let mut sync = SyncManager::with_clock(speed_bits(1.0), 0.0, clock.clone());
         sync.start();
 
-        sync.update_audio_pts(10.0);
+        sync.update_audio_pts(10.0, 0);
         assert!((sync.get_master_clock() - 10.0).abs() < 1e-9);
 
         // Quando o relogio de parede avanca sem novos pacotes de audio, o master_clock
@@ -301,7 +328,7 @@ mod tests {
         sync.start();
 
         // Seek ou pouso em video mudo (sem trilha de audio):
-        sync.update_master_clock(25.0);
+        sync.update_master_clock(25.0, 0);
         assert!((sync.get_master_clock() - 25.0).abs() < 1e-9);
 
         clock.advance(Duration::from_millis(100));
@@ -335,21 +362,6 @@ mod tests {
         sync.resume(); // no prior pause() call
 
         assert!((sync.get_master_clock() - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn reset_zeroes_audio_pts_and_restarts_wall_clock() {
-        let clock = Arc::new(FakeClock::new());
-        let mut sync = SyncManager::with_clock(speed_bits(1.0), 0.0, clock.clone());
-        sync.start();
-        sync.update_audio_pts(42.0);
-        clock.advance(Duration::from_secs(3));
-
-        sync.reset();
-
-        // audio_pts back to 0.0 means the wall-clock fallback takes over
-        // again, measured from the moment of reset() (i.e. ~0s elapsed).
-        assert!(sync.get_master_clock() < 1e-6);
     }
 
     #[test]
@@ -388,17 +400,49 @@ mod tests {
     }
 
     #[test]
-    fn reset_to_sets_target_pts_and_restarts_wall_clock() {
+    fn audio_from_before_a_seek_does_not_move_the_clock_back() {
         let clock = Arc::new(FakeClock::new());
         let mut sync = SyncManager::with_clock(speed_bits(1.0), 0.0, clock.clone());
         sync.start();
-        clock.advance(Duration::from_secs(10));
+        sync.update_audio_pts(89.9, 1);
 
-        sync.reset_to(45.0);
-        assert!((sync.get_master_clock() - 45.0).abs() < 1e-9);
+        sync.update_master_clock(99.9, 2);
+        sync.update_audio_pts(89.91, 1);
 
-        clock.advance(Duration::from_millis(250));
-        assert!((sync.get_master_clock() - 45.25).abs() < 1e-6);
+        assert!((sync.get_master_clock() - 99.9).abs() < 1e-9);
+        clock.advance(Duration::from_millis(50));
+        assert!((sync.get_master_clock() - 99.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn audio_from_after_a_seek_moves_the_clock_in_either_direction() {
+        let clock = Arc::new(FakeClock::new());
+        let mut sync = SyncManager::with_clock(speed_bits(1.0), 0.0, clock.clone());
+        sync.start();
+        sync.update_master_clock(99.9, 2);
+
+        sync.update_audio_pts(96.3, 2);
+        assert!((sync.get_master_clock() - 96.3).abs() < 1e-9);
+
+        sync.update_audio_pts(12.0, 3);
+        assert!((sync.get_master_clock() - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_shown_position_wraps_while_the_clock_keeps_growing() {
+        let clock = Arc::new(FakeClock::new());
+        let mut sync = SyncManager::with_clock(speed_bits(1.0), 0.0, clock.clone());
+        sync.start();
+        let mut timeline = crate::loop_timeline::LoopTimeline::new(0.0);
+        timeline.observe(9.0, 1.0);
+        sync.set_loop_bounds(timeline.next_pass().unwrap());
+
+        clock.advance(Duration::from_millis(9500));
+        assert!((sync.media_position() - 9.5).abs() < 1e-6);
+        clock.advance(Duration::from_secs(1));
+
+        assert!((sync.media_position() - 0.5).abs() < 1e-6);
+        assert!((sync.get_master_clock() - 10.5).abs() < 1e-6);
     }
 
     #[test]
