@@ -378,14 +378,16 @@ unsafe fn log(level: i32, msg: &str) {
 /// Le uma `*const c_char` vinda do JNI. `None` so em ponteiro nulo ou UTF-8
 /// invalido — string vazia (`""`, usada para "sem usuario/senha" = guest no
 /// SMB) e um `Some("")` valido, nao `None`.
+///
+/// JNI's `GetStringUTFChars` returns modified UTF-8, which is not valid UTF-8 for two kinds of
+/// character: NUL (the field separator of the internal network URIs) and those above U+FFFF, such
+/// as an emoji in a file name.
 unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    unsafe { std::ffi::CStr::from_ptr(ptr) }
-        .to_str()
-        .ok()
-        .map(|s| s.to_string())
+    let bytes = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes();
+    media_logic::modified_utf8::decode(bytes)
 }
 
 /// Converte uma `String` Rust numa `*mut c_char` que o Kotlin le via JNI e

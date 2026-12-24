@@ -86,6 +86,8 @@ class DownloadRepositoryTest {
         val cancelled = mutableListOf<String>()
         val statsMap = mutableMapOf<String, LongArray>()
         var playbackActive: Boolean = false
+        var enqueueResult = 0
+        var resumeResult = 0
 
         override fun nativeEnqueue(
             id: String,
@@ -93,7 +95,7 @@ class DownloadRepositoryTest {
             dest: String,
         ): Int {
             enqueued.add(Triple(id, uri, dest))
-            return 0
+            return enqueueResult
         }
 
         override fun nativePause(id: String): Int {
@@ -103,7 +105,7 @@ class DownloadRepositoryTest {
 
         override fun nativeResume(id: String): Int {
             resumed.add(id)
-            return 0
+            return resumeResult
         }
 
         override fun nativeCancel(id: String): Int {
@@ -180,6 +182,29 @@ class DownloadRepositoryTest {
             assertEquals(DownloadStatus.QUEUED, download?.state)
             assertEquals(1, fakeDao.downloads.size)
             assertEquals(1, fakeBridge.enqueued.size)
+        }
+
+    @Test
+    fun `a task the native manager rejects is shown as failed instead of queued forever`() =
+        runTest {
+            val fakeDao = FakeDownloadDao()
+            val fakeBridge = FakeNativeDownloadBridge().apply { enqueueResult = -1 }
+            val diskSpaceManager =
+                DiskSpaceManager(
+                    spaceProvider = { DiskSpaceInfo(availableBytes = 20L * 1024 * 1024 * 1024, totalBytes = 64L * 1024 * 1024 * 1024) },
+                )
+            val repo = DownloadRepository(context = null, dao = fakeDao, bridge = fakeBridge, diskSpaceManager = diskSpaceManager)
+            val tempDir = File(System.getProperty("java.io.tmpdir"), "tucavr_test_dl")
+
+            val result = repo.enqueue(PlaybackSource.Http("https://example.com/a.mp4"), "a.mp4", customDestDir = tempDir)
+
+            assertTrue(result.isFailure)
+            assertEquals(DownloadStatus.FAILED, fakeDao.downloads.single().state)
+
+            fakeBridge.resumeResult = -1
+            repo.resume(fakeDao.downloads.single().id)
+
+            assertEquals(DownloadStatus.FAILED, fakeDao.downloads.single().state)
         }
 
     @Test

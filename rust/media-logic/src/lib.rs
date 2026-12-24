@@ -32,6 +32,7 @@ pub mod frame_timing;
 pub mod loop_timeline;
 pub mod lut;
 pub mod metadata_wire;
+pub mod modified_utf8;
 pub mod pixel_detect;
 pub mod playback_params;
 pub mod player_handles;

@@ -44,6 +44,8 @@ class DownloadRepository(
     )
 
     companion object {
+        private const val NATIVE_ENQUEUE_REJECTED = "The native download manager rejected the task"
+
         fun getDefaultDownloadDir(): File {
             return try {
                 val downloadsPublic = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -105,7 +107,10 @@ class DownloadRepository(
             dao.upsert(download)
 
             // Enfileira no motor nativo
-            bridge.nativeEnqueue(id, internalUri, destFile.absolutePath)
+            if (bridge.nativeEnqueue(id, internalUri, destFile.absolutePath) != 0) {
+                dao.updateFailed(id, NATIVE_ENQUEUE_REJECTED)
+                return@withContext Result.failure(IllegalStateException(NATIVE_ENQUEUE_REJECTED))
+            }
 
             // Acorda o ForegroundService para manter o download vivo em background
             context?.let { ctx ->
@@ -132,7 +137,10 @@ class DownloadRepository(
             val ret = bridge.nativeResume(id)
             if (ret != 0) {
                 // Se o processo nativo não tinha mais a tarefa em memória, re-enfileira
-                bridge.nativeEnqueue(id, download.sourceUri, download.destinationPath)
+                if (bridge.nativeEnqueue(id, download.sourceUri, download.destinationPath) != 0) {
+                    dao.updateFailed(id, NATIVE_ENQUEUE_REJECTED)
+                    return@withContext
+                }
             }
             dao.updateProgress(id, download.downloadedBytes, DownloadStatus.QUEUED)
 
