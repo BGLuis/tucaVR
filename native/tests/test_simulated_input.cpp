@@ -146,6 +146,28 @@ static void TestRetargetDuringGlideDoesNotJump() {
     std::cout << "[PASS] TestRetargetDuringGlideDoesNotJump\n";
 }
 
+// The logged centres come from atan2 within +-180 degrees, so two targets behind the origin can sit on either side of
+// that seam although they are close together.
+static void TestGlideAcrossTheYawSeamTakesTheShorterWay() {
+    for (float direction : {1.0f, -1.0f}) {
+        InputSimulator simulator;
+        simulator.Apply(Command(InputSource::Controller, {{0.0f, 1.0f, 0.0f}, -170.0f * direction, 0.0f}), 0, kHead);
+        SimulatedInputCommand glide = Command(InputSource::Controller, {{0.0f, 1.0f, 0.0f}, 150.0f * direction, 0.0f});
+        glide.glideMs = 1000;
+        simulator.Apply(glide, 0, kHead);
+
+        auto directionAt = [&](int64_t ms) {
+            const Mat4 rot = Mat4FromXrPose(SimulatedRayPose(simulator.Sample(ms * kMs).ray));
+            return XrVector3f{-rot.m[8], -rot.m[9], -rot.m[10]};
+        };
+        assert(Near(directionAt(0), ExpectedDirection(-170.0f * direction, 0.0f)));
+        assert(Near(directionAt(500), ExpectedDirection(170.0f * direction, 0.0f)));
+        assert(Near(directionAt(999), ExpectedDirection(150.0f * direction, 0.0f), 1e-2f));
+        assert(Near(directionAt(1000), ExpectedDirection(150.0f * direction, 0.0f)));
+    }
+    std::cout << "[PASS] TestGlideAcrossTheYawSeamTakesTheShorterWay\n";
+}
+
 static void TestOffReleasesEverythingAndForgetsTheRay() {
     InputSimulator simulator;
     SimulatedInputCommand held = Command(InputSource::Controller, {{1.0f, 1.0f, 1.0f}, 45.0f, 0.0f});
@@ -180,6 +202,7 @@ int main() {
     TestClickLastsAtLeastOneFrameAndHoldZeroNeverReleases();
     TestOmittedFieldsKeepTheRay();
     TestRetargetDuringGlideDoesNotJump();
+    TestGlideAcrossTheYawSeamTakesTheShorterWay();
     TestOffReleasesEverythingAndForgetsTheRay();
     TestLoggedAimAnglesHitTheTarget();
     return 0;

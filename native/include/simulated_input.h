@@ -128,7 +128,8 @@ private:
         }
         const float s = std::max(0.0f, t);
         return {Vec3Add(m_from.origin, Vec3Scale(Vec3Sub(to.origin, m_from.origin), s)),
-                m_from.yawDeg + (to.yawDeg - m_from.yawDeg) * s, m_from.pitchDeg + (to.pitchDeg - m_from.pitchDeg) * s};
+                m_from.yawDeg + std::remainder(to.yawDeg - m_from.yawDeg, 360.0f) * s,
+                m_from.pitchDeg + (to.pitchDeg - m_from.pitchDeg) * s};
     }
 
     SimulatedInputCommand m_command;

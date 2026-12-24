@@ -155,7 +155,7 @@ It checks the app's logic. It says nothing about real hand-tracking quality, con
 | `--ez trigger` | Trigger pressed, or pinch closed for a hand. |
 | `--ef grip` | Squeeze, 0 to 1; the app grabs above 0.5. |
 | `--ef stick_x`, `stick_y` | Thumbstick, -1 to 1. |
-| `--ei glide_ms` | Time the ray takes to move from where it is to the new origin and angles. Default 0: it jumps. |
+| `--ei glide_ms` | Time the ray takes to move from where it is to the new origin and angles; yaw takes the shorter way round. Default 0: it jumps. |
 | `--ei hold_ms` | Time, counted from the start of the command, after which trigger, grip and stick are released. The ray stays. Default 0: held until the next command. |
 
 - An omitted ray field keeps its current value, so a command without angles stops a glide where it is. When the simulation starts, the origin defaults to the head position and the angles to 0. Trigger, grip and stick do **not** persist: each command that omits them releases them.
