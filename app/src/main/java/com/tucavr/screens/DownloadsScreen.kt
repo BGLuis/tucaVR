@@ -417,7 +417,7 @@ class DownloadsScreen(
                     }
                 val btnDelete =
                     VoidButton(context, VoidButtonStyle.SECONDARY).apply {
-                        text = context.getString(R.string.playlists_delete)
+                        text = context.getString(R.string.downloads_btn_delete)
                         textSize = 14f
                         setOnClickListener {
                             scope.launch {
@@ -443,7 +443,7 @@ class DownloadsScreen(
                     }
                 val btnDelete =
                     VoidButton(context, VoidButtonStyle.SECONDARY).apply {
-                        text = context.getString(R.string.playlists_delete)
+                        text = context.getString(R.string.downloads_btn_delete)
                         textSize = 14f
                         setOnClickListener {
                             scope.launch {

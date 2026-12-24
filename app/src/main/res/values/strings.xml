@@ -791,6 +791,7 @@
     <string name="downloads_btn_cancel">Cancel</string>
     <string name="downloads_btn_retry">Retry</string>
     <string name="downloads_btn_play">Play</string>
+    <string name="downloads_btn_delete">Delete</string>
     <string name="home_btn_web_browser">VR Web Browser</string>
     <string name="webbrowser_btn_back">Back</string>
     <string name="webbrowser_btn_forward">Forward</string>
