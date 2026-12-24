@@ -3072,8 +3072,6 @@ void CreateFramebuffers(AppState& state) {
     const vrplayer::EyeRenderPassMsaaConfig msaaCfg =
         vrplayer::BuildEyeRenderPassMsaaConfig(
             state.msaaSamples, state.swapchainFormat, state.depthFormat, state.useFoveationFdm);
-    const VkImageCreateFlags attachmentFlags = vrplayer::EyeAttachmentCreateFlags(
-        state.useFoveationFdm, state.supportsNonSubsampledFdmAttachments);
 
     for (auto& eyeChain : state.eyes) {
         eyeChain.imageViews.resize(eyeChain.images.size());
@@ -3099,7 +3097,6 @@ void CreateFramebuffers(AppState& state) {
 
             if (msaaCfg.hasResolveAttachment) {
                 VkImageCreateInfo msaaImageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-                msaaImageInfo.flags = attachmentFlags;
                 msaaImageInfo.imageType = VK_IMAGE_TYPE_2D;
                 msaaImageInfo.extent.width = static_cast<uint32_t>(eyeChain.width);
                 msaaImageInfo.extent.height = static_cast<uint32_t>(eyeChain.height);
@@ -3119,15 +3116,8 @@ void CreateFramebuffers(AppState& state) {
                 const bool msaaIsTransient = (msaaRes == VK_SUCCESS);
                 if (!msaaIsTransient) {
                     msaaImageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-                    msaaRes = vkCreateImage(
-                        state.vkDevice, &msaaImageInfo, nullptr, &eyeChain.msaaColorImages[i]);
-                    if (msaaRes != VK_SUCCESS && attachmentFlags != 0) {
-                        // Breaks VUID-02553, but a validation error beats aborting at startup.
-                        msaaImageInfo.flags = 0;
-                        msaaRes = vkCreateImage(
-                            state.vkDevice, &msaaImageInfo, nullptr, &eyeChain.msaaColorImages[i]);
-                    }
-                    VKR(msaaRes);
+                    VKR(vkCreateImage(
+                        state.vkDevice, &msaaImageInfo, nullptr, &eyeChain.msaaColorImages[i]));
                 }
 
                 VkMemoryRequirements msaaMemReq{};
@@ -3161,7 +3151,6 @@ void CreateFramebuffers(AppState& state) {
 
             // Create Depth Image for this framebuffer
             VkImageCreateInfo depthImageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-            depthImageInfo.flags = attachmentFlags;
             depthImageInfo.imageType = VK_IMAGE_TYPE_2D;
             depthImageInfo.extent.width = static_cast<uint32_t>(eyeChain.width);
             depthImageInfo.extent.height = static_cast<uint32_t>(eyeChain.height);
@@ -3181,12 +3170,7 @@ void CreateFramebuffers(AppState& state) {
             const bool depthIsTransient = (imgRes == VK_SUCCESS);
             if (!depthIsTransient) {
                 depthImageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-                imgRes = vkCreateImage(state.vkDevice, &depthImageInfo, nullptr, &eyeChain.depthImages[i]);
-                if (imgRes != VK_SUCCESS && attachmentFlags != 0) {
-                    depthImageInfo.flags = 0;
-                    imgRes = vkCreateImage(state.vkDevice, &depthImageInfo, nullptr, &eyeChain.depthImages[i]);
-                }
-                VKR(imgRes);
+                VKR(vkCreateImage(state.vkDevice, &depthImageInfo, nullptr, &eyeChain.depthImages[i]));
             }
 
             VkMemoryRequirements memReq{};
@@ -3769,7 +3753,7 @@ void UpdateLut(AppState& state) {
 // set layout + descriptor pool + pipeline de video com textura YCbCr.
 //
 // At startup no AHardwareBuffer exists yet, so `key` is a placeholder
-// (SelectStartupYcbcrKey) that only gives the dependent pipelines a valid
+// (StartupYcbcrKey) that only gives the dependent pipelines a valid
 // layout; the first imported frame rebuilds everything with its own key
 // (RebuildYcbcrPipelines). The conversion's sampler is immutable in the
 // descriptor set layout, as the spec requires for Y'CbCr sampling.
@@ -12663,11 +12647,9 @@ void android_main(android_app* app) {
     // 3D .cube Color LUT: sampler e textura de identidade inicial
     CreateLutResources(state);
     // Estagio 3: YCbCr + pipeline de video + vertex buffer de video
-    CreateYcbcrAndVideoPipeline(state, vrplayer::SelectStartupYcbcrKey([&state](VkFormat format) {
-        VkFormatProperties props{};
-        vkGetPhysicalDeviceFormatProperties(state.vkPhysicalDevice, format, &props);
-        return props.optimalTilingFeatures;
-    }));
+    VkFormatProperties startupFormatProps{};
+    vkGetPhysicalDeviceFormatProperties(state.vkPhysicalDevice, vrplayer::kStartupYcbcrFormat, &startupFormatProps);
+    CreateYcbcrAndVideoPipeline(state, vrplayer::StartupYcbcrKey(startupFormatProps.optimalTilingFeatures));
     CreateVideoVertexBuffer(state);
     CreateCurvedVideoVertexBuffer(state);
     // Estagio 4: pipeline de UI/controles (RGBA8888 + AImageReader)

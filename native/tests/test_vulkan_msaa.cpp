@@ -149,15 +149,6 @@ static void TestBuildEyeRenderPassMsaaConfigBackwardsCompatible3ArgCall() {
     std::cout << "[PASS] TestBuildEyeRenderPassMsaaConfigBackwardsCompatible3ArgCall\n";
 }
 
-static void TestEyeAttachmentCreateFlags() {
-    assert(EyeAttachmentCreateFlags(true, false) == VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT);
-    assert(EyeAttachmentCreateFlags(true, true) == 0u);
-    // The subsampled flag needs VK_EXT_fragment_density_map, which is only enabled with foveation support.
-    assert(EyeAttachmentCreateFlags(false, false) == 0u);
-    assert(EyeAttachmentCreateFlags(false, true) == 0u);
-    std::cout << "[PASS] TestEyeAttachmentCreateFlags\n";
-}
-
 int main() {
     TestSelectEyeMsaaSampleCountDefaultsTo4xWhenSupported();
     TestSelectEyeMsaaSampleCountFallsBackTo1xWhenUnsupported();
@@ -168,6 +159,5 @@ int main() {
     TestBuildEyeRenderPassMsaaConfig4xWithFdmInvariants();
     TestBuildEyeRenderPassMsaaConfig1xWithFdmInvariants();
     TestBuildEyeRenderPassMsaaConfigBackwardsCompatible3ArgCall();
-    TestEyeAttachmentCreateFlags();
     return 0;
 }

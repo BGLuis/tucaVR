@@ -133,27 +133,14 @@ struct YcbcrFormatKey {
     }
 };
 
-// Key for the conversion created before any video frame exists. `optimalTilingFeatures` maps a VkFormat to the
-// features the device reports for it. The spec makes both candidates mandatory with samplerYcbcrConversion, so
-// falling through to the first one only happens on a non-conformant driver.
-template <typename FormatFeaturesFn>
-inline YcbcrFormatKey SelectStartupYcbcrKey(FormatFeaturesFn optimalTilingFeatures) {
-    constexpr VkFormat kCandidates[] = {VK_FORMAT_G8_B8R8_2PLANE_420_UNORM, VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM};
-    constexpr VkFormatFeatureFlags kChromaLocations =
-        VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT | VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT;
+// Format of the conversion created before any video frame exists. The spec requires it from every device that supports
+// samplerYcbcrConversion.
+constexpr VkFormat kStartupYcbcrFormat = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
 
+// `features` are the optimal tiling features the device reports for kStartupYcbcrFormat.
+inline YcbcrFormatKey StartupYcbcrKey(VkFormatFeatureFlags features) {
     YcbcrFormatKey key{};
-    key.format = kCandidates[0];
-    VkFormatFeatureFlags features = 0;
-    for (const VkFormat candidate : kCandidates) {
-        const VkFormatFeatureFlags candidateFeatures = optimalTilingFeatures(candidate);
-        if ((candidateFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 &&
-            (candidateFeatures & kChromaLocations) != 0) {
-            key.format = candidate;
-            features = candidateFeatures;
-            break;
-        }
-    }
+    key.format = kStartupYcbcrFormat;
     key.xChromaOffset = ResolveChromaLocation(key.xChromaOffset, features);
     key.yChromaOffset = ResolveChromaLocation(key.yChromaOffset, features);
     key.chromaFilter = ResolveChromaFilter(features);
