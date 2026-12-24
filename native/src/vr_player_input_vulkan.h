@@ -594,15 +594,15 @@ inline vrplayer::SimulatedInputSample SampleSimulatedInput(AppState& state, XrTi
     return sample;
 }
 
-// Logs a SIMULATE_INPUT command that just took effect, with the yaw and pitch that would aim its ray at the centre of
-// each panel and screen: whoever drives the app over adb cannot see where they are.
+// Logs a SIMULATE_INPUT command that just took effect: the ray it settles on after any glide, and the yaw and pitch that
+// would aim that ray at the centre of each panel and screen, since whoever drives the app over adb cannot see them.
 inline void LogSimulatedInputCommand(const AppState& state, const SceneTransforms& scene,
                                      const vrplayer::SimulatedInputSample& simulated) {
     if (simulated.source == vrplayer::InputSource::None) {
         LOGI("SimInput: off, real input restored");
         return;
     }
-    const vrplayer::SimulatedRay& ray = simulated.ray;
+    const vrplayer::SimulatedRay& ray = state.inputSimulator.TargetRay();
     LOGI("SimInput: source=%s side=%s ray=(%.2f, %.2f, %.2f) yaw=%.1f pitch=%.1f trigger=%d grip=%.2f "
          "stick=(%.2f, %.2f) handTracking=%d",
          vrplayer::InputSourceName(simulated.source), simulated.leftHand ? "left" : "right", ray.origin.x, ray.origin.y,

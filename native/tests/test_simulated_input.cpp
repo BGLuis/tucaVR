@@ -81,6 +81,9 @@ static void TestDragGlidesWhileGripIsHeldThenReleases() {
     const int64_t start = 5000 * kMs;
     simulator.Apply(drag, start, kHead);
 
+    // The log announces where the ray settles, not where the glide starts.
+    assert(Near(simulator.TargetRay().yawDeg, -30.0f) && Near(simulator.TargetRay().origin.x, 0.4f));
+
     // The grab starts where the ray already was, so it takes hold of the screen aimed at before the drag.
     SimulatedInputSample sample = simulator.Sample(start);
     assert(sample.grip == 1.0f && Near(sample.ray.yawDeg, 10.0f) && Near(sample.ray.origin.x, 0.0f));
@@ -126,6 +129,7 @@ static void TestOmittedFieldsKeepTheRay() {
     const SimulatedInputSample sample = simulator.Sample(10 * kMs);
     assert(sample.source == InputSource::Hand);
     assert(Near(sample.ray.origin, kHead) && Near(sample.ray.yawDeg, 15.0f) && Near(sample.ray.pitchDeg, -5.0f));
+    assert(Near(simulator.TargetRay().origin, kHead) && Near(simulator.TargetRay().yawDeg, 15.0f));
     std::cout << "[PASS] TestOmittedFieldsKeepTheRay\n";
 }
 

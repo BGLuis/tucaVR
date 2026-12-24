@@ -159,7 +159,7 @@ It checks the app's logic. It says nothing about real hand-tracking quality, con
 | `--ei hold_ms` | Time, counted from the start of the command, after which trigger, grip and stick are released. The ray stays. Default 0: held until the next command. |
 
 - An omitted ray field keeps its current value, so a command without angles stops a glide where it is. When the simulation starts, the origin defaults to the head position and the angles to 0. Trigger, grip and stick do **not** persist: each command that omits them releases them.
-- The simulation takes priority over real controllers and hands, including controllers lying tracked on a table, and only the simulated side exists. `off` gives input back and releases whatever was held, as losing tracking does.
+- The simulation takes priority over real controllers and hands, including controllers lying tracked on a table, and only the simulated side exists, except for the A, B, X, Y and Menu buttons, which still come from the real controllers. `off` gives input back and releases whatever was held, as losing tracking does.
 - As with real devices, only the **right** controller can grip, and the left thumbstick seeks and changes the volume. A hand ignores `grip` and `stick`; it grabs a screen by pinching it.
 - `hand` works only with hand tracking enabled in the app, like real hands. Each command logs `handTracking=<0 or 1>`; with 0 the active source is `none`.
 - A hand's ray is smoothed, as for real hands: after a jump it takes about 15 frames to arrive. Aim first, then pinch in a second command.
@@ -167,7 +167,7 @@ It checks the app's logic. It says nothing about real hand-tracking quality, con
 - A trigger press that hits no panel toggles play/pause, as with a real controller. The player bar takes clicks only while visible: aim at the main screen first to bring it up.
 - Frames must be rendering, so keep the headset awake: `./scripts/deploy.sh --keep-awake`, or `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`.
 
-Every command logs the yaw and pitch from the ray origin to the centre of each panel and screen. Read them and use them in the next command:
+Every command logs the ray it settles on, after any glide, and the yaw and pitch from that ray's origin to the centre of each panel and screen. Read them and use them in the next command:
 
 ```bash
 sim() { adb shell am broadcast -a com.tucavr.debug.SIMULATE_INPUT "$@"; }
@@ -212,7 +212,7 @@ The angles above are examples: they depend on where the headset is, on the envir
 
 ### Head-pose drift log (debuggable builds)
 
-Logs, once per second, the head pose the runtime reports, without the `SET_CAMERA_OFFSET` offset, and the main screen's centre in the same space (`localSpace`). Only numbers are logged, no camera image. The Vulkan build only.
+Logs, once per second, the head pose the runtime reports, without the `SET_CAMERA_OFFSET` offset, and the main screen's centre in the same space (`localSpace`). Only numbers are logged, no camera image. The Vulkan build only. Nothing is logged while the headset sleeps, so keep it awake as described in [Simulated controller and hand](#simulated-controller-and-hand-debuggable-builds).
 
 ```bash
 adb shell am broadcast -a com.tucavr.debug.LOG_HEAD_POSE --ez enabled true

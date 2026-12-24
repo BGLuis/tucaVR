@@ -111,6 +111,9 @@ public:
         return sample;
     }
 
+    // Where the ray of the current command settles, once its glide ends.
+    const SimulatedRay &TargetRay() const { return m_command.ray; }
+
 private:
     static constexpr int64_t kNsPerMs = 1000000;
 
