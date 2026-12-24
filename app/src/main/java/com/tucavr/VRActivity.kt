@@ -872,13 +872,18 @@ class VRActivity : NativeActivity() {
         }
         intent.getStringExtra(EXTRA_CAPTURE_PATH)?.let { nativeRequestFrameCapture(it) }
         intent.getStringExtra(EXTRA_ENVIRONMENT_ID)?.let { setVirtualEnvironment(it) }
-        if (intent.hasExtra("camera_yaw") || intent.hasExtra("camera_x") || intent.hasExtra("camera_z")) {
+        if (intent.hasExtra("camera_yaw") ||
+            intent.hasExtra("camera_roll") ||
+            intent.hasExtra("camera_x") ||
+            intent.hasExtra("camera_z")
+        ) {
             val yaw = intent.getFloatExtra("camera_yaw", 0.0f)
             val pitch = intent.getFloatExtra("camera_pitch", 0.0f)
+            val roll = intent.getFloatExtra("camera_roll", 0.0f)
             val x = intent.getFloatExtra("camera_x", 0.0f)
             val y = intent.getFloatExtra("camera_y", 0.0f)
             val z = intent.getFloatExtra("camera_z", 0.0f)
-            nativeSetDebugCameraOffset(yaw, pitch, x, y, z)
+            nativeSetDebugCameraOffset(yaw, pitch, roll, x, y, z)
         }
     }
 
@@ -1757,9 +1762,28 @@ class VRActivity : NativeActivity() {
     external fun nativeSetDebugCameraOffset(
         yaw: Float,
         pitch: Float,
+        roll: Float,
         x: Float,
         y: Float,
         z: Float,
+    )
+
+    external fun nativeSetHeadPoseLogEnabled(enabled: Boolean)
+
+    external fun nativeSimulateInput(
+        source: Int,
+        leftHand: Boolean,
+        x: Float,
+        y: Float,
+        z: Float,
+        yaw: Float,
+        pitch: Float,
+        trigger: Boolean,
+        grip: Float,
+        stickX: Float,
+        stickY: Float,
+        glideMs: Int,
+        holdMs: Int,
     )
 
     external fun nativeTakeLastPlaybackError(): String?

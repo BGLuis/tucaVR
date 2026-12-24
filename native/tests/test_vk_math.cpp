@@ -193,6 +193,28 @@ static void TestSphereMeshCoordinates() {
     std::cout << "[PASS] TestSphereMeshCoordinates\n";
 }
 
+static void TestYawPitchRoll() {
+    constexpr float kPi = 3.1415926535f;
+
+    // Positive roll tilts the head to the left shoulder: its up vector leans to -X while the gaze stays at -Z.
+    const Mat4 rolled = Mat4FromYawPitchRoll(0.0f, 0.0f, kPi / 6.0f);
+    assert(FloatNear(rolled.m[4], -0.5f) && FloatNear(rolled.m[5], cosf(kPi / 6.0f)));
+    assert(FloatNear(rolled.m[10], 1.0f));
+
+    // Roll must not change where a turned and tilted head looks, or the camera and the audio listener would drift apart
+    // from the requested yaw and pitch.
+    const Mat4 looking = Mat4Multiply(Mat4RotationY(0.7f), Mat4RotationX(-0.4f));
+    const Mat4 lookingRolled = Mat4FromYawPitchRoll(0.7f, -0.4f, 0.5f);
+    for (int i = 8; i < 11; i++) {
+        assert(FloatNear(looking.m[i], lookingRolled.m[i]));
+    }
+
+    const XrVector3f angles = YawPitchRollFromMat4(lookingRolled);
+    assert(FloatNear(angles.x, 0.7f) && FloatNear(angles.y, -0.4f) && FloatNear(angles.z, 0.5f));
+
+    std::cout << "[PASS] TestYawPitchRoll\n";
+}
+
 int main() {
     std::cout << "--- Executando testes unitarios de vk_math.h ---\n";
     TestMat4Identity();
@@ -202,6 +224,7 @@ int main() {
     TestQuatFromMat4();
     TestVec3Operations();
     TestSphereMeshCoordinates();
+    TestYawPitchRoll();
     std::cout << "--- Todos os testes de vk_math.h passaram com sucesso! ---\n";
     return 0;
 }

@@ -23,6 +23,9 @@ extern std::atomic<float> g_requestedSecondScreenPosX;
 extern std::atomic<float> g_requestedSecondScreenPosY;
 extern std::atomic<float> g_requestedSecondScreenPosZ;
 extern std::atomic<float> g_requestedSecondScreenBoundWidth;
+extern std::atomic<bool> g_simulatedInputEngaged;
+extern std::mutex g_simulatedInputMutex;
+extern std::deque<vrplayer::SimulatedInputCommand> g_simulatedInputCommands;
 extern "C" bool get_hand_tracking_enabled();
 
 // Aspect the video screen is shown with: the viewer's forced shape, else the video's display aspect (visible size,
@@ -563,6 +566,123 @@ inline void AttachInputsToSession(AppState& state) {
     OXR(xrCreateActionSpace(state.session, &actionSpaceInfo, &state.aimSpaces[1]));
 }
 
+// State of the simulated controller or hand for this frame; its source is None while real input drives the app.
+// `commandApplied` reports that a new SIMULATE_INPUT command took effect. Commands are applied one per frame, so a
+// press followed at once by a release still lasts a frame.
+inline vrplayer::SimulatedInputSample SampleSimulatedInput(AppState& state, XrTime now, const XrVector3f& headCenter,
+                                                           bool& commandApplied) {
+    if (!::g_simulatedInputEngaged.load(std::memory_order_acquire)) {
+        return {};
+    }
+    std::lock_guard<std::mutex> lock(::g_simulatedInputMutex);
+    const bool wasActive = state.inputSimulator.Sample(now).source != vrplayer::InputSource::None;
+    if (!::g_simulatedInputCommands.empty()) {
+        state.inputSimulator.Apply(::g_simulatedInputCommands.front(), now, headCenter);
+        ::g_simulatedInputCommands.pop_front();
+        commandApplied = true;
+    }
+    const vrplayer::SimulatedInputSample sample = state.inputSimulator.Sample(now);
+    const bool active = sample.source != vrplayer::InputSource::None;
+    if (active != wasActive) {
+        // Neither the real nor the simulated hand may inherit the other's smoothing or pinch.
+        state.leftHandFilter.Reset();
+        state.rightHandFilter.Reset();
+    }
+    if (!active && ::g_simulatedInputCommands.empty()) {
+        ::g_simulatedInputEngaged.store(false, std::memory_order_release);
+    }
+    return sample;
+}
+
+// Logs a SIMULATE_INPUT command that just took effect, with the yaw and pitch that would aim its ray at the centre of
+// each panel and screen: whoever drives the app over adb cannot see where they are.
+inline void LogSimulatedInputCommand(const AppState& state, const SceneTransforms& scene,
+                                     const vrplayer::SimulatedInputSample& simulated) {
+    if (simulated.source == vrplayer::InputSource::None) {
+        LOGI("SimInput: off, real input restored");
+        return;
+    }
+    const vrplayer::SimulatedRay& ray = simulated.ray;
+    LOGI("SimInput: source=%s side=%s ray=(%.2f, %.2f, %.2f) yaw=%.1f pitch=%.1f trigger=%d grip=%.2f "
+         "stick=(%.2f, %.2f) handTracking=%d",
+         vrplayer::InputSourceName(simulated.source), simulated.leftHand ? "left" : "right", ray.origin.x, ray.origin.y,
+         ray.origin.z, ray.yawDeg, ray.pitchDeg, static_cast<int>(simulated.trigger), simulated.grip, simulated.stick.x,
+         simulated.stick.y, static_cast<int>(state.handTrackingEnabled));
+
+    std::string targets;
+    auto addTarget = [&](const char* name, const XrVector3f& center) {
+        const vrplayer::SimulatedRay aim = vrplayer::AimSimulatedRay(ray.origin, center);
+        char text[64];
+        snprintf(text, sizeof(text), " %s=(%.1f, %.1f)", name, aim.yawDeg, aim.pitchDeg);
+        targets += text;
+    };
+    addTarget("home", scene.uiCenter);
+    addTarget("controls", scene.controlsCenter);
+    addTarget("mainScreen", scene.screenCenter);
+    if (SecondScreenShown(state)) addTarget("secondScreen", scene.secondScreenCenter);
+    if (state.modalActive) addTarget("modal", scene.modalCenter);
+    if (state.browserActive) addTarget("browser", scene.browserCenter);
+    LOGI("SimInput: centres as (yaw, pitch) from the ray origin:%s", targets.c_str());
+}
+
+// Logs input transitions, never per frame: the active source always (#45), and what a simulated ray hits, presses and
+// grabs while SIMULATE_INPUT drives the app.
+inline void TraceInput(AppState& state, bool simulated, int hitPanel, int aimedScreen) {
+    InputTrace& trace = state.inputTrace;
+    const vrplayer::InputSource source = !state.hasRay              ? vrplayer::InputSource::None
+                                         : state.handTrackingActive ? vrplayer::InputSource::Hand
+                                                                    : vrplayer::InputSource::Controller;
+    if (source != trace.source) {
+        LOGI("Input: source %s -> %s%s", vrplayer::InputSourceName(trace.source), vrplayer::InputSourceName(source),
+             simulated ? " (simulated)" : "");
+        trace.source = source;
+    }
+
+    // The frame that turns the simulation off is still traced: it releases whatever the simulation held.
+    if (simulated || trace.simulated) {
+        constexpr int kMainScreenTarget = 5;
+        constexpr int kSecondScreenTarget = 6;
+        static constexpr const char* kTargetNames[] = {"nothing", "home",        "controls",     "modal",
+                                                       "browser", "main screen", "second screen"};
+        int target = hitPanel;
+        if (target == 0 && aimedScreen == vrplayer::kSecondScreenIndex) {
+            target = kSecondScreenTarget;
+        } else if (target == 0 && (aimedScreen == vrplayer::kMainScreenIndex || state.isHoveringScreen)) {
+            target = kMainScreenTarget;
+        }
+        if (target != trace.target) {
+            LOGI("Input: ray %s -> %s", kTargetNames[trace.target], kTargetNames[target]);
+            trace.target = target;
+        }
+
+        const int touchedPanel = state.isTouchDown ? state.activePanel : 0;
+        if (touchedPanel != trace.touchedPanel) {
+            LOGI("Input: touch %s on %s uv=(%.3f, %.3f)", touchedPanel != 0 ? "down" : "up",
+                 kTargetNames[touchedPanel != 0 ? touchedPanel : trace.touchedPanel], state.lastUvX, state.lastUvY);
+            trace.touchedPanel = touchedPanel;
+        }
+
+        const int grabbedScreen = state.isScreenGrabbed ? state.grabbedScreen : vrplayer::kNoScreen;
+        if (grabbedScreen != trace.grabbedScreen) {
+            const bool started = grabbedScreen != vrplayer::kNoScreen;
+            const int screen = started ? grabbedScreen : trace.grabbedScreen;
+            const bool second = screen == vrplayer::kSecondScreenIndex;
+            const XrVector3f& position = ScreenPositionFor(state, screen);
+            const float mainWidth = state.userCustomScreenScale ? state.userScreenBoundWidth : state.baseScaleX;
+            LOGI("Input: grab %s on %s pos=(%.2f, %.2f, %.2f) boundWidth=%.2f", started ? "started" : "released",
+                 kTargetNames[second ? kSecondScreenTarget : kMainScreenTarget], position.x, position.y, position.z,
+                 second ? state.second.screen.boundWidth : mainWidth);
+            trace.grabbedScreen = grabbedScreen;
+        }
+    }
+    if (!simulated) {
+        trace.target = 0;
+        trace.touchedPanel = 0;
+        trace.grabbedScreen = vrplayer::kNoScreen;
+    }
+    trace.simulated = simulated;
+}
+
 inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVector3f headCenter,
                                const XrQuaternionf& headOrientation) {
     XrActiveActionSet activeActionSet{};
@@ -596,6 +716,26 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     xrLocateSpace(state.aimSpaces[1], state.localSpace, predictedDisplayTime, &locR);
     bool leftTracked = (locL.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
     bool rightTracked = (locR.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+
+    // Simulated input replaces what the runtime reported, before anything below reads it. Controllers left on a table
+    // still count as tracked, so the side that is not simulated is dropped too.
+    bool simulatedCommandApplied = false;
+    const vrplayer::SimulatedInputSample simulated =
+        SampleSimulatedInput(state, predictedDisplayTime, headCenter, simulatedCommandApplied);
+    const bool isSimulated = simulated.source != vrplayer::InputSource::None;
+    if (isSimulated) {
+        const bool controller = simulated.source == vrplayer::InputSource::Controller;
+        leftTracked = controller && simulated.leftHand;
+        rightTracked = controller && !simulated.leftHand;
+        triggerL.currentState = (leftTracked && simulated.trigger) ? XR_TRUE : XR_FALSE;
+        triggerR.currentState = (rightTracked && simulated.trigger) ? XR_TRUE : XR_FALSE;
+        if (controller) {
+            XrSpaceLocation& location = simulated.leftHand ? locL : locR;
+            location.pose = vrplayer::SimulatedRayPose(simulated.ray);
+            location.locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
+                                     XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+        }
+    }
 
     bool controllerActive = leftTracked || rightTracked;
     bool currTrigger = false;
@@ -643,11 +783,17 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         locateInfo.baseSpace = state.localSpace;
         locateInfo.time = predictedDisplayTime;
 
-        if (state.leftHandTracker != XR_NULL_HANDLE) {
-            state.pfnLocateHandJointsEXT(state.leftHandTracker, &locateInfo, &locationsL);
-        }
-        if (state.rightHandTracker != XR_NULL_HANDLE) {
-            state.pfnLocateHandJointsEXT(state.rightHandTracker, &locateInfo, &locationsR);
+        if (isSimulated) {
+            vrplayer::SynthesizeHandJoints(simulated.ray, simulated.leftHand, simulated.trigger,
+                                           simulated.leftHand ? jointLocationsL : jointLocationsR);
+            (simulated.leftHand ? locationsL : locationsR).isActive = XR_TRUE;
+        } else {
+            if (state.leftHandTracker != XR_NULL_HANDLE) {
+                state.pfnLocateHandJointsEXT(state.leftHandTracker, &locateInfo, &locationsL);
+            }
+            if (state.rightHandTracker != XR_NULL_HANDLE) {
+                state.pfnLocateHandJointsEXT(state.rightHandTracker, &locateInfo, &locationsR);
+            }
         }
 
         vrplayer::HandGestureOutput handOutL{};
@@ -746,6 +892,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     ::g_modalPanelActive.store(state.modalActive);
 
     SceneTransforms scene = ComputeSceneTransforms(state, headCenter);
+    if (simulatedCommandApplied) {
+        LogSimulatedInputCommand(state, scene, simulated);
+    }
 
     float uu = 0, vu = 0, uc = 0, vc = 0, um = 0, vm = 0, ub = 0, vb = 0;
     float tUi = (state.hasRay && vrplayer::ResolvePanelLayerFade(state.uiAlpha, state.supportsColorScaleBias).submit)
@@ -836,7 +985,8 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     if (state.hasRay) {
         float posDeltaSq = Vec3LengthSq(Vec3Sub(state.lastRayOrigin, state.prevRayOrigin));
         float dirDot = Vec3Dot(state.lastRayDir, state.prevRayDir);
-        bool isStill = (posDeltaSq < 2e-6f) && (dirDot > 0.9999f);
+        // A simulated ray is perfectly still between commands, but stands for a held controller, not a resting one.
+        bool isStill = !isSimulated && (posDeltaSq < 2e-6f) && (dirDot > 0.9999f);
 
         if (isStill) {
             state.controllerStationaryTime += dt;
@@ -1212,6 +1362,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         }
 
         if ((buttonPlayPause || triggerPlayPause) && !keyboardActive) {
+            if (isSimulated && triggerPlayPause) {
+                LOGI("Input: trigger outside the panels toggled play/pause");
+            }
             toggle_play_pause();
             if (vrplayer::ControlsMayShow(state.hasActiveMedia, state.browserActive, state.statsFullActive)) {
                 state.controlsIdleTime = 0.0f;
@@ -1516,6 +1669,15 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     squeezeInfo.action = state.squeezeAction;
     XrActionStateFloat squeezeState{XR_TYPE_ACTION_STATE_FLOAT};
     xrGetActionStateFloat(state.session, &squeezeInfo, &squeezeState);
+    if (isSimulated) {
+        const bool controller = simulated.source == vrplayer::InputSource::Controller;
+        const bool rightController = controller && !simulated.leftHand;
+        const XrVector2f idle = {0.0f, 0.0f};
+        rightStick.currentState = rightController ? simulated.stick : idle;
+        leftStick.currentState = (controller && simulated.leftHand) ? simulated.stick : idle;
+        // The squeeze action is bound to the right controller only.
+        squeezeState.currentState = rightController ? simulated.grip : 0.0f;
+    }
 
     // Transformation loading requested via JNI (persistence). Kotlin sends it right after requesting the
     // environment, so it waits for the swap: ApplyLoadedEnvironment would overwrite it with the defaults.
@@ -1834,4 +1996,6 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             state.seekRepeatCooldown = 0.5f;
         }
     }
+
+    TraceInput(state, isSimulated, dispatchHitPanel, aimedScreen);
 }

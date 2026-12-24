@@ -103,6 +103,31 @@ inline Mat4 Mat4RotationY(float angle) {
     return r;
 }
 
+inline Mat4 Mat4RotationZ(float angle) {
+    Mat4 r = Mat4Identity();
+    const float c = cosf(angle);
+    const float s = sinf(angle);
+    r.m[0] = c;
+    r.m[1] = s;
+    r.m[4] = -s;
+    r.m[5] = c;
+    return r;
+}
+
+// Head-like rotation from yaw, pitch and roll in radians: yaw turns the body, pitch then tilts the head, and roll turns
+// it about its own gaze, so rolling never changes where it looks. Positive values turn left, look up and tilt the head
+// towards the left shoulder.
+inline Mat4 Mat4FromYawPitchRoll(float yaw, float pitch, float roll) {
+    return Mat4Multiply(Mat4RotationY(yaw), Mat4Multiply(Mat4RotationX(pitch), Mat4RotationZ(roll)));
+}
+
+// Inverse of Mat4FromYawPitchRoll: yaw, pitch and roll (x, y, z) in radians. Yaw and roll are not separable when
+// looking straight up or down.
+inline XrVector3f YawPitchRollFromMat4(const Mat4 &m) {
+    const float sinPitch = fmaxf(-1.0f, fminf(1.0f, -m.m[9]));
+    return {atan2f(m.m[8], m.m[10]), asinf(sinPitch), atan2f(m.m[1], m.m[5])};
+}
+
 // Pose XR (posicao + quaternion) -> matriz de transformacao rigida.
 inline Mat4 Mat4FromXrPose(const XrPosef &pose) {
     const XrQuaternionf &q = pose.orientation;

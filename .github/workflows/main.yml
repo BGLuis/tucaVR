@@ -286,7 +286,8 @@ jobs:
             native/include/video_crop.h \
             native/include/stereo_layout_bits.h \
             native/include/virtual_screen.h \
-            native/include/ambient_smoothing.h
+            native/include/ambient_smoothing.h \
+            native/include/simulated_input.h
 
       - name: Validate Vulkan Shaders (glslc)
         run: ./scripts/check-shaders.sh

@@ -46,6 +46,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -77,6 +78,7 @@
 #include "ycbcr_format.h"
 #include "layer_settings.h"
 #include "virtual_screen.h"
+#include "simulated_input.h"
 
 static_assert(VK_SAMPLE_COUNT_1_BIT == vrplayer::kMsaaSampleCount1 &&
                   VK_SAMPLE_COUNT_4_BIT == vrplayer::kMsaaSampleCount4,
@@ -132,9 +134,16 @@ std::string g_sessionId = "--------";
 std::mutex g_sessionIdMutex;
 std::atomic<float> g_debugCameraYaw{0.0f};
 std::atomic<float> g_debugCameraPitch{0.0f};
+std::atomic<float> g_debugCameraRoll{0.0f};
 std::atomic<float> g_debugCameraX{0.0f};
 std::atomic<float> g_debugCameraY{0.0f};
 std::atomic<float> g_debugCameraZ{0.0f};
+std::atomic<bool> g_logHeadPose{false};
+// Simulated input (SIMULATE_INPUT): commands queued by the JNI thread. `engaged` stays true from the first command until
+// the render loop has applied an "off", so real input costs one atomic read.
+std::atomic<bool> g_simulatedInputEngaged{false};
+std::mutex g_simulatedInputMutex;
+std::deque<vrplayer::SimulatedInputCommand> g_simulatedInputCommands;
 std::string g_customEnvironmentsDir;
 std::mutex g_customEnvironmentsDirMutex;
 
@@ -517,6 +526,12 @@ void ResetGlobalState() {
     g_modalDocked.store(false);
     g_modalDockedAzimuth.store(38.0f);
     g_statsFullActive.store(false);
+    g_logHeadPose.store(false);
+    {
+        std::lock_guard<std::mutex> lock(g_simulatedInputMutex);
+        g_simulatedInputCommands.clear();
+        g_simulatedInputEngaged.store(false);
+    }
 
     g_photoDirty.store(false);
     g_photoActive.store(false);
@@ -850,6 +865,18 @@ struct SecondScreenState {
     // Debug log state (docs/DEBUGGING.md): last values printed by LogMultiScreenState.
     int loggedScreens = -1;
     uint32_t loggedLiveDecoders = UINT32_MAX;
+    // Window of LogSecondScreenCadence; a default start means no window is open.
+    std::chrono::steady_clock::time_point cadenceWindowStart{};
+    uint32_t cadenceNewFrames = 0;
+};
+
+// Last values printed by TraceInput (docs/DEBUGGING.md), so it logs transitions only.
+struct InputTrace {
+    vrplayer::InputSource source = vrplayer::InputSource::None;
+    bool simulated = false;
+    int target = 0;
+    int touchedPanel = 0;
+    int grabbedScreen = vrplayer::kNoScreen;
 };
 
 // Writes a crop into a push constant's `videoCrop` (vec4: offset u, v, scale u, v).
@@ -1006,6 +1033,11 @@ struct AppState {
     vrplayer::HandTrackingFilter leftHandFilter;
     vrplayer::HandTrackingFilter rightHandFilter;
     bool handTrackingActive = false;
+
+    // Debug-only simulated input and its log (docs/DEBUGGING.md).
+    vrplayer::InputSimulator inputSimulator;
+    InputTrace inputTrace;
+    XrTime lastHeadPoseLogTime = 0;
 
     // Fase 0.2 T14 / Fase 0.4: Monitoramento Térmico e Qualidade Adaptativa (RNF-PERF-006)
     PFN_xrRequestDisplayRefreshRateFB pfnRequestDisplayRefreshRateFB = nullptr;
@@ -10410,6 +10442,26 @@ static void LogMultiScreenState(AppState& state) {
          second.screen.IsOpen() ? static_cast<int>(second.screen.handle) : -1);
 }
 
+// Logs once per second how many new frames of the second screen's own video were imported (#49). Render frames that
+// reuse the last video frame do not count.
+static void LogSecondScreenCadence(SecondScreenState& second) {
+    if (!g_debugStatsEnabled.load(std::memory_order_relaxed)) {
+        second.cadenceWindowStart = {};
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (second.cadenceWindowStart != std::chrono::steady_clock::time_point{}) {
+        const float elapsedSec = std::chrono::duration<float>(now - second.cadenceWindowStart).count();
+        if (elapsedSec < 1.0f) {
+            return;
+        }
+        LOGI("MultiScreen: second screen newFps=%.1f (%u new frames in %.2f s)",
+             static_cast<float>(second.cadenceNewFrames) / elapsedSec, second.cadenceNewFrames, elapsedSec);
+    }
+    second.cadenceWindowStart = now;
+    second.cadenceNewFrames = 0;
+}
+
 // Second-screen counterpart of UpdateVideoFrame: picks up open/close from the JNI thread, then imports the newest
 // frame of its player handle. Always a flat 2D quad: the 3D mode and quality controller stay the main video's, while
 // the HDR transfer is the second source's own.
@@ -10418,6 +10470,7 @@ void UpdateSecondScreenFrame(AppState& state) {
     const uint32_t generation = g_secondScreenGeneration.load();
     if (generation != second.generation) {
         second.generation = generation;
+        second.cadenceWindowStart = {};
         ReleaseSecondScreenFrames(state);
         const uint32_t handle = g_secondScreenHandle.load();
         if (state.isScreenGrabbed && state.grabbedScreen == vrplayer::kSecondScreenIndex) {
@@ -10438,6 +10491,7 @@ void UpdateSecondScreenFrame(AppState& state) {
     if (!second.screen.IsOpen()) {
         return;
     }
+    LogSecondScreenCadence(second);
     if (!second.unavailableNotified && playback_handle_load_failed(second.screen.handle) != 0) {
         second.unavailableNotified = true;
         LOGE("Second screen: source failed to load — asking the app to close it");
@@ -10465,6 +10519,7 @@ void UpdateSecondScreenFrame(AppState& state) {
         return;
     }
     second.activeVideoFrame = frame;
+    second.cadenceNewFrames++;
     second.isHdr = static_cast<int>(get_video_is_hdr_handle(second.screen.handle));
 
     const vrplayer::VideoCropRect crop = vrplayer::UnpackVideoCrop(packedCrop, frame->width, frame->height);
@@ -10478,6 +10533,29 @@ void UpdateSecondScreenFrame(AppState& state) {
         LOGI("Second screen: video %ux%u -> aspect %.3f (scale=%.3fx%.3f)", crop.Width(), crop.Height(), aspect,
              second.screen.scale.x, second.screen.scale.y);
     }
+}
+
+// Logs once per second the head pose the runtime reports in localSpace, without the SET_CAMERA_OFFSET offset, and the
+// main screen's centre in the same space (#42, docs/DEBUGGING.md). Per the OpenXR spec, a valid pose without the
+// TRACKED bit is inferred or last known: position reads "inferred" when the headset falls back to 3DoF.
+static void LogHeadPose(AppState& state, XrTime now, XrViewStateFlags flags, const XrVector3f& headCenter,
+                        const XrQuaternionf& headOrientation) {
+    if (now - state.lastHeadPoseLogTime < 1000000000LL) {
+        return;
+    }
+    state.lastHeadPoseLogTime = now;
+    constexpr XrViewStateFlags kValid = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+    if ((flags & kValid) != kValid) {
+        LOGI("HeadPose: invalid (viewStateFlags=0x%llx)", static_cast<unsigned long long>(flags));
+        return;
+    }
+    const XrVector3f ypr = YawPitchRollFromMat4(Mat4FromXrPose({headOrientation, {0.0f, 0.0f, 0.0f}}));
+    const XrVector3f screen = ComputeSceneTransforms(state, headCenter).screenCenter;
+    LOGI("HeadPose: pos=(%.4f, %.4f, %.4f) m yaw=%.2f pitch=%.2f roll=%.2f deg position=%s orientation=%s "
+         "screen=(%.4f, %.4f, %.4f) m",
+         headCenter.x, headCenter.y, headCenter.z, ypr.x * vrplayer::kRadToDeg, ypr.y * vrplayer::kRadToDeg,
+         ypr.z * vrplayer::kRadToDeg, (flags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0 ? "tracked" : "inferred",
+         (flags & XR_VIEW_STATE_ORIENTATION_TRACKED_BIT) != 0 ? "tracked" : "inferred", screen.x, screen.y, screen.z);
 }
 
 // Captura de frame no Vulkan (N4): readback da VkImage do swapchain para PPM.
@@ -11023,6 +11101,10 @@ void RenderFrame(AppState& state) {
         // Estagio 4/5: Processar interacoes apos obtermos a posicao da cabeca
         UpdateBrowserPose(state);
         UpdateInteraction(state, frameState.predictedDisplayTime, headCenter, views[0].pose.orientation);
+        if (g_logHeadPose.load(std::memory_order_relaxed)) {
+            LogHeadPose(state, frameState.predictedDisplayTime, viewState.viewStateFlags, headCenter,
+                        views[0].pose.orientation);
+        }
 
         // Head orientation for the spatial audio pipeline (Rust)
         {
@@ -11031,11 +11113,11 @@ void RenderFrame(AppState& state) {
             XrQuaternionf listener = views[0].pose.orientation;
             const float dbgYaw = g_debugCameraYaw.load();
             const float dbgPitch = g_debugCameraPitch.load();
-            if (dbgYaw != 0.0f || dbgPitch != 0.0f) {
+            const float dbgRoll = g_debugCameraRoll.load();
+            if (dbgYaw != 0.0f || dbgPitch != 0.0f || dbgRoll != 0.0f) {
                 XrPosef headRotation{views[0].pose.orientation, {0.0f, 0.0f, 0.0f}};
                 listener = QuatFromMat4(Mat4Multiply(
-                    Mat4FromXrPose(headRotation),
-                    Mat4Multiply(Mat4RotationY(dbgYaw), Mat4RotationX(dbgPitch))));
+                    Mat4FromXrPose(headRotation), Mat4FromYawPitchRoll(dbgYaw, dbgPitch, dbgRoll)));
             }
             set_head_pose_orientation(listener.x, listener.y, listener.z, listener.w);
         }
@@ -11335,11 +11417,12 @@ void RenderFrame(AppState& state) {
             Mat4 view = viewBase;
             const float dbgYaw = g_debugCameraYaw.load();
             const float dbgPitch = g_debugCameraPitch.load();
+            const float dbgRoll = g_debugCameraRoll.load();
             const float dbgX = g_debugCameraX.load();
             const float dbgY = g_debugCameraY.load();
             const float dbgZ = g_debugCameraZ.load();
-            if (dbgYaw != 0.0f || dbgPitch != 0.0f || dbgX != 0.0f || dbgY != 0.0f || dbgZ != 0.0f) {
-                Mat4 rot = Mat4Multiply(Mat4RotationX(-dbgPitch), Mat4RotationY(-dbgYaw));
+            if (dbgYaw != 0.0f || dbgPitch != 0.0f || dbgRoll != 0.0f || dbgX != 0.0f || dbgY != 0.0f || dbgZ != 0.0f) {
+                Mat4 rot = Mat4RigidInverse(Mat4FromYawPitchRoll(dbgYaw, dbgPitch, dbgRoll));
                 Mat4 trans = Mat4Translation(-dbgX, -dbgY, -dbgZ);
                 view = Mat4Multiply(Mat4Multiply(rot, trans), viewBase);
             }
