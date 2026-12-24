@@ -611,6 +611,10 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
     if (controllerActive) {
         state.handTrackingActive = false;
+        // A hand that comes back must start from its current ray and pinch: a grab begun on the smoothed ray of its last
+        // use would drag the screen while the ray catches up.
+        state.leftHandFilter.Reset();
+        state.rightHandFilter.Reset();
         const auto dominantMode = vrplayer::SanitizeDominantHandMode(::g_dominantHandMode.load());
         useLeft = vrplayer::ShouldUseLeftPointer(dominantMode, leftTracked, rightTracked,
                                                  triggerL.currentState == XR_TRUE);
@@ -648,10 +652,9 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
         vrplayer::HandGestureOutput handOutL{};
         vrplayer::HandGestureOutput handOutR{};
-        bool validL = (locationsL.isActive == XR_TRUE) &&
-                      state.leftHandFilter.Process(jointLocationsL, locationsL.jointCount, handOutL);
-        bool validR = (locationsR.isActive == XR_TRUE) &&
-                      state.rightHandFilter.Process(jointLocationsR, locationsR.jointCount, handOutR);
+        // An inactive hand passes no joints, which resets its filter for the same reason.
+        bool validL = state.leftHandFilter.Process(jointLocationsL, locationsL.isActive ? locationsL.jointCount : 0, handOutL);
+        bool validR = state.rightHandFilter.Process(jointLocationsR, locationsR.isActive ? locationsR.jointCount : 0, handOutR);
 
         if (validL || validR) {
             state.handTrackingActive = true;
