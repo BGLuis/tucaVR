@@ -141,8 +141,9 @@ class VoidTextField(
                 inputType = kind.toAndroidInputType(isPasswordRevealed)
                 when (kind) {
                     VoidFieldKind.PASSWORD -> {
-                        transformationMethod = PasswordTransformationMethod.getInstance()
+                        // setSingleLine replaces the transformation method, so the mask has to come after it.
                         setSingleLine(true)
+                        transformationMethod = PasswordTransformationMethod.getInstance()
                     }
                     VoidFieldKind.MULTILINE -> {
                         setSingleLine(false)
