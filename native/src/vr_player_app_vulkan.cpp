@@ -1585,6 +1585,8 @@ struct AppState {
     bool isScreenGrabbed = false;
     // Screen the grip moves/resizes (vrplayer::kMainScreenIndex or kSecondScreenIndex), set when the grab starts.
     int grabbedScreen = vrplayer::kMainScreenIndex;
+    // Whether a hand's pinch started the grab, rather than a controller's grip.
+    bool screenGrabbedByHand = false;
     float grabDistance = 2.0f;
     XrVector3f screenGrabOffsetBase = {0.0f, 0.0f, 0.0f};
     bool isHoveringScreen = false;

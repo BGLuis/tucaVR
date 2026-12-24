@@ -606,15 +606,15 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
     if (prevHandTrackingEnabled && !state.handTrackingEnabled) {
         state.leftHandFilter.Reset();
         state.rightHandFilter.Reset();
-        if (state.handTrackingActive && state.isScreenGrabbed) {
-            state.isScreenGrabbed = false;
-            NotifyScreenTransformChanged(state, state.screenPosition);
-        }
         state.handTrackingActive = false;
     }
 
     if (controllerActive) {
         state.handTrackingActive = false;
+        // A hand that comes back must start from its current ray and pinch: a grab begun on the smoothed ray of its last
+        // use would drag the screen while the ray catches up.
+        state.leftHandFilter.Reset();
+        state.rightHandFilter.Reset();
         const auto dominantMode = vrplayer::SanitizeDominantHandMode(::g_dominantHandMode.load());
         useLeft = vrplayer::ShouldUseLeftPointer(dominantMode, leftTracked, rightTracked,
                                                  triggerL.currentState == XR_TRUE);
@@ -652,13 +652,14 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
 
         vrplayer::HandGestureOutput handOutL{};
         vrplayer::HandGestureOutput handOutR{};
-        bool validL = (locationsL.isActive == XR_TRUE) &&
-                      state.leftHandFilter.Process(jointLocationsL, locationsL.jointCount, handOutL);
-        bool validR = (locationsR.isActive == XR_TRUE) &&
-                      state.rightHandFilter.Process(jointLocationsR, locationsR.jointCount, handOutR);
+        // An inactive hand passes no joints, which resets its filter for the same reason.
+        bool validL = state.leftHandFilter.Process(jointLocationsL, locationsL.isActive ? locationsL.jointCount : 0, handOutL);
+        bool validR = state.rightHandFilter.Process(jointLocationsR, locationsR.isActive ? locationsR.jointCount : 0, handOutR);
 
         if (validL || validR) {
             state.handTrackingActive = true;
+            // Only a controller's grip can hold the browser, and only the controller code below ends that grab.
+            state.isBrowserGrabbed = false;
             const auto dominantMode = vrplayer::SanitizeDominantHandMode(::g_dominantHandMode.load());
             bool useLeftHand = vrplayer::ShouldUseLeftPointer(dominantMode, validL, validR, handOutL.isPinching);
             const auto& activeHandOut = useLeftHand ? handOutL : handOutR;
@@ -720,9 +721,6 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
             }
         }
         state.activePanel = 0;
-    }
-    if (!state.hasRay) {
-        state.isScreenGrabbed = false;
     }
 
     state.statsFullActive = ::g_statsFullActive.load();
@@ -1660,6 +1658,7 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         auto beginScreenGrab = [&]() {
             state.isScreenGrabbed = true;
             state.grabbedScreen = aimedScreen;
+            state.screenGrabbedByHand = state.handTrackingActive;
             state.grabDistance = vrplayer::ClampGrabDistance(tAimedScreen);
             if (state.hasRay) {
                 const XrVector3f hitWorld = Vec3Add(state.lastRayOrigin, Vec3Scale(state.lastRayDir, state.grabDistance));
@@ -1678,10 +1677,14 @@ inline void UpdateInteraction(AppState& state, XrTime predictedDisplayTime, XrVe
         auto grabbedScreenPresent = [&]() {
             return (state.grabbedScreen == vrplayer::kSecondScreenIndex) ? SecondScreenShown(state) : screenActive;
         };
-        if (state.isScreenGrabbed && !grabbedScreenPresent()) {
+        // Losing the ray ends the grab here, after prevGrabbed was sampled, so the release below saves the position.
+        // So does a controller/hand switch: grabDistance and screenGrabOffsetBase belong to the other source's ray.
+        const bool grabSourceChanged = state.isScreenGrabbed && state.screenGrabbedByHand != state.handTrackingActive;
+        if (state.isScreenGrabbed && (!state.hasRay || grabSourceChanged || !grabbedScreenPresent())) {
             state.isScreenGrabbed = false;
         }
-        const bool isAimingScreen = (aimedScreen != vrplayer::kNoScreen);
+        // The new source may grab only from the next frame, or this frame's release would go unnoticed and unsaved.
+        const bool isAimingScreen = (aimedScreen != vrplayer::kNoScreen) && !grabSourceChanged;
 
         if (state.handTrackingActive) {
             // Hand Tracking: pinching and holding aiming at a virtual screen (outside UI panels) triggers Grab & Drag
