@@ -63,7 +63,7 @@ class DownloadMappingTest {
     }
 
     @Test
-    fun `sftp source mapping with key`() {
+    fun `sftp source mapping with key and trusted host key`() {
         val server =
             SftpServer(
                 id = "sf1",
@@ -73,9 +73,11 @@ class DownloadMappingTest {
                 username = "sshuser",
                 password = "",
                 privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----...",
+                hostKeyFingerprint = "SHA256:abc",
             )
         val src = PlaybackSource.Sftp(server, "/home/sshuser/video.mp4", 4321L)
-        val expected = "sftp://10.0.0.6:22${sep}home/sshuser/video.mp4${sep}sshuser${sep}$sep-----BEGIN OPENSSH PRIVATE KEY-----..."
+        val expected =
+            "sftp://10.0.0.6:22${sep}home/sshuser/video.mp4${sep}sshuser${sep}$sep-----BEGIN OPENSSH PRIVATE KEY-----...${sep}SHA256:abc"
 
         assertEquals(expected, src.toDownloadInternalUri())
         assertEquals("SFTP", src.toSourceTypeString())

@@ -285,7 +285,7 @@ fun PlaybackSource.toDownloadInternalUri(context: Context? = null): String {
         is PlaybackSource.Sftp -> {
             "sftp://${server.host}:${server.port}$sep${path.removePrefix(
                 "/",
-            )}$sep${server.username}$sep${server.password}$sep${server.privateKey ?: ""}"
+            )}$sep${server.username}$sep${server.password}$sep${server.privateKey ?: ""}$sep${server.hostKeyFingerprint ?: ""}"
         }
         is PlaybackSource.Nfs -> {
             "nfs://${server.host}:${server.port}$sep${server.path}$sep${path.removePrefix("/")}${sep}3"
