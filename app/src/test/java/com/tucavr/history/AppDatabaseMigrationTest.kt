@@ -289,6 +289,45 @@ class AppDatabaseMigrationTest {
     }
 
     @Test
+    fun `migration 8 to 9 removes server credentials from downloads`() {
+        applyMigration(AppDatabase.MIGRATION_3_4_SQL)
+        connection.prepareStatement(
+            "INSERT INTO `downloads` (id, sourceUri, sourceType, state, " +
+                "destinationPath, displayName, totalBytes, downloadedBytes, createdAt) " +
+                "VALUES (?, ?, ?, ?, '/tmp/v', 'v', 10, 5, 1)",
+        ).use { stmt ->
+            for ((id, uri, type, state) in listOf(
+                listOf("done", "smb://nas:445\u0000share\u0000v\u0000user\u0000secret\u0000", "SMB", "COMPLETED"),
+                listOf("paused", "sftp://nas:22\u0000v\u0000user\u0000secret\u0000pem", "SFTP", "PAUSED"),
+                listOf("http", "http://nas/1.mp4", "HTTP", "PAUSED"),
+            )) {
+                stmt.setString(1, id)
+                stmt.setString(2, uri)
+                stmt.setString(3, type)
+                stmt.setString(4, state)
+                stmt.executeUpdate()
+            }
+        }
+
+        applyMigration(AppDatabase.MIGRATION_8_9_SQL)
+
+        val rows = mutableMapOf<String, Pair<String, String>>()
+        connection.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT id, sourceUri, state FROM downloads").use { rs ->
+                while (rs.next()) rows[rs.getString(1)] = rs.getString(2) to rs.getString(3)
+            }
+        }
+        assertEquals(
+            mapOf(
+                "done" to ("" to "COMPLETED"),
+                "paused" to ("" to "FAILED"),
+                "http" to ("http://nas/1.mp4" to "PAUSED"),
+            ),
+            rows,
+        )
+    }
+
+    @Test
     fun `migrations are idempotent via CREATE TABLE IF NOT EXISTS`() {
         // Todas as migrations usam CREATE TABLE/INDEX IF NOT EXISTS — reaplicar não deve falhar.
         applyMigration(AppDatabase.MIGRATION_1_2_SQL)

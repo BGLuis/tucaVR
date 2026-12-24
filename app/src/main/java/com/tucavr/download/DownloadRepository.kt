@@ -5,6 +5,12 @@ import android.content.Intent
 import android.os.Environment
 import com.tucavr.history.AppDatabase
 import com.tucavr.navigation.PlaybackSource
+import com.tucavr.network.FtpCredentialStore
+import com.tucavr.network.SftpCredentialStore
+import com.tucavr.network.SmbCredentialStore
+import com.tucavr.playlist.PlaylistItem
+import com.tucavr.playlist.toPlaybackSource
+import com.tucavr.playlist.toPlaylistItemUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +41,7 @@ class DownloadRepository(
     private val bridge: NativeDownloadBridge = DownloadBridge,
     private val diskSpaceManager: DiskSpaceManager = DiskSpaceManager(),
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    private val resolveSource: suspend (Download) -> PlaybackSource? = { it.toPlaybackSource(context) },
 ) {
     constructor(context: Context) : this(
         context = context,
@@ -45,6 +52,7 @@ class DownloadRepository(
 
     companion object {
         private const val NATIVE_ENQUEUE_REJECTED = "The native download manager rejected the task"
+        private const val SOURCE_NOT_FOUND = "The server of this download is no longer saved"
 
         fun getDefaultDownloadDir(): File {
             return try {
@@ -93,7 +101,7 @@ class DownloadRepository(
             val download =
                 Download(
                     id = id,
-                    sourceUri = internalUri,
+                    sourceUri = source.toPlaylistItemUri(),
                     sourceType = source.toSourceTypeString(),
                     destinationPath = destFile.absolutePath,
                     displayName = displayName,
@@ -137,7 +145,12 @@ class DownloadRepository(
             val ret = bridge.nativeResume(id)
             if (ret != 0) {
                 // Se o processo nativo não tinha mais a tarefa em memória, re-enfileira
-                if (bridge.nativeEnqueue(id, download.sourceUri, download.destinationPath) != 0) {
+                val internalUri = resolveSource(download)?.toDownloadInternalUri(context)
+                if (internalUri == null) {
+                    dao.updateFailed(id, SOURCE_NOT_FOUND)
+                    return@withContext
+                }
+                if (bridge.nativeEnqueue(id, internalUri, download.destinationPath) != 0) {
                     dao.updateFailed(id, NATIVE_ENQUEUE_REJECTED)
                     return@withContext
                 }
@@ -267,8 +280,28 @@ class DownloadRepository(
     }
 }
 
+private suspend fun Download.toPlaybackSource(context: Context?): PlaybackSource? {
+    val item =
+        PlaylistItem(
+            id = id,
+            playlistId = "",
+            mediaUri = sourceUri,
+            title = displayName,
+            durationMs = 0L,
+            position = 0,
+            sourceType = sourceType,
+        )
+    return item.toPlaybackSource(
+        smbCredentials = context?.let { SmbCredentialStore.getInstance(it) },
+        ftpCredentials = context?.let { FtpCredentialStore.getInstance(it) },
+        sftpCredentials = context?.let { SftpCredentialStore.getInstance(it) },
+        savedServerDao = context?.let { AppDatabase.getInstance(it).savedServerDao() },
+    )
+}
+
 /**
  * Converte um [PlaybackSource] na URI interna utilizada pelos protocolos em Rust.
+ * It holds the credentials in plain text, so it must never be stored or logged.
  */
 fun PlaybackSource.toDownloadInternalUri(context: Context? = null): String {
     val sep = '\u0000'
@@ -285,7 +318,7 @@ fun PlaybackSource.toDownloadInternalUri(context: Context? = null): String {
         is PlaybackSource.Sftp -> {
             "sftp://${server.host}:${server.port}$sep${path.removePrefix(
                 "/",
-            )}$sep${server.username}$sep${server.password}$sep${server.privateKey ?: ""}"
+            )}$sep${server.username}$sep${server.password}$sep${server.privateKey ?: ""}$sep${server.hostKeyFingerprint ?: ""}"
         }
         is PlaybackSource.Nfs -> {
             "nfs://${server.host}:${server.port}$sep${server.path}$sep${path.removePrefix("/")}${sep}3"

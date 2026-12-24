@@ -379,9 +379,8 @@ unsafe fn log(level: i32, msg: &str) {
 /// invalido — string vazia (`""`, usada para "sem usuario/senha" = guest no
 /// SMB) e um `Some("")` valido, nao `None`.
 ///
-/// JNI's `GetStringUTFChars` returns modified UTF-8, which is not valid UTF-8 for two kinds of
-/// character: NUL (the field separator of the internal network URIs) and those above U+FFFF, such
-/// as an emoji in a file name.
+/// JNI's `GetStringUTFChars` returns modified UTF-8, which is not valid UTF-8 when the string has a
+/// NUL, the field separator of the internal network URIs.
 unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
