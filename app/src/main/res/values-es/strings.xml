@@ -236,6 +236,7 @@
     <string name="file_detail_label_duration">Duración</string>
     <string name="file_detail_label_resolution">Resolución</string>
     <string name="file_detail_btn_play">Reproducir</string>
+    <string name="file_detail_btn_download">Descargar</string>
     <string name="file_detail_section_tracks">Pistas</string>
     <string name="file_detail_label_container">Contenedor</string>
     <string name="file_detail_label_bitrate">Tasa de bits</string>
@@ -759,6 +760,7 @@
     <!-- Descargas sin conexión (Fase 0.4 Sección 4) -->
     <string name="home_btn_downloads">Descargas</string>
     <string name="download_error_insufficient_space">Espacio de almacenamiento insuficiente</string>
+    <string name="download_error_start_failed">No se pudo iniciar la descarga</string>
     <string name="download_started_toast">Descargando %1$s…</string>
     <string name="downloads_title">Descargas</string>
     <string name="downloads_notification_title">Descargas de tucaVR</string>

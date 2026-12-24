@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.tucavr.R
 import com.tucavr.VRActivity
 import com.tucavr.codec.CodecCapabilityManager
@@ -18,6 +19,8 @@ import com.tucavr.codec.CodecSupportStatus
 import com.tucavr.designsystem.VoidButton
 import com.tucavr.designsystem.VoidButtonStyle
 import com.tucavr.designsystem.VoidTheme
+import com.tucavr.download.DownloadRepository
+import com.tucavr.download.InsufficientSpaceException
 import com.tucavr.filebrowser.Format3DType
 import com.tucavr.filebrowser.MediaEntry
 import com.tucavr.filebrowser.MediaMetadataReader
@@ -403,8 +406,45 @@ internal class FileDetailCard(
             }
         buttonColumn.addView(btnFromStart)
 
+        if (detail.source !is PlaybackSource.LocalFile) {
+            buttonColumn.addView(buildDownloadButton())
+        }
+
         offerResume(btnPlayResume)
         return buttonColumn
+    }
+
+    private fun buildDownloadButton(): View =
+        VoidButton(context, VoidButtonStyle.SECONDARY).apply {
+            setIcon(R.drawable.ic_download)
+            text = context.getString(R.string.file_detail_btn_download)
+            textSize = 14f
+            minHeight = VoidTheme.dpToPx(context, 44f)
+            layoutParams =
+                LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = VoidTheme.dpToPx(context, 8f)
+                }
+            setOnClickListener { startDownload(this) }
+        }
+
+    private fun startDownload(button: VoidButton) {
+        button.isEnabled = false
+        scope.launch {
+            val result =
+                DownloadRepository(activity.applicationContext)
+                    .enqueue(detail.source, detail.entry.name, detail.entry.sizeBytes)
+            val message =
+                when (result.exceptionOrNull()) {
+                    null -> context.getString(R.string.download_started_toast, detail.entry.name)
+                    is InsufficientSpaceException -> context.getString(R.string.download_error_insufficient_space)
+                    else -> context.getString(R.string.download_error_start_failed)
+                }
+            Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
+            button.isEnabled = result.isFailure
+        }
     }
 
     private fun offerResume(btnPlayResume: VoidButton) {

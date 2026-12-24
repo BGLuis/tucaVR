@@ -147,6 +147,7 @@ pub(super) fn run(context: Context) {
             if latest_epoch != current_epoch {
                 current_epoch = latest_epoch;
                 let _ = video_decoder.flush();
+                recovery.on_flush();
                 pending.clear();
                 preroll.begin();
                 last_epoch_change_at = Some(std::time::Instant::now());
@@ -179,7 +180,7 @@ pub(super) fn run(context: Context) {
             loop {
                 match video_decoder.try_dequeue_output() {
                     Ok(Some(buf)) => {
-                        recovery.on_success();
+                        recovery.on_frame_output();
                         pending.push_back(buf);
                     }
                     Ok(None) => break,
@@ -188,6 +189,12 @@ pub(super) fn run(context: Context) {
                         break;
                     }
                 }
+            }
+            if failure.is_none() && recovery.is_output_stalled(Instant::now()) {
+                failure = Some((
+                    recovery.on_output_stall(),
+                    "no frame returned for the packets it accepted".to_string(),
+                ));
             }
             if failure.is_some() {
                 break;
@@ -217,7 +224,7 @@ pub(super) fn run(context: Context) {
                     }
                     media_logic::frame_timing::FrameAction::Land => {
                         preroll.take_landing();
-                        sync_v.update_master_clock(pts_sec);
+                        sync_v.update_master_clock(pts_sec, current_epoch);
                         release_pending_front!(true);
                         should_feed_input = false;
                     }
@@ -269,12 +276,23 @@ pub(super) fn run(context: Context) {
                         // handle morto; flush() ja cuida de liberar esses
                         // slots do lado do codec).
                         pending.clear();
+                        recovery.on_flush();
                         preroll.begin();
                         last_epoch_change_at = Some(std::time::Instant::now());
                     }
                     let packet = tagged.packet;
-                    if !recovery.accept_packet(packet.is_key()) {
-                        continue;
+                    let pts = packet.pts().unwrap_or(0);
+                    let pts_sec = pts as f64 * video_time_base;
+                    match recovery.next_packet(packet.is_key(), pts_sec) {
+                        media_logic::decoder_recovery::PacketAction::Decode => {}
+                        media_logic::decoder_recovery::PacketAction::Skip => continue,
+                        media_logic::decoder_recovery::PacketAction::GiveUp => {
+                            failure = Some((
+                                media_logic::decoder_recovery::RecoveryAction::Fatal,
+                                "no keyframe to resume from".to_string(),
+                            ));
+                            break;
+                        }
                     }
 
                     let was_active = preroll.is_active();
@@ -282,8 +300,6 @@ pub(super) fn run(context: Context) {
                         catchup_packets += 1;
                     }
 
-                    let pts = packet.pts().unwrap_or(0);
-                    let pts_sec = pts as f64 * video_time_base;
                     let lag = sync_v.get_master_clock() - pts_sec;
                     if !was_active && lag > CATCH_UP_SKIP_THRESHOLD_SEC && packet.is_key() {
                         crate::log_info!(
@@ -323,7 +339,7 @@ pub(super) fn run(context: Context) {
                             || *is_running_v.lock().unwrap(),
                         );
                         match fed {
-                            Ok(()) => recovery.on_success(),
+                            Ok(()) => recovery.on_packet_queued(Instant::now()),
                             Err(e) => {
                                 failure = escalate_decoder_error(&mut recovery, e);
                                 if failure.is_some() {

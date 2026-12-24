@@ -482,6 +482,17 @@ impl Demuxer {
         }
     }
 
+    /// First timestamp of the media in seconds; 0.0 when the container does not tell.
+    pub fn start_time_sec(&self) -> f64 {
+        // SAFETY: the format context lives as long as `input_context`, and is only read here.
+        let start = unsafe { (*self.input_context.as_ptr()).start_time };
+        if start == ffmpeg::ffi::AV_NOPTS_VALUE {
+            0.0
+        } else {
+            start as f64 / f64::from(ffmpeg::ffi::AV_TIME_BASE)
+        }
+    }
+
     /// Le o proximo pacote, dirigindo `Packet::read` diretamente em vez do
     /// iterator de conveniencia `Input::packets()` — achado desta sessao
     /// (docs/NETWORK-IO-PERFORMANCE.md): `packets()` devolve `None` tanto

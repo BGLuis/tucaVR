@@ -109,7 +109,7 @@ pub(super) fn run(context: Context) {
                     } else {
                         audio_sender = Some(new_out.get_sender());
                         let pts_sec = last_good_audio_pts as f64 * audio_time_base;
-                        sync_a.reset_to(pts_sec);
+                        sync_a.update_audio_pts(pts_sec, current_epoch);
                         if let Ok(mut out_guard) = audio_output_for_thread.lock() {
                             *out_guard = Some(new_out);
                         }
@@ -203,7 +203,7 @@ pub(super) fn run(context: Context) {
                             2,
                             applied_speed as f64,
                         );
-                        sync_a.update_audio_pts(acoustic_pts);
+                        sync_a.update_audio_pts(acoustic_pts, current_epoch);
 
                         let head_rot = media_logic::spatial_audio::get_global_head_orientation();
                         let spatial_mode = media_logic::spatial_audio::get_global_spatial_mode();
