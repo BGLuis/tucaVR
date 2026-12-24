@@ -65,8 +65,8 @@ Each block's follow-up names the builds it used.
 Same method and firmware (`53145330037100520`) as the 2026-12-12 session, nobody wearing the headset. The room was lit this time, so tracking ran in 6DoF. Input came from the `SIMULATE_INPUT` broadcast of #391, which replaces the aim pose, buttons or hand joints at the top of `UpdateInteraction` and leaves the hit test, touch, grab, save and hand filter as the production code. It proves the app's logic, not that a real hand is tracked well or is comfortable. The numeric head pose came from `LOG_HEAD_POSE`.
 
 - **Build E:** `develop` at `d50b24c`.
-- **Build F:** build E plus #390, #391 (`7eeef83`) and #392 (`121ab33`), merged locally.
-- **Build G:** build E plus #390, #391 (`20207bd`) and #392 (`9a4f31a`), merged locally.
+- **Build F:** build E plus #390 (`a3b7508`), #391 (`7eeef83`) and #392 (`121ab33`), merged locally.
+- **Build G:** build E plus #390 (`a3b7508`), #391 (`20207bd`) and #392 (`9a4f31a`), merged locally.
 - **Build H:** build G plus #393 (`25ac367`).
 
 Passthrough was checked through the app swapchain only, so no picture of the room was taken: the composite over the real feed was not looked at in this session.
@@ -75,7 +75,7 @@ Results that belong to no single block:
 
 - **Screen placement per environment (T4.1, build G):** a grip drag with the thumbstick moved and enlarged the main screen in Space (x 0.00 → −0.56 m, width 3.81 → 4.77 m). Going to Cinema and back restored each environment's own placement, and a placement set in Cinema survived restarts of the app.
 - **Two screens moved by grip (#49, builds F and G):** dragging or resizing either screen left the other where it was (second screen 3.01 → 3.61 m wide and 0.78 m sideways; main screen 6.60 → 6.00 m wide and 0.73 m sideways). The second screen showed a median of 30.0 new frames per second from a 30 fps clip, with the main 1080p video playing. The laser picks the nearest screen, so a second screen dragged behind the main one can only be grabbed by the part that sticks out.
-- **Default place of the second screen in Cinema:** it should open 0.15 m clear of the main screen (`PlaceSecondScreen`), but the ±4 m limit on a screen's position holds its centre at x = 4 m, so with the default 6 m main screen the two overlap by 0.5 m.
+- **Default place of the second screen in Cinema:** it should open 0.15 m clear of the main screen (`PlaceSecondScreen`), but the ±4 m limit on a screen's position holds its centre at x = 4 m. With this headset's saved 6 m wide main screen the two overlapped by 0.5 m. With Cinema's own default (8 m wide, `EnvironmentRegistry.kt`) the same code gives a 4 m second screen and a 2 m overlap; that case is computed, not run.
 - **SDR and HDR ramps (#46, build G):** the gray ramp captured at 34, 70, 106, 142, 178, 214, 251 and the PQ ramp at 25, 75, 150, 215, 244, 254, within 1 code value of the 2026-12-12 levels. The PQ step that captured at 252 then was not separated from its 254 neighbour by this measurement.
 
 ---
@@ -183,10 +183,10 @@ Validates `XR_FB_passthrough`, background keying, and packed transparency to dec
 
 - **Anchoring (5 min 29 s, passthrough on, 1080p clip, 6DoF, one numeric pose per second):** with the headset lying still, the tracked pose moved at most 0.45 cm and 0.25° (yaw 0.13°, pitch 0.13°, roll 0.25°) and ended 0.38 cm from its start, while the screen kept the same world position to the last logged digit. Both are inside the limits (2.0 cm, 1.0°). The first 24 of 330 samples reported an inferred position, the rest a tracked one. Walking around the screen was not tested: that needs a wearer.
 - **Packed alpha on real footage:** no ready-made packed clip was found, so one was made from the official DeoVR green-screen sample: each eye converted to FISHEYE190, the matte written at 40% scale into the six segments of the [layout DeoVR documents](https://deovr.com/blog/59-how-to-use-the-new-alpha-channel-feature-for-perfect-passthrough), and the background painted magenta so any leak shows (4096×2048, mode 16). Every segment lands where the shader expects it: the dancer is whole in both eyes and nothing is lit outside (at most 144 stray pixels per capture).
-  - With opacity 2.2 or 1.0 and the default cutoff and choke, a 1.4–4.3 px rim keeps the background colour (4.0–4.6% of the subject's pixels). The matte is soft and stored at 40% scale, so the half-transparent border still carries the background.
-  - With choke 100 and cutoff 0.25 (both in the player's settings) the rim is gone (0.01–0.02%).
+  - With opacity 1.5 (default) or 1.0 and the default cutoff (0.06) and choke (65), a 1.4–4.3 px rim keeps the background colour (3.8–4.6% of the subject's pixels, both eyes). The matte is soft and stored at 40% scale, so the half-transparent border still carries the background.
+  - With choke 100 and cutoff 0.25 (both in the player's settings) the rim is gone (0.01–0.03%, at opacity 1.0).
   - The rim takes the clip's own background colour, so on a black background it is dark. A clip packed by DeoVR or HereSphere itself is still untested.
-- **Status:** anchoring PASSED for a still headset; packed alpha cuts out correctly on real footage, with a rim that the choke setting removes.
+- **Status:** anchoring PASSED for a still headset; packed alpha cuts out correctly on real footage, with a rim that choke 100 and cutoff 0.25 together remove.
 
 ---
 
@@ -360,7 +360,7 @@ Validates optical hand tracking, pinch gestures, and controller-hand transitions
 
 *Build F of the 2026-12-24 session notes, Cinema, `HAND_TRACKING` on. The joints were synthesized by `SIMULATE_INPUT`, so this covers the pinch filter, the ray and the UI, not the headset's hand recognition.*
 
-- **Pinch on the player bar:** all 12 controls answered. Play/pause and stop acted, previous and next each caused one seek, format, screen, environment, subtitles, audio, speed and volume opened their menus, and the second-screen button entered its pick mode. The rays were aimed by angle and each touch landed on its button, at most 35 px from the aim point on the 1582×800 panel. The seek bar, the home panel and the settings were not pinched.
+- **Pinch on the player bar:** all 12 controls shown without a playlist answered. Play/pause and stop acted, rewind and forward 10 s each caused one seek, format, screen, environment, subtitles, audio, speed and volume opened their menus, and the second-screen button entered its pick mode. The rays were aimed by angle and each touch landed on its button, at most 39 px from the aim point on the 1582×800 panel. The playlist's previous, next and queue buttons, the seek bar, the home panel and the settings were not pinched.
 - **Controller to hand and back, 3 cycles:** 6 of 6 switches logged one `Input: source` change each, with the pointer working after them.
 - **Three grab defects on a change of input source, fixed in #393** (reproduced on build G, gone on build H):
   - A controller gripping the browser panel handed over to a hand: the next two pinches were ignored until a controller came back. Now every pinch lands.
