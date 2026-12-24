@@ -45,6 +45,7 @@ TESTS=(
     "test_video_crop"
     "test_virtual_screen"
     "test_ambient_smoothing"
+    "test_eac_layout"
 )
 
 EXTRA_FLAGS=()
