@@ -133,6 +133,33 @@ struct YcbcrFormatKey {
     }
 };
 
+// Key for the conversion created before any video frame exists. `optimalTilingFeatures` maps a VkFormat to the
+// features the device reports for it. The spec makes both candidates mandatory with samplerYcbcrConversion, so
+// falling through to the first one only happens on a non-conformant driver.
+template <typename FormatFeaturesFn>
+inline YcbcrFormatKey SelectStartupYcbcrKey(FormatFeaturesFn optimalTilingFeatures) {
+    constexpr VkFormat kCandidates[] = {VK_FORMAT_G8_B8R8_2PLANE_420_UNORM, VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM};
+    constexpr VkFormatFeatureFlags kChromaLocations =
+        VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT | VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT;
+
+    YcbcrFormatKey key{};
+    key.format = kCandidates[0];
+    VkFormatFeatureFlags features = 0;
+    for (const VkFormat candidate : kCandidates) {
+        const VkFormatFeatureFlags candidateFeatures = optimalTilingFeatures(candidate);
+        if ((candidateFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 &&
+            (candidateFeatures & kChromaLocations) != 0) {
+            key.format = candidate;
+            features = candidateFeatures;
+            break;
+        }
+    }
+    key.xChromaOffset = ResolveChromaLocation(key.xChromaOffset, features);
+    key.yChromaOffset = ResolveChromaLocation(key.yChromaOffset, features);
+    key.chromaFilter = ResolveChromaFilter(features);
+    return key;
+}
+
 // Populates VkSamplerYcbcrConversionCreateInfo and chained VkExternalFormatANDROID from a format key.
 inline void PopulateYcbcrConversionCreateInfo(const YcbcrFormatKey &key, VkSamplerYcbcrConversionCreateInfo &outInfo,
                                               VkExternalFormatANDROID &outExtFormat) {

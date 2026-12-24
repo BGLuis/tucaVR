@@ -162,6 +162,16 @@ inline EyeRenderPassMsaaConfig BuildEyeRenderPassMsaaConfig(VkSampleCountFlagBit
     return cfg;
 }
 
+// Create flags of the app-owned eye attachments (MSAA color and depth). Without the
+// fragmentDensityMapNonSubsampledImages feature, a render pass with a fragment density map only accepts subsampled
+// attachments (VUID-VkFramebufferCreateInfo-renderPass-02553).
+inline VkImageCreateFlags EyeAttachmentCreateFlags(bool hasFragmentDensityMap, bool supportsNonSubsampledImages) {
+    if (hasFragmentDensityMap && !supportsNonSubsampledImages) {
+        return VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT;
+    }
+    return 0;
+}
+
 // Single-argument overload backwards-compatible with callers querying only sample count
 // (falls back to standard sRGB color and 24-bit depth formats).
 inline EyeRenderPassMsaaConfig BuildEyeRenderPassMsaaConfig(uint32_t sampleCount) {

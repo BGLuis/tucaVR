@@ -964,6 +964,7 @@ struct AppState {
     bool supportsFoveation = false;
     bool supportsFoveationVulkan = false;
     bool supportsFragmentDensityMap = false;
+    bool supportsNonSubsampledFdmAttachments = false;
     bool useFoveationFdm = false;
     PFN_xrCreateFoveationProfileFB pfnCreateFoveationProfileFB = nullptr;
     PFN_xrDestroyFoveationProfileFB pfnDestroyFoveationProfileFB = nullptr;
@@ -1056,6 +1057,9 @@ struct AppState {
     VkCommandBuffer videoLayerCommandBuffers[kMaxFramesInFlight] = {};
     VkFence inFlightFences[kMaxFramesInFlight] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkQueryPool queryPool = VK_NULL_HANDLE;
+    // Set when a slot's command buffers are submitted, cleared when its timestamps are read. A frame can advance
+    // the slot without submitting (shouldRender=false), so the fence alone doesn't say there is a new result.
+    bool timestampsPending[kMaxFramesInFlight] = {};
     float timestampPeriod = 0.0f;
     float lastGpuTimeMs = 0.0f;
     float smoothedGpuTimeMs = 0.0f;
@@ -2014,12 +2018,19 @@ void CreateVulkanInstanceAndDevice(AppState& state) {
     std::vector<std::string> instanceExtStrings = SplitBySpace(instanceExtNames);
     // Estagio 3: VK_KHR_external_memory_capabilities e obrigatoria para
     // consultar os requisitos de memoria externa (AHardwareBuffer).
-    auto addIfMissing = [](std::vector<std::string>& vec, const char* name) {
-        for (const auto& s : vec) if (s == name) return;
-        vec.emplace_back(name);
+    auto contains = [](const std::vector<std::string>& vec, const char* name) {
+        return std::find(vec.begin(), vec.end(), name) != vec.end();
+    };
+    auto addIfMissing = [&contains](std::vector<std::string>& vec, const char* name) {
+        if (!contains(vec, name)) vec.emplace_back(name);
     };
     addIfMissing(instanceExtStrings, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
     addIfMissing(instanceExtStrings, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    // The Quest runtime asks for this extension without the ones it depends on.
+    if (contains(instanceExtStrings, VK_KHR_SURFACE_PROTECTED_CAPABILITIES_EXTENSION_NAME)) {
+        addIfMissing(instanceExtStrings, VK_KHR_SURFACE_EXTENSION_NAME);
+        addIfMissing(instanceExtStrings, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    }
 
     std::vector<const char*> enabledLayers;
     bool hasDebugUtils = false;
@@ -2156,6 +2167,8 @@ void CreateVulkanInstanceAndDevice(AppState& state) {
             pfnGetPhysicalDeviceFeatures2(state.vkPhysicalDevice, &features2Query);
             if (fdmFeaturesQuery.fragmentDensityMap == VK_TRUE) {
                 fdmFeatureSupported = true;
+                state.supportsNonSubsampledFdmAttachments =
+                    fdmFeaturesQuery.fragmentDensityMapNonSubsampledImages == VK_TRUE;
             }
         }
     }
@@ -2163,7 +2176,8 @@ void CreateVulkanInstanceAndDevice(AppState& state) {
     state.supportsFragmentDensityMap = fdmFeatureSupported;
     if (state.supportsFragmentDensityMap) {
         addIfMissing(deviceExtStrings, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME);
-        LOGI("Vulkan: VK_EXT_fragment_density_map detectada e habilitada");
+        LOGI("Vulkan: VK_EXT_fragment_density_map detectada e habilitada (nonSubsampledImages=%s)",
+             state.supportsNonSubsampledFdmAttachments ? "true" : "false");
     } else {
         LOGI("Vulkan: VK_EXT_fragment_density_map nao disponivel ou nao suportada");
     }
@@ -2220,6 +2234,8 @@ void CreateVulkanInstanceAndDevice(AppState& state) {
     VkPhysicalDeviceFragmentDensityMapFeaturesEXT enabledFdmFeatures{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
     enabledFdmFeatures.fragmentDensityMap = VK_TRUE;
+    enabledFdmFeatures.fragmentDensityMapNonSubsampledImages =
+        state.supportsNonSubsampledFdmAttachments ? VK_TRUE : VK_FALSE;
 
     VkPhysicalDeviceFeatures2 deviceFeatures2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     deviceFeatures2.features = enabledFeatures;
@@ -3056,6 +3072,8 @@ void CreateFramebuffers(AppState& state) {
     const vrplayer::EyeRenderPassMsaaConfig msaaCfg =
         vrplayer::BuildEyeRenderPassMsaaConfig(
             state.msaaSamples, state.swapchainFormat, state.depthFormat, state.useFoveationFdm);
+    const VkImageCreateFlags attachmentFlags = vrplayer::EyeAttachmentCreateFlags(
+        state.useFoveationFdm, state.supportsNonSubsampledFdmAttachments);
 
     for (auto& eyeChain : state.eyes) {
         eyeChain.imageViews.resize(eyeChain.images.size());
@@ -3081,6 +3099,7 @@ void CreateFramebuffers(AppState& state) {
 
             if (msaaCfg.hasResolveAttachment) {
                 VkImageCreateInfo msaaImageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+                msaaImageInfo.flags = attachmentFlags;
                 msaaImageInfo.imageType = VK_IMAGE_TYPE_2D;
                 msaaImageInfo.extent.width = static_cast<uint32_t>(eyeChain.width);
                 msaaImageInfo.extent.height = static_cast<uint32_t>(eyeChain.height);
@@ -3100,8 +3119,15 @@ void CreateFramebuffers(AppState& state) {
                 const bool msaaIsTransient = (msaaRes == VK_SUCCESS);
                 if (!msaaIsTransient) {
                     msaaImageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-                    VKR(vkCreateImage(
-                        state.vkDevice, &msaaImageInfo, nullptr, &eyeChain.msaaColorImages[i]));
+                    msaaRes = vkCreateImage(
+                        state.vkDevice, &msaaImageInfo, nullptr, &eyeChain.msaaColorImages[i]);
+                    if (msaaRes != VK_SUCCESS && attachmentFlags != 0) {
+                        // Breaks VUID-02553, but a validation error beats aborting at startup.
+                        msaaImageInfo.flags = 0;
+                        msaaRes = vkCreateImage(
+                            state.vkDevice, &msaaImageInfo, nullptr, &eyeChain.msaaColorImages[i]);
+                    }
+                    VKR(msaaRes);
                 }
 
                 VkMemoryRequirements msaaMemReq{};
@@ -3135,6 +3161,7 @@ void CreateFramebuffers(AppState& state) {
 
             // Create Depth Image for this framebuffer
             VkImageCreateInfo depthImageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            depthImageInfo.flags = attachmentFlags;
             depthImageInfo.imageType = VK_IMAGE_TYPE_2D;
             depthImageInfo.extent.width = static_cast<uint32_t>(eyeChain.width);
             depthImageInfo.extent.height = static_cast<uint32_t>(eyeChain.height);
@@ -3154,7 +3181,12 @@ void CreateFramebuffers(AppState& state) {
             const bool depthIsTransient = (imgRes == VK_SUCCESS);
             if (!depthIsTransient) {
                 depthImageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-                VKR(vkCreateImage(state.vkDevice, &depthImageInfo, nullptr, &eyeChain.depthImages[i]));
+                imgRes = vkCreateImage(state.vkDevice, &depthImageInfo, nullptr, &eyeChain.depthImages[i]);
+                if (imgRes != VK_SUCCESS && attachmentFlags != 0) {
+                    depthImageInfo.flags = 0;
+                    imgRes = vkCreateImage(state.vkDevice, &depthImageInfo, nullptr, &eyeChain.depthImages[i]);
+                }
+                VKR(imgRes);
             }
 
             VkMemoryRequirements memReq{};
@@ -3736,19 +3768,17 @@ void UpdateLut(AppState& state) {
 // Estagio 3: cria VkSamplerYcbcrConversion + sampler imutavel + descriptor
 // set layout + descriptor pool + pipeline de video com textura YCbCr.
 //
-// O formato VK_FORMAT_UNDEFINED aqui serve como marcador para "usar o
-// formato nativo reportado pelo AHardwareBuffer via
-// vkGetAndroidHardwareBufferPropertiesANDROID". A conversao YCbCr e criada
-// uma vez (format=UNDEFINED, que o driver do Quest interpreta como YCbCr
-// nativo do AHardwareBuffer), e o sampler embutido nela e passado como
-// sampler imutavel no descriptor set layout — requisito do spec para
-// VK_ANDROID_external_memory_android_hardware_buffer com YCbCr.
+// At startup no AHardwareBuffer exists yet, so `key` is a placeholder
+// (SelectStartupYcbcrKey) that only gives the dependent pipelines a valid
+// layout; the first imported frame rebuilds everything with its own key
+// (RebuildYcbcrPipelines). The conversion's sampler is immutable in the
+// descriptor set layout, as the spec requires for Y'CbCr sampling.
 //
 // Risco documentado (VULKAN-MIGRATION-PLAN.md, Estagio 3): se o driver do
 // Quest 3 nao suportar o formato exato que o MediaCodec produz via
 // VkSamplerYcbcrConversion, esta funcao pode falhar ou produzir artefatos
 // de cor. A validacao em hardware e o ponto critico deste estagio.
-void CreateYcbcrAndVideoPipeline(AppState& state, const vrplayer::YcbcrFormatKey& key = vrplayer::YcbcrFormatKey{}) {
+void CreateYcbcrAndVideoPipeline(AppState& state, const vrplayer::YcbcrFormatKey& key) {
     // --- VkSamplerYcbcrConversion ---
     VkExternalFormatANDROID externalFormat{};
     VkSamplerYcbcrConversionCreateInfo ycbcrInfo{};
@@ -6269,13 +6299,10 @@ void CreateBeamResources(AppState& state) {
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = fragMod; stages[1].pName = "main";
 
     VkVertexInputBindingDescription bindDesc{0, 5 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attrs[2] = {
-        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
-        {1, 0, VK_FORMAT_R32G32_SFLOAT, 3 * sizeof(float)},
-    };
+    VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
     VkPipelineVertexInputStateCreateInfo vtxInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vtxInput.vertexBindingDescriptionCount = 1; vtxInput.pVertexBindingDescriptions = &bindDesc;
-    vtxInput.vertexAttributeDescriptionCount = 2; vtxInput.pVertexAttributeDescriptions = attrs;
+    vtxInput.vertexAttributeDescriptionCount = 1; vtxInput.pVertexAttributeDescriptions = &attr;
 
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
@@ -10636,7 +10663,8 @@ void RenderFrame(AppState& state) {
     }
 
     // Coleta dos timestamps da execucao anterior deste slot (F0)
-    if (state.queryPool != VK_NULL_HANDLE && state.timestampPeriod > 0.0f) {
+    if (state.timestampsPending[state.currentFrameIndex] && state.timestampPeriod > 0.0f) {
+        state.timestampsPending[state.currentFrameIndex] = false;
         uint64_t timestamps[4] = {0, 0, 0, 0};
         VkResult qres = vkGetQueryPoolResults(
             state.vkDevice, state.queryPool,
@@ -11442,6 +11470,10 @@ void RenderFrame(AppState& state) {
                 submitFence = state.inFlightFences[state.currentFrameIndex];
             }
             VKR(vkQueueSubmit(state.vkQueue, 1, &submitInfo, submitFence));
+            // The read covers both eyes' queries, and each eye resets only its own.
+            if (eye == kEyeCount - 1) {
+                state.timestampsPending[state.currentFrameIndex] = state.queryPool != VK_NULL_HANDLE;
+            }
 
             if (g_captureRequested.load()) {
                 CaptureFramePpm(state, eyeChain.images[imageIndex].image,
@@ -12631,7 +12663,11 @@ void android_main(android_app* app) {
     // 3D .cube Color LUT: sampler e textura de identidade inicial
     CreateLutResources(state);
     // Estagio 3: YCbCr + pipeline de video + vertex buffer de video
-    CreateYcbcrAndVideoPipeline(state);
+    CreateYcbcrAndVideoPipeline(state, vrplayer::SelectStartupYcbcrKey([&state](VkFormat format) {
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(state.vkPhysicalDevice, format, &props);
+        return props.optimalTilingFeatures;
+    }));
     CreateVideoVertexBuffer(state);
     CreateCurvedVideoVertexBuffer(state);
     // Estagio 4: pipeline de UI/controles (RGBA8888 + AImageReader)

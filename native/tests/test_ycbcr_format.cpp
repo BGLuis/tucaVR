@@ -180,6 +180,43 @@ static void TestPopulateYcbcrConversionCreateInfo() {
     std::cout << "[PASS] TestPopulateYcbcrConversionCreateInfo\n";
 }
 
+static void TestStartupKeyIsAValidMultiPlanarConversion() {
+    const VkFormatFeatureFlags sampledMidpointLinear =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT;
+    const YcbcrFormatKey key = SelectStartupYcbcrKey([&](VkFormat) { return sampledMidpointLinear; });
+    assert(key.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+    assert(key.externalFormat == 0);
+    assert(key.xChromaOffset == VK_CHROMA_LOCATION_MIDPOINT);
+    assert(key.yChromaOffset == VK_CHROMA_LOCATION_MIDPOINT);
+    assert(key.chromaFilter == VK_FILTER_LINEAR);
+
+    VkSamplerYcbcrConversionCreateInfo info{};
+    VkExternalFormatANDROID extFormat{};
+    PopulateYcbcrConversionCreateInfo(key, info, extFormat);
+    assert(info.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+    assert(info.pNext == nullptr);
+    std::cout << "[PASS] TestStartupKeyIsAValidMultiPlanarConversion\n";
+}
+
+static void TestStartupKeyFollowsReportedFeatures() {
+    // Only the 3-plane format is usable, with cosited chroma and no linear chroma filter.
+    const YcbcrFormatKey key = SelectStartupYcbcrKey([](VkFormat format) -> VkFormatFeatureFlags {
+        if (format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM) {
+            return VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT;
+        }
+        return VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    });
+    assert(key.format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM);
+    assert(key.xChromaOffset == VK_CHROMA_LOCATION_COSITED_EVEN);
+    assert(key.yChromaOffset == VK_CHROMA_LOCATION_COSITED_EVEN);
+    assert(key.chromaFilter == VK_FILTER_NEAREST);
+
+    const YcbcrFormatKey unsupported = SelectStartupYcbcrKey([](VkFormat) -> VkFormatFeatureFlags { return 0; });
+    assert(unsupported.format != VK_FORMAT_UNDEFINED);
+    std::cout << "[PASS] TestStartupKeyFollowsReportedFeatures\n";
+}
+
 int main() {
     std::cout << "--- Executing unit tests for ycbcr_format.h ---\n";
     TestDefaultFormatKey();
@@ -191,6 +228,8 @@ int main() {
     TestComponentSwizzleSanitization();
     TestKeyEqualityAndInequality();
     TestPopulateYcbcrConversionCreateInfo();
+    TestStartupKeyIsAValidMultiPlanarConversion();
+    TestStartupKeyFollowsReportedFeatures();
     std::cout << "--- All ycbcr_format.h unit tests passed successfully! ---\n";
     return 0;
 }
