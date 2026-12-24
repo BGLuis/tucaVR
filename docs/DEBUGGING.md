@@ -132,7 +132,7 @@ adb logcat -s VRPlayerAppVK | grep -E "MultiScreen|Second screen"
 # MultiScreen: screens=1 liveDecoders=1 secondHandle=-1  <- after CLOSE_SECOND_SCREEN
 ```
 
-While the second screen is open and technical stats are enabled (section 3), its own cadence is logged once per second. It counts distinct video frames imported, not render frames, so a 30 fps file reads about 30 whatever the display rate:
+While the second screen is open and Technical Stats is on (section 3), its own cadence is logged once per second, in release builds too. It counts distinct video frames imported, not render frames, so a 30 fps file reads about 30 whatever the display rate:
 
 ```text
 MultiScreen: second screen newFps=30.0 (30 new frames in 1.00 s)
@@ -159,7 +159,7 @@ It checks the app's logic. It says nothing about real hand-tracking quality, con
 | `--ei hold_ms` | Time, counted from the start of the command, after which trigger, grip and stick are released. The ray stays. Default 0: held until the next command. |
 
 - An omitted ray field keeps its current value, so a command without angles stops a glide where it is. When the simulation starts, the origin defaults to the head position and the angles to 0. Trigger, grip and stick do **not** persist: each command that omits them releases them.
-- The simulation takes priority over real controllers and hands, including controllers lying tracked on a table, and only the simulated side exists. `off` gives input back and releases whatever was held, as losing tracking does. If no real controller or hand is tracked at that moment, a screen that was being dragged stays where it is but its position is not saved, so release the grip first (`hold_ms`, or a command without `grip`) when checking persistence.
+- The simulation takes priority over real controllers and hands, including controllers lying tracked on a table, and only the simulated side exists. `off` gives input back and releases whatever was held, as losing tracking does.
 - As with real devices, only the **right** controller can grip, and the left thumbstick seeks and changes the volume. A hand ignores `grip` and `stick`; it grabs a screen by pinching it.
 - `hand` works only with hand tracking enabled in the app, like real hands. Each command logs `handTracking=<0 or 1>`; with 0 the active source is `none`.
 - A hand's ray is smoothed, as for real hands: after a jump it takes about 15 frames to arrive. Aim first, then pinch in a second command.
@@ -208,7 +208,7 @@ sim --es source controller
 sim --es source off
 ```
 
-The angles above are examples: they depend on where the headset is, on the environment and on each screen's position. The log lines are transitions only: `Input: source A -> B`, `Input: ray A -> B`, `Input: touch down/up on <panel> uv=(u, v)`, `Input: grab started/released on <screen>` and `Input: trigger outside the panels toggled play/pause`. The source line is also logged for real input; the others only while the simulation drives the app.
+The angles above are examples: they depend on where the headset is, on the environment and on each screen's position. The log lines are transitions only: `Input: source A -> B`, `Input: ray A -> B`, `Input: touch down/up on <panel> uv=(u, v)`, `Input: grab started/released on <screen>` and `Input: trigger outside the panels toggled play/pause`. The source line is also logged for real input, in every build type; the others only while the simulation drives the app.
 
 ### Head-pose drift log (debuggable builds)
 
