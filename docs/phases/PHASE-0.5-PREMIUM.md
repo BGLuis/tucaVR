@@ -127,9 +127,9 @@ Fulfills **RF-ENV-007** (Environment lighting and color temperature adjustment).
 ## 6. Definition of Done — v0.5
 
 ### Multiple Screens (Minimal Scope via Phase 0.6; Full Scope Deferred to Post-1.0)
-- [ ] User can open 2 simultaneous virtual screens streaming independent media (Phase 0.6 minimal scope, #48–#50)
+- [x] User can open 2 simultaneous virtual screens streaming independent media (Phase 0.6 minimal scope, #48–#50; checked on a Quest 3 on 2026-12-24)
 - [ ] Primary screen audio at 100%, background screen attenuated to ~15%
-- [ ] Controller can move and resize each screen independently (Phase 0.6 §4)
+- [x] Controller can move and resize each screen independently (Phase 0.6 §4; checked on a Quest 3 on 2026-12-24 with a simulated controller)
 - [ ] ~~Full scope (3 screens, automatic layout presets, ghost configurator)~~ *(Deferred to post-1.0)*
 
 ### Eye Tracking (Descoped to Post-1.0 / Backlog)

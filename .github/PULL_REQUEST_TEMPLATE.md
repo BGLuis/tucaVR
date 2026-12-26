@@ -51,6 +51,7 @@
 - [ ] I added or changed user-facing strings and updated **all** supported locales (`values/strings.xml` and all `values-*/strings.xml`), keeping the key order mirrored and using positional placeholders (`%1$s`).
 - [ ] Pure logic I added lives in `media-logic` (host-testable) rather than in `core`, where it could not be tested.
 - [ ] No credential is stored or logged in plain text.
+- [ ] I updated the affected `docs/phases/` item, `docs/ARCHITECTURE.md` and, for headset results, `docs/HARDWARE-VALIDATION-CHECKLIST.md`.
 
 ## Screenshots / Videos (if applicable)
 
