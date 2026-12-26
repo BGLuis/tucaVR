@@ -196,6 +196,46 @@ static void TestHandTrackingFilterEndToEnd() {
     std::cout << "[PASS] TestHandTrackingFilterEndToEnd (Graceful Fallback validado)" << std::endl;
 }
 
+// A hand returning after a controller drove the app (Reset) or after being inactive (no joints) must not inherit the
+// ray or the pinch of its last use, or a grab started on return drags the screen while the ray catches up.
+static void TestReturningHandStartsFromItsCurrentRayAndPinch() {
+    XrHandJointLocationEXT joints[XR_HAND_JOINT_COUNT_EXT]{};
+    for (auto &joint : joints) {
+        joint.locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        joint.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+    }
+
+    for (bool inactive : {false, true}) {
+        HandTrackingFilter filter;
+        HandGestureOutput out{};
+        joints[XR_HAND_JOINT_INDEX_DISTAL_EXT].pose.position = {0.0f, 1.0f, -0.30f};
+        joints[XR_HAND_JOINT_INDEX_TIP_EXT].pose.position = {0.0f, 1.0f, -0.35f};
+        joints[XR_HAND_JOINT_THUMB_TIP_EXT].pose.position = {0.01f, 1.0f, -0.35f};
+        for (int frame = 0; frame < 60; ++frame) {
+            assert(filter.Process(joints, XR_HAND_JOINT_COUNT_EXT, out));
+        }
+        assert(out.isPinching);
+
+        if (inactive) {
+            assert(!filter.Process(joints, 0, out));
+        } else {
+            filter.Reset();
+        }
+
+        // Back elsewhere, pointing to -X, fingers 2 cm apart: inside the hysteresis band, where only a stale pinch
+        // holds.
+        joints[XR_HAND_JOINT_INDEX_DISTAL_EXT].pose.position = {0.30f, 1.2f, -0.40f};
+        joints[XR_HAND_JOINT_INDEX_TIP_EXT].pose.position = {0.25f, 1.2f, -0.40f};
+        joints[XR_HAND_JOINT_THUMB_TIP_EXT].pose.position = {0.25f, 1.18f, -0.40f};
+        assert(filter.Process(joints, XR_HAND_JOINT_COUNT_EXT, out));
+        assert(!out.isPinching);
+        assert(fabs(out.rayOrigin.x - 0.25f) < 1e-5f && fabs(out.rayOrigin.y - 1.2f) < 1e-5f);
+        assert(fabs(out.rayDirection.x + 1.0f) < 1e-5f && fabs(out.rayDirection.z) < 1e-5f);
+    }
+
+    std::cout << "[PASS] TestReturningHandStartsFromItsCurrentRayAndPinch" << std::endl;
+}
+
 int main() {
     std::cout << "--- Executando testes unitarios de hand_tracking.h ---" << std::endl;
     TestJointDistance();
@@ -204,6 +244,7 @@ int main() {
     TestEmaSmoothing();
     TestPalmOrientation();
     TestHandTrackingFilterEndToEnd();
+    TestReturningHandStartsFromItsCurrentRayAndPinch();
     std::cout << "--- Todos os testes de hand_tracking.h passaram com sucesso! ---" << std::endl;
     return 0;
 }
