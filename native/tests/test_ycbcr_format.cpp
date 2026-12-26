@@ -180,6 +180,23 @@ static void TestPopulateYcbcrConversionCreateInfo() {
     std::cout << "[PASS] TestPopulateYcbcrConversionCreateInfo\n";
 }
 
+static void TestStartupKeyFollowsReportedFeatures() {
+    const YcbcrFormatKey midpointLinear =
+        StartupYcbcrKey(VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT |
+                        VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT);
+    assert(midpointLinear.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM);
+    assert(midpointLinear.externalFormat == 0);
+    assert(midpointLinear.xChromaOffset == VK_CHROMA_LOCATION_MIDPOINT);
+    assert(midpointLinear.yChromaOffset == VK_CHROMA_LOCATION_MIDPOINT);
+    assert(midpointLinear.chromaFilter == VK_FILTER_LINEAR);
+
+    const YcbcrFormatKey cositedNearest = StartupYcbcrKey(VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT);
+    assert(cositedNearest.xChromaOffset == VK_CHROMA_LOCATION_COSITED_EVEN);
+    assert(cositedNearest.yChromaOffset == VK_CHROMA_LOCATION_COSITED_EVEN);
+    assert(cositedNearest.chromaFilter == VK_FILTER_NEAREST);
+    std::cout << "[PASS] TestStartupKeyFollowsReportedFeatures\n";
+}
+
 int main() {
     std::cout << "--- Executing unit tests for ycbcr_format.h ---\n";
     TestDefaultFormatKey();
@@ -191,6 +208,7 @@ int main() {
     TestComponentSwizzleSanitization();
     TestKeyEqualityAndInequality();
     TestPopulateYcbcrConversionCreateInfo();
+    TestStartupKeyFollowsReportedFeatures();
     std::cout << "--- All ycbcr_format.h unit tests passed successfully! ---\n";
     return 0;
 }
