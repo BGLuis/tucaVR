@@ -43,6 +43,7 @@ TESTS=(
     "test_video_sampling"
     "test_layer_settings"
     "test_video_crop"
+    "test_simulated_input"
     "test_virtual_screen"
     "test_ambient_smoothing"
 )
