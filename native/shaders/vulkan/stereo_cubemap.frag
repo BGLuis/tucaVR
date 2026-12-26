@@ -26,6 +26,9 @@ layout(location = 0) out vec4 outColor;
 
 const float PI = 3.14159265358979323846;
 
+// Same value as kEacPaddingTexels in native/include/eac_layout.h.
+const float EAC_PADDING_TEXELS = 2.0;
+
 // Converte vetor de direção tridimensional (espaço do mundo/cubo) para face e coordenadas UV locais [-1, 1]
 // Faces: 0=Right (+X), 1=Left (-X), 2=Top (+Y), 3=Bottom (-Y), 4=Front (-Z), 5=Back (+Z)
 void CubemapDirection(vec3 dir, out int face, out vec2 localUV) {
@@ -66,6 +69,14 @@ vec2 EacTransform(vec2 uv) {
         (2.0 / PI) * atan(2.0 * uv.x - 1.0) + 0.5,
         (2.0 / PI) * atan(2.0 * uv.y - 1.0) + 0.5
     );
+}
+
+// Position on the YouTube EAC atlas, which keeps a fixed padding on the outer edges and on both sides of the boundary
+// between the two rows, but none between the faces of a row (ComputeEacAtlasUv in native/include/eac_layout.h).
+vec2 EacAtlasUv(vec4 faceRect, vec2 faceUV, vec2 padding) {
+    vec2 uv = mix(faceRect.xy + vec2(0.0, padding.y), faceRect.zw - vec2(0.0, padding.y), faceUV);
+    uv.x = mix(padding.x, 1.0 - padding.x, uv.x);
+    return uv;
 }
 
 // Aplica rotação de 90° em passos horários: 0=0°, 1=90°, 2=180°, 3=270°
@@ -161,14 +172,32 @@ void main() {
     }
 
     // Clamp anti-costuras (anti-seam) para evitar sangramento do filtro bilinear nas bordas da face
-    faceUV = clamp(faceUV, 0.002, 0.998);
+    // The EAC atlas needs none: its padding holds the filter footprint, and the faces of a row are continuous.
+    if (vCubemapLayout != 2) {
+        faceUV = clamp(faceUV, 0.002, 0.998);
+    }
 
     int faceRotation = 0;
     vec4 faceRect = GetFaceRectAndRotation(face, vCubemapLayout, faceRotation);
     faceUV = RotateFaceUV(faceUV, faceRotation);
 
+    // videoCrop gives up a texel on each side of an axis it cuts (kVideoCropShrinkTexels). Fitting the atlas into it
+    // would move the faces by up to a texel, so they are laid out on the whole visible picture; SampleVideoTexel still
+    // bounds every tap to videoCrop.
+    vec2 cropShrink = vec2(lessThan(videoCrop.zw, vec2(1.0))) * vTexelSize;
+    vec4 picture = vec4(videoCrop.xy - cropShrink, videoCrop.zw + 2.0 * cropShrink);
+
+    // One texel as a fraction of the picture of one eye
+    vec2 eyeTexel = vTexelSize / picture.zw;
+    if (vStereoLayout == 1) {
+        eyeTexel.x *= 2.0;
+    } else if (vStereoLayout == 2) {
+        eyeTexel.y *= 2.0;
+    }
+
     // Mapeia faceUV para coordenadas da textura atlas
-    vec2 texUV = mix(faceRect.xy, faceRect.zw, faceUV);
+    vec2 texUV = (vCubemapLayout == 2) ? EacAtlasUv(faceRect, faceUV, EAC_PADDING_TEXELS * eyeTexel)
+                                       : mix(faceRect.xy, faceRect.zw, faceUV);
 
     // Divisão estereoscópica por olho (T6.5)
     if (vStereoLayout == 1) {
@@ -178,7 +207,7 @@ void main() {
         // OU: olho esquerdo = metade superior (0.0..0.5), olho direito = metade inferior (0.5..1.0)
         texUV.y = texUV.y * 0.5 + float(eye) * 0.5;
     }
-    texUV = CropVideoUv(texUV);
+    texUV = picture.xy + texUV * picture.zw;
 
     vec3 color = (vSharpness <= 0.01 || vTexelSize.x <= 0.0 || vTexelSize.y <= 0.0)
         ? SampleVideoTexel(texUV)
