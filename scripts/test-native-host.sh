@@ -46,6 +46,7 @@ TESTS=(
     "test_simulated_input"
     "test_virtual_screen"
     "test_ambient_smoothing"
+    "test_eac_layout"
 )
 
 EXTRA_FLAGS=()
