@@ -194,7 +194,7 @@ ktlint {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.material:material:1.14.0")
     implementation("org.khronos.openxr:openxr_loader_for_android:1.1.65")
@@ -232,13 +232,13 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // Android's org.json is a stub on the JVM unit-test classpath.
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 
     // Pure-JVM SQLite driver (no Android dependency) to exercise the raw SQL of the
     // Room migrations (AppDatabase.MIGRATION_*_SQL) directly on the JVM, without Robolectric —
     // the same logic as the other testImplementation entries above: it runs without an
     // emulator because the migrations' SQL touches no real Android API.
-    testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
 }
 
 val localProperties =
